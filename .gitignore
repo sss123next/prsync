@@ -1,0 +1,4 @@
+# Project-specific ignores
+
+# Downloaded rsync source code
+doc/research/code/

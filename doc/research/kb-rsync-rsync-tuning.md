@@ -1,0 +1,1 @@
+Версии: 3.2.x добавил xxHash (xxh128/xxh3/xxh64) и zstd/lz4; 3.4.2 (28.04.2026) — многопоточный zstd через --compress-threads=N; актуальна 3.5.2 (04.11.2026, CVE-2026-119741; протокол 33 с 3.5.1). Дельта-алгоритм по-прежнему однопоточен. https://download.samba.org/pub/rsync/NEWS, https://rsync.samba.org/

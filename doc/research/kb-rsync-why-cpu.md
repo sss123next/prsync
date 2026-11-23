@@ -1,0 +1,1 @@
+- USENIX LISA'13 (Knauth, Fetzer, dsync): rsync CPU-bound из-за однопоточного rolling checksum; strong-хеш (md5) считает отправитель для каждого блока, а получатель пересчитывает хеши всех блоков заново. Для бинарных файлов — «huge computational overhead». Обычный copy прошёл быстрее, хотя перекачал в 9 раз больше (https://www.usenix.org/system/files/lisa13-knauth_1.pdf).

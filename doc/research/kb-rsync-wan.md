@@ -1,0 +1,1 @@
+- ESnet fasterdata: для больших наборов рекомендуют Globus (managed: параллельные потоки, проверкa чексуммами, авторетраи); универсальные привычки: 4–5 файлов параллельно, мелкие — в tar. https://fasterdata.es.net/data-transfer-tools
