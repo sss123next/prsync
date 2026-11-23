@@ -2,7 +2,7 @@
 
 **Дата:** 2026-11-23
 **Автор:** Research Agent
-**Версия:** v0.1-draft
+**Версия:** v0.2-draft *(updated: ecosystem deep-dive)*
 
 ---
 
@@ -43,8 +43,9 @@
 
 | Крейт | Алгоритм | SIMD | Скорость (1 ядро i7-9700K) |
 |-------|----------|------|---------------------------|
-| `xxhash-rust` (xxh3 feat) | xxh3/xxh128 | SSE2, AVX2 | ~59 ГБ/с |
-| `blake3` | BLAKE3 | SSE2, SSE4.1, AVX2, AVX-512, NEON | ~12 ГБ/с |
+| `xxhash-rust` (xxh3 feat) | xxh3/xxh128 | SSE2, AVX2, AVX512, NEON | ~59 ГБ/с |
+| `blake3` | BLAKE3 | SSE2, SSE4.1, AVX2, AVX-512, NEON, WASM | ~12 ГБ/с |
+| `gxhash` (альтернатива) | GxHash | SIMD-GEMM-based | ~25-40 ГБ/с (малые данные) |
 | `md-5` (совместимость) | MD5 | — | ~0.6 ГБ/с |
 | `sha1`, `sha2` (совместимость) | SHA1/256/512 | частично | ~0.8 ГБ/с |
 
@@ -57,10 +58,11 @@
 | Крейт | Алгоритм | Многопоточность | Скорость сжатия | Скорость распаковки |
 |-------|----------|----------------|-----------------|-------------------|
 | `zstd` | Zstandard | ✅ `zstd::stream::Encoder::multithread()` | ~500 МБ/с/поток (lvl 1) | ~2-3 ГБ/с |
-| `lz4` | LZ4 | ⚠️ per-chunk | ~1-2 ГБ/с | ~5-8 ГБ/с |
-| `flate2` (совместимость) | zlib/deflate | ❌ | ~100 МБ/с | ~200 МБ/с |
+| `lz4` | LZ4 | ✅ **MT в liblz4 v1.11.0** (`LZ4F_compressFrame_MT`) | ~1-2 ГБ/с | ~5-8 ГБ/с |
+| `flate2` + `zlib-rs` backend (совместимость) | zlib/deflate | ❌ per-chunk | ~250 МБ/с (zlib-rs) | ~400 МБ/с |
+| `miniz_oxide` (совместимость, fallback) | zlib/deflate | ❌ | ~80 МБ/с | ~150 МБ/с |
 
-**По умолчанию:** zstd -1 (или lz4 на локальных ФС). При `--rsync-compat` — согласование через протокол (zstd, lz4, zlib).
+**По умолчанию:** zstd -1 (или lz4 на локальных ФС / сети ≥10G). При `--rsync-compat` — согласование через протокол (zstd, lz4, deflate). **flate2 использует zlib-rs backend** (pure Rust, ~80% скорости C libdeflate).
 
 ### 2.4 Content-Defined Chunking (CDC)
 
@@ -99,8 +101,9 @@
 
 | Крейт | Назначение |
 |-------|-----------|
-| `crossbeam` | Bounded channels для pipeline (scanner → hasher → matcher → transfer) |
-| `rayon` | Parallel tree walk, parallel directory traversal |
+| `crossbeam-channel` | Bounded channels для pipeline (scanner → hasher → matcher → transfer) |
+| `rayon` | Parallel tree walk, parallel directory traversal, parallel hashing |
+| `st3` (альтернатива crossbeam-deque) | Lock-free bounded work-stealing queue (FIFO/LIFO). Без аллокаций в горячем пути, быстрее Chase-Lev deque для bounded pipeline |
 | `std::thread` | Dedicated OS threads для data plane |
 
 ---
@@ -200,10 +203,10 @@ rsync --rsync-compat ...              →  precisely rsync behavior
 | Проект | Язык | Parallel CDC | rsync CLI | Protocol | Focus |
 |--------|------|-------------|-----------|----------|-------|
 | **rsync 3.5.2** | C | ❌ | native | rsync 33 | Universal |
-| **ffsync v2.0** | Rust | ✅ FastCDC | ❌ | custom | Fast link big files |
-| **oc-rsync** | Rust | ❌ | ✅ (subset) | rsync 28-33 | Rust reimpl |
-| **openrsync** (OpenBSD) | C | ❌ | ⚠️ | rsync ≤30 | Security |
-| **Prsync (this)** | **Rust** | **✅ FastCDC** | **✅ full (compat)** | **dual** | **10G+ speed** |
+| **ffsync v2.0** | Rust (234 commits) | ✅ FastCDC + BLAKE3 + zstd | ❌ | custom (TLS/QUIC) | Fast link big files |
+| **oc-rsync v0.6.4** | Rust (**4,813** commits) | ❌ rolling checksum | ✅ **full** (100% rsync syntax) | rsync 28-33, SSH/daemon | Rust reimpl, passes rsync testsuite |
+| **openrsync** (OpenBSD) | C | ❌ | ⚠️ | rsync ≤30 | Security (pledge+unveil) |
+| **Prsync (this)** | **Rust** | **✅ FastCDC (+caterpillar opt.)** | **✅ full (compat)** | **dual** (native + rsync 28-33) | **10G+ speed** |
 
 ---
 

@@ -1,6 +1,6 @@
 # Prsync: Пошаговый план реализации
 
-**Версия:** v1.0 — 2026-11-23
+**Версия:** v1.1 — 2026-11-23 *(updated: ecosystem deep-dive)*
 **Цель:** Рабочий прототип `prsync`, CLI-совместимый с rsync, с фокусом на скорость 10G+
 
 ---
@@ -40,8 +40,8 @@ prsync/
 │   ├── compress/             # сжатие
 │   │   ├── mod.rs
 │   │   ├── zstd_compress.rs
-│   │   ├── lz4_compress.rs
-│   │   └── zlib_compat.rs    # для --rsync-compat
+│   │   ├── lz4_compress.rs    # ⚡ LZ4 v1.11.0 — native multithreaded
+│   │   └── zlib_compat.rs     # для --rsync-compat (через flate2 + zlib-rs backend)
 │   │
 │   ├── transfer/             # сетевая передача
 │   │   ├── mod.rs
@@ -173,6 +173,9 @@ impl Chunker {
     /// Normalized chunk size: adaptive based on file total size
     pub fn adaptive_target(total_size: u64) -> u64;
 }
+// NOTE: Future optimization — caterpillar layer (MothCDC, Berger 2025):
+// склеивание повторяющихся идентичных чанков в один + счётчик повторений.
+// Референс: russellromney/mothcdc. Уменьшение метаданных до -96% на sparse data.
 
 #[derive(Clone, Debug)]
 pub struct Chunk {
@@ -375,10 +378,14 @@ pub fn sync_file(source: &Path, dest: &Path, args: &PrsyncArgs) -> Result<SyncSt
 /// 2. rsync -z bigfile copy
 /// 3. prsync bigfile copy
 /// 4. prsync -z bigfile copy
+/// 5. ffsync bigfile copy (if ffsync binary available)
 ///
 /// Test files: 100MB, 1GB, 10GB
 /// Test scenarios: identical, modified 5%, modified 50%, fresh copy
+/// Warm start: with/without persistent chunk index
 ```
+
+> **Референсы:** ffsync v2.0 (github.com/bennischober/ffsync) — та же архитектура (FastCDC + BLAKE3 + zstd), 234 коммита. oc-rsync v0.6.4 (github.com/oferchen/rsync) — pure Rust rsync-совместимая имплементация, 4,813 коммитов, **критический референс для Phase 3**.
 
 ---
 
@@ -460,6 +467,8 @@ impl Pipeline {
 
 **Backpressure:** bounded channels (`crossbeam::bounded(capacity)`) — hasher не начнёт новый чанк, пока матчер не освободит место.
 
+> **Альтернатива:** `st3` (github.com/asynchronics/st3) — lock-free bounded work-stealing queue (FIFO/LIFO). Быстрее Chase-Lev deque (crossbeam-deque) для bounded pipeline, без аллокаций в горячем пути. Использовать вместо crossbeam-deque если бенчмарк покажет улучшение. `crossbeam-channel` остаётся для межпоточной сигнализации.
+
 ### Шаг 11: io_uring File I/O
 
 **File:** `src/io/uring.rs`
@@ -512,6 +521,8 @@ pub fn optimal_hash() -> HashAlgo {
 }
 ```
 
+> **Портабельный SIMD:** `std::simd` (nightly, tracking #86656) — для rolling checksum и gear-hash в FastCDC. `Simd<u64, 4>` для параллельной обработки rolling-окна. xxhash-rust использует compile-time SIMD через `-C target-cpu=native` — runtime dispatch делаем сами через `raw-cpuid`.
+
 ### Шаг 13: Бенчмарк 10GbE
 
 - Создать тестовый сценарий: два сервера с 10GbE, один большой файл (50 GiB)
@@ -556,6 +567,7 @@ pub fn decode_frame(data: &[u8]) -> Result<(Frame, usize), Error>;
 
 ```rust
 /// TLS 1.3 transport with TOFU fingerprint pinning
+/// rustls v0.23 — production-ready (119 версий)
 pub struct TlsTransport {
     config: rustls::ClientConfig,
     /// Known peer fingerprints (TOFU — Trust On First Use)
@@ -703,13 +715,15 @@ pub fn resume_scan(temp_path: &Path) -> Vec<ChunkHash>;
 **File:** `src/transfer/transport/quic.rs`
 
 ```rust
-/// QUIC transport using Quinn
+/// QUIC transport using Quinn v0.11
 /// Преимущества: мультиплексирование без head-of-line blocking,
 /// быстрее handshake, встроенное шифрование
 pub struct QuicTransport { ... }
 ```
 
 **Feature flag:** `--features quic` в Cargo.toml.
+
+> **Состояние в мире:** Quinn стабилен, используется в продакшене. ffsync уже реализовал QUIC transport. Для prsync — опционально, feature gate.
 
 ---
 
@@ -729,6 +743,11 @@ pub struct QuicTransport { ... }
 /// - --filter правила (protect, exclude, include, merge)
 /// - Составные опции: -avz → -a -v -z
 /// - Короткие опции с аргументами: -e ssh, --block-size=65536
+///
+/// # Референс
+/// oc-rsync v0.6.4 (oferchen/rsync, 4,813 commits) — pure Rust rsync
+/// с полным парсингом аргументов, passing upstream testsuite 3.5.2.
+/// Использовать как reference implementation для парсера.
 pub struct RsyncCompatParser;
 
 impl RsyncCompatParser {
@@ -1075,7 +1094,9 @@ pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStat
 | Проблема | Решение |
 |----------|---------|
 | FastCDC параллельная реализация сложнее, чем кажется | Начать с однопоточного (Шаг 1), затем параллелизовать (Шаг 8). Референс: ffsync (234 commits) |
-| Rsync protocol negotiation очень сложен | Начать с subset (протокол 31, базовые опции), добавлять по мере тестирования vs реального rsync |
+| Rsync protocol negotiation очень сложен | Начать с subset (протокол 31, базовые опции), добавлять по мере тестирования vs реального rsync. **oc-rsync** (4,813 commits) — reference implementation |
 | CLI compat может быть бесконечным | Сделать рабочий 80% совместимости (все популярные опции). Нишевый функционал — issue на GitHub |
-| io_uring только Linux | mmap как fallback для macOS/BSD. tokio-uring опционально |
+| io_uring только Linux | mmap как fallback для macOS/BSD. tokio-uring опционально (feature gate) |
 | QUIC сложен в деплое | TLS 1.3 как default. QUIC — feature flag за отдельным флагом |
+| xxhash-rust BSL-1.0 лицензия | BSL-1.0 разрешает использование в любом проекте; изменения BSL-кода требуют публикации. Для внутреннего использования — OK |
+| gxhash — новый SIMD-GEMM хеш, потенциально быстрее xxh3 на малых данных | Следить за развитием. Добавить в benchmark suite для сравнения |
