@@ -1,0 +1,26 @@
+[package]
+name = "prsync"
+version = "0.1.0"
+edition = "2021"
+description = "High-performance rsync-compatible file synchronizer — 10G+ LAN & local"
+authors = ["prsync contributors"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/prsync/prsync"
+keywords = ["rsync", "file-sync", "transfer", "fast", "parallel"]
+categories = ["network", "filesystem"]
+
+# See doc/plan-implementation.md for full roadmap
+# Phase 0 dependencies will be added as we go
+
+[dependencies]
+# TBD — added incrementally during implementation
+
+[dev-dependencies]
+# TBD
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false

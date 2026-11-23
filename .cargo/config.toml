@@ -1,0 +1,14 @@
+[target.x86_64-unknown-linux-gnu]
+# Compile with native CPU optimisations (AVX2, SSE4.2, etc.)
+# Override with RUSTFLAGS="-C target-cpu=x86-64-v3" for generic builds
+rustflags = ["-C", "target-cpu=native"]
+
+# Faster incremental compilation
+[build]
+incremental = true
+
+# Use full LTO for release builds
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

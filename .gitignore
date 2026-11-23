@@ -1,4 +1,22 @@
-# Project-specific ignores
+# Rust
+/target/
+.cargo/credentials
+*.profraw
+*.profdata
 
-# Downloaded rsync source code
+# Nix
+result
+result-*
+
+# NixOS / direnv
+.direnv/
+
+# Editor
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Project-specific
 doc/research/code/

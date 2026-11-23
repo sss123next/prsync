@@ -20,6 +20,8 @@ Rsync прошёл через две волны масштабных багфи�
 | Проблема | Версии | Исправлено |
 |----------|--------|-----------|
 | `--append`/`--inplace` двойная запись последнего 256 KiB буфера — прерванная передача оставляет повреждённый файл | 3.5.0–3.5.1 | 3.5.2 (#1128) |
+| `--sparse --inplace` = broken files: massive corruption с нулевыми блоками, "failed verification" на каждом проходе | ≤3.2.3 | 3.2.4 workaround: `--no-W -M--no-W` (#114, #53, CVE-like severity) |
+| `--inplace --sparse` несовместимость алгоритмов — receiver пишет разреженные дыры поверх данных | ≤3.2.3 | 3.2.4 (см. выше) |
 | `--remove-source-files` удалял файлы вне source-tree (symlink race) | ≤3.4.3 | 3.5.0 (CVE-2026-53800) |
 | `--remove-source-files` удалял файлы когда source==destination | ≤3.2.5 | 3.2.6 (#304) |
 | `--files-from` pull из subdirectory daemon module читал файлы из корня модуля и мог удалить не те файлы | ≤3.5.1 | 3.5.2 |
@@ -179,6 +181,53 @@ Rsync прошёл через две волны масштабных багфи�
 - **Суть:** rrsync валидировал путь через `realpath()` но exec'ил rsync с тем же именем (TOCTOU). Фикс inode-pins валидированный путь через `/proc/self/fd` (Linux only).
 - **Статус:** исправлено в 3.5.0. BSD/macOS/Solaris — legacy поведение.
 
+### 2.7 Use-after-free в extended attribute handling (CVE-2026-41035)
+
+- **Тип:** security, memory safety
+- **Версии:** 3.0.1–3.4.1
+- **CVE:** CVE-2026-41035
+- **Суть:** `receive_xattr()` полагался на непроверенную длину из пирингового сообщения, приводя к use-after-free. Исправлено в 3.4.2/3.5.0.
+- **Статус:** исправлено
+
+### 2.8 Receiver-side OOB read в recv_files() (CVE-2026-43620)
+
+- **Тип:** security, crash
+- **Версии:** 3.4.0–3.4.2
+- **CVE:** CVE-2026-43620
+- **Суть:** Out-of-bounds array read в `recv_files()` в receiver.c. Крафченный file-list вызывал чтение за пределами массива.
+- **Статус:** исправлено в 3.4.3
+
+### 2.9 Off-by-one stack buffer overflow в PROXY response (CVE-2026-45232)
+
+- **Тип:** security, memory corruption
+- **Версии:** 3.4.0–3.4.2
+- **CVE:** CVE-2026-45232
+- **Суть:** Proxy response размером ≥1023 байт вызывал off-by-one stack write. Эксплуатируем через `RSYNC_PROXY`.
+- **Статус:** исправлено в 3.4.3
+
+### 2.10 TOCTOU в rsync daemon (CVE-2026-29518)
+
+- **Тип:** security
+- **Версии:** до 3.4.3
+- **CVE:** CVE-2026-29518
+- **Суть:** Время-проверки-ко-времени-использования в daemon протоколе.
+- **Статус:** исправлено в 3.4.3
+
+### 2.11 CVE-2025-10158: Out of bounds array access
+
+- **Тип:** security
+- **Версии:** до 3.4.2
+- **CVE:** CVE-2025-10158
+- **Суть:** Out of bounds array access в обработке контрольных сумм.
+- **Статус:** исправлено в 3.4.2
+
+### 2.12 Регрессия lseek после CVE-фиксов (issue #725)
+
+- **Тип:** regression
+- **Версии:** 3.4.0–3.4.1
+- **Суть:** После фикса CVE в io.c, lseek возвращает неверное значение при определённых условиях, вызывая "write error" на receiver. Воспроизводится на больших БД (файлы .dat).
+- **Статус:** открыт (issue #725)
+
 ---
 
 ## 3. Хронология регрессий и ключевых исправлений
@@ -239,16 +288,17 @@ Rsync прошёл через две волны масштабных багфи�
 
 ### NEWS.md (основной источник)
 - `/home/sss/git/prsync/doc/research/code/current/NEWS.md` — 5925 строк, от 2.5.0 до 3.5.2
+- https://rsync.samba.org/ftp/rsync/NEWS — официальная копия NEWS.md
 
 ### GitHub Issues (RsyncProject/rsync)
 - https://github.com/RsyncProject/rsync/issues — официальный GitHub issue tracker
 - #50 — xattr use-after-free
-- #53 — `--sparse --inplace` verify failure
+- #53 — `--sparse --inplace` verify failure (data corruption confirmed)
 - #72 — precompiled binaries request
 - #77 — iconv fails on macOS
 - #90 — `--append` segfault
 - #97 — CentOS 7 binaries
-- #114 — `--sparse --inplace` broken files
+- #114 — `--sparse --inplace` broken files (файлы с нулевыми блоками, #53 дубликат)
 - #131 — Parallelize rsync (open since Bugzilla era)
 - #153 — `--reflink-dest` feature request
 - #165 — xattr +F flag (casefold) not copied
@@ -279,6 +329,7 @@ Rsync прошёл через две волны масштабных багфи�
 - #684 — rsyncd.conf no-overwrite option
 - #715 — secure_relative_open regression (directory symlinks)
 - #722 — write_sparse segfault
+- #725 — lseek regression from CVE fixes (io.c)
 - #760 — server-to-server transfer
 - #811 — stop on first error
 - #829 — daemon un-backslash escaped option args
@@ -297,13 +348,30 @@ Rsync прошёл через две волны масштабных багфи�
 - https://kb.cert.org/vuls/id/952657 — CERT/CC VU#952657 (3.4.0 CVEs: CVE-2024-12084/5/6/7/8, CVE-2024-12747)
 - https://access.redhat.com/errata/RHSA-2026:74095 — Red Hat security advisory
 - https://access.redhat.com/security/cve/cve-2026-70458 — Пример CVE Red Hat
-- VulnCheck CNA — все CVE 3.5.0 и 3.4.3 назначены через VulnCheck
+- https://access.redhat.com/errata/RHSA-2026:19368 — RHSA для CVE-2026-41035 (use-after-free в xattr)
+- https://security-tracker.debian.org/tracker/source-package/rsync — Debian security tracker (все CVE)
 - https://nvd.nist.gov/ — Национальная база CVE
+- https://nvd.nist.gov/vuln/detail/CVE-2026-43620 — CVE-2026-43620 (OOB read в receiver.c)
+- VulnCheck CNA — все CVE 3.5.0 и 3.4.3 назначены через VulnCheck
+- https://www.sentinelone.com/vulnerability-database/cve-2026-45232/ — CVE-2026-45232 (stack buffer overflow)
+
+### Distribution Security Advisories
+- https://ubuntu.com/security/notices/USN-8349-3 — USN-8349-3: rsync regression (16 Jun 2026). Регрессии после USN-8349-1, включая CVE-2025-10158, CVE-2026-29518, CVE-2026-41035, CVE-2026-43617/8/9/20, CVE-2026-45232
+- https://linuxsecurity.com/advisories/suse/rsync-suse-2026-20044-1-2025-10158 — SUSE: rsync Moderate Out Of Bounds Access Fix (CVE-2025-10158)
+- https://lists.suse.com/pipermail/suse-liberty-linux-updates/2026-April/005254.html — SUSE Liberty Linux security update
+- https://linux.oracle.com/errata/ELSA-2026-100541.html — Oracle ELSA: CVE-2026-119741 DoS
+- https://forums.rockylinux.org/t/rsync-vulnerabilities/17215 — Rocky Linux обсуждение регрессий после CVE-фиксов
+
+### Security Reports & Analyses
+- https://www.coalitioninc.com/blog/security-labs/security-alert-rsync-rce-january-2025 — CVE-2024-12084 (CVSS 9.8, RCE)
+- https://arcticwolf.com/resources/blog/multiple-vulnerabilities-in-rsync-could-be-combined-to-achieve-rce/ — Multiple rsync vulns → RCE chain
+- https://bugzilla.samba.org/show_bug.cgi?id=5201 — Bug 5201: batch + --inplace corruption (2008)
 
 ### Community / Analysis / News
 - https://github.com/RsyncProject/rsync/issues/929 — AI controversy flagship issue (2172 реакции)
 - https://github.com/RsyncProject/rsync/issues/934 — Remove AI commits (159 реакций)
 - https://alexispurslane.github.io/rsync-analysis/ — Statistical analysis: AI не увеличил баги (p=46%)
+- https://fosswire.org/news/rsync-352-patches-cve-2026-119741-checksum-dos-fixes-interru — FOSSWire: 3.5.2 обзор
 - https://news.ycombinator.com/item?id=48334021 — "Rsync 3.4.3 has hundreds of Claude commits" (123 pts)
 - https://news.ycombinator.com/item?id=48411635 — "Did Claude increase bugs in rsync?" (512 pts)
 - https://news.ycombinator.com/item?id=48379478 — "Rsync and outrage" (185 pts, tridge's Medium)
