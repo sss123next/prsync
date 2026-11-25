@@ -1,22 +1,70 @@
+//! Prsync entry point.
+//!
+//! Dispatches to one of three modes:
+//!
+//! - **Local mode**: source → dest on the same filesystem
+//! - **Sender mode** (push): local source → remote dest via native protocol
+//! - **Receiver mode** (pull): remote source → local dest via native protocol
+//! - **Daemon mode** (`--daemon`): listen for incoming connections
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-
-use prsync::cli::args::Args;
+use prsync::cli::args::{adaptive_target, is_remote_path, parse_remote_path, Args};
+use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
+
+mod daemon;
 
 fn main() -> ExitCode {
     let args = Args::parse();
 
-    // Future: dispatch to --rsync-compat mode
+    // ── Rsync compat mode (not yet implemented) ─────────────────
     if args.rsync_compat {
         eprintln!("prsync: --rsync-compat mode not yet implemented");
         return ExitCode::FAILURE;
     }
 
-    // Resolve source and dest paths
-    let source = &args.source;
-    let dest = &args.dest;
+    // ── Daemon mode ─────────────────────────────────────────────
+    if args.daemon {
+        if let Err(e) = daemon::run_daemon(&args) {
+            eprintln!("prsync: daemon error: {e:#}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // ── Determine mode from source/dest paths ───────────────────
+    let source_is_remote = is_remote_path(&args.source);
+    let dest_is_remote = is_remote_path(&args.dest);
+
+    match (source_is_remote, dest_is_remote) {
+        (true, true) => {
+            eprintln!("prsync: both source and dest are remote — use local path for one");
+            ExitCode::FAILURE
+        }
+        (true, false) => {
+            // Pull mode: remote source → local dest
+            run_receiver(&args)
+        }
+        (false, true) => {
+            // Push mode: local source → remote dest
+            run_sender(&args)
+        }
+        (false, false) => {
+            // Local mode: local source → local dest
+            run_local(&args)
+        }
+    }
+}
+
+// ── Local mode ──────────────────────────────────────────────────
+
+/// Run local file or directory sync.
+fn run_local(args: &Args) -> ExitCode {
+    let source = PathBuf::from(&args.source);
+    let dest = PathBuf::from(&args.dest);
 
     if !source.exists() {
         eprintln!("prsync: source does not exist: {}", source.display());
@@ -24,44 +72,473 @@ fn main() -> ExitCode {
     }
 
     if source.is_dir() {
-        eprintln!("prsync: directory syncing not yet implemented (use --rsync-compat for now)");
-        return ExitCode::FAILURE;
+        run_local_dir(&source, &dest, args)
+    } else {
+        run_local_file(&source, &dest, args)
     }
+}
 
-    // Single file sync
-    match sync_file(source, dest, &args) {
+/// Sync a single local file.
+fn run_local_file(source: &std::path::Path, dest: &std::path::Path, args: &Args) -> ExitCode {
+    match sync_file(source, dest, args) {
         Ok(stats) => {
-            if args.verbose || args.stats {
-                let verb = if args.dry_run { "would transfer" } else { "transferred" };
-                eprintln!(
-                    "prsync: {} — {} chunks total, {} chunks missing, {} {}",
-                    source.display(),
-                    stats.total_chunks,
-                    stats.missing_chunks,
-                    bytes_human(stats.bytes_sent),
-                    verb,
-                );
-                if stats.total_bytes > 0 {
-                    let pct = stats.bytes_sent as f64 / stats.total_bytes as f64 * 100.0;
-                    eprintln!(
-                        "prsync: efficiency — {:.1}% of file transferred ({}/{})",
-                        pct,
-                        bytes_human(stats.bytes_sent),
-                        bytes_human(stats.total_bytes),
-                    );
-                }
-            }
+            maybe_print_stats(stats, source, args);
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("prsync: error: {:#}", e);
+            eprintln!("prsync: error: {e:#}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// Format bytes in human-readable form (duplicated from pipeline.rs
-/// for main.rs standalone use — will be unified in utils).
+/// Sync a local directory tree.
+fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) -> ExitCode {
+    if !dest.exists() {
+        if let Err(e) = std::fs::create_dir_all(dest) {
+            eprintln!("prsync: failed to create destination dir: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    // Build walker from args
+    let walker = walker_from_args(args);
+    let files = walker.walk(source);
+
+    if files.is_empty() {
+        eprintln!("prsync: no files matched in {}", source.display());
+        return ExitCode::SUCCESS;
+    }
+
+    if args.verbose {
+        eprintln!("prsync: scanning {} — {} files", source.display(), files.len());
+    }
+
+    let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
+    let mut errors = 0usize;
+
+    for entry in &files {
+        if entry.is_dir || entry.is_symlink {
+            continue;
+        }
+
+        // Compute destination path: preserve relative structure
+        let rel = entry
+            .path
+            .strip_prefix(source)
+            .unwrap_or(&entry.path);
+        let dest_path = dest.join(rel);
+
+        // Create parent directories
+        if let Some(parent) = dest_path.parent() {
+            if !parent.exists() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    eprintln!("prsync: failed to create dir {}: {e}", parent.display());
+                    errors += 1;
+                    continue;
+                }
+            }
+        }
+
+        match sync_file(&entry.path, &dest_path, args) {
+            Ok(stats) => {
+                total_stats.total_chunks += stats.total_chunks;
+                total_stats.missing_chunks += stats.missing_chunks;
+                total_stats.bytes_sent += stats.bytes_sent;
+                total_stats.total_bytes += stats.total_bytes;
+
+                if args.verbose || args.itemize_changes {
+                    let verb = if stats.missing_chunks > 0 { "updated" } else { "up-to-date" };
+                    eprintln!("  {}  {}", verb, rel.display());
+                }
+            }
+            Err(e) => {
+                eprintln!("prsync: error syncing {}: {e:#}", entry.path.display());
+                errors += 1;
+            }
+        }
+    }
+
+    if args.verbose || args.stats {
+        eprintln!(
+            "prsync: {} — {} files, {} errors, {} total, {} transferred",
+            source.display(),
+            files.len(),
+            errors,
+            bytes_human(total_stats.total_bytes),
+            bytes_human(total_stats.bytes_sent),
+        );
+    }
+
+    if errors > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+// ── Sender mode (push to remote) ────────────────────────────────
+
+/// Run sender: push local source to remote dest.
+fn run_sender(args: &Args) -> ExitCode {
+    let (_host, _remote_path) = match parse_remote_path(&args.dest) {
+        Some(p) => p,
+        None => {
+            eprintln!("prsync: invalid remote destination: {}", args.dest);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let local_source = PathBuf::from(&args.source);
+    if !local_source.exists() {
+        eprintln!("prsync: source does not exist: {}", local_source.display());
+        return ExitCode::FAILURE;
+    }
+
+    // Build transport
+    let port = args.port;
+    let fingerprint = args
+        .fingerprint
+        .as_ref()
+        .map(|s| hex::decode(s).unwrap_or_default());
+
+    let mut transport: Box<dyn prsync::transfer::transport::Transport> =
+        if args.no_tls {
+            Box::new(
+                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
+                    .expect("failed to connect"),
+            )
+        } else {
+            Box::new(
+                prsync::transfer::transport::tls::TlsTransport::connect(
+                    _host,
+                    port,
+                    fingerprint.as_deref(),
+                )
+                .expect("failed to connect TLS"),
+            )
+        };
+
+    if args.verbose {
+        eprintln!("prsync: connected to {}:{}", _host, port);
+    }
+
+    // Send Hello
+    let hello = prsync::transfer::proto::frame::Frame::Hello {
+        version: 1,
+        capabilities: vec!["native-v1".to_string()],
+    };
+    let hello_encoded =
+        prsync::transfer::proto::codec::encode_frame(&hello).expect("encode hello");
+    transport
+        .write_all(&hello_encoded)
+        .expect("write hello");
+    transport.flush().expect("flush hello");
+
+    let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
+
+    if local_source.is_dir() {
+        // Directory push
+        let walker = walker_from_args(args);
+        let files = walker.walk(&local_source);
+
+        if args.verbose {
+            eprintln!(
+                "prsync: sending directory {} — {} files",
+                local_source.display(),
+                files.len()
+            );
+        }
+
+        for entry in &files {
+            if entry.is_dir || entry.is_symlink {
+                continue;
+            }
+
+            let rel = entry
+                .path
+                .strip_prefix(&local_source)
+                .unwrap_or(&entry.path);
+
+            match prsync::transfer::sender::send_file(
+                &mut *transport,
+                &entry.path,
+                adaptive_target(entry.size),
+            ) {
+                Ok(stats) => {
+                    total_stats.total_chunks += stats.total_chunks;
+                    total_stats.missing_chunks += stats.missing_chunks;
+                    total_stats.bytes_sent += stats.bytes_sent;
+                    total_stats.total_bytes += stats.total_bytes;
+
+                    if args.verbose || args.itemize_changes {
+                        eprintln!(
+                            "  {}  {} ({} chunks, {} missing)",
+                            if stats.missing_chunks > 0 {
+                                "sent"
+                            } else {
+                                "up-to-date"
+                            },
+                            rel.display(),
+                            stats.total_chunks,
+                            stats.missing_chunks,
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("prsync: error sending {}: {e:#}", rel.display());
+                }
+            }
+        }
+
+        // Send EndOfTree
+        let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
+        let eot_encoded =
+            prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
+        transport.write_all(&eot_encoded).expect("write EOT");
+        transport.flush().expect("flush EOT");
+    } else {
+        // Single file push
+        let target_size = adaptive_target(
+            std::fs::metadata(&local_source)
+                .map(|m| m.len())
+                .unwrap_or(0),
+        );
+
+        match prsync::transfer::sender::send_file(&mut *transport, &local_source, target_size) {
+            Ok(stats) => {
+                total_stats = stats;
+            }
+            Err(e) => {
+                eprintln!("prsync: error: {e:#}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
+            }
+        }
+
+        // Send EndOfTree
+        let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
+        let eot_encoded =
+            prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
+        transport.write_all(&eot_encoded).expect("write EOT");
+        transport.flush().expect("flush EOT");
+    }
+
+    if args.verbose || args.stats {
+        eprintln!(
+            "prsync: sent {} chunks, {} missing, {} transferred",
+            total_stats.total_chunks,
+            total_stats.missing_chunks,
+            bytes_human(total_stats.bytes_sent),
+        );
+    }
+
+    transport.close().ok();
+    ExitCode::SUCCESS
+}
+
+// ── Receiver mode (pull from remote) ────────────────────────────
+
+/// Run receiver: pull remote source to local dest.
+fn run_receiver(args: &Args) -> ExitCode {
+    let (_host, _remote_path) = match parse_remote_path(&args.source) {
+        Some(p) => p,
+        None => {
+            eprintln!("prsync: invalid remote source: {}", args.source);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let local_dest = PathBuf::from(&args.dest);
+
+    // Build transport
+    let port = args.port;
+    let fingerprint = args
+        .fingerprint
+        .as_ref()
+        .map(|s| hex::decode(s).unwrap_or_default());
+
+    let mut transport: Box<dyn prsync::transfer::transport::Transport> =
+        if args.no_tls {
+            Box::new(
+                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
+                    .expect("failed to connect"),
+            )
+        } else {
+            Box::new(
+                prsync::transfer::transport::tls::TlsTransport::connect(
+                    _host,
+                    port,
+                    fingerprint.as_deref(),
+                )
+                .expect("failed to connect TLS"),
+            )
+        };
+
+    if args.verbose {
+        eprintln!("prsync: connected to {}:{}", _host, port);
+    }
+
+    // Receive Hello
+    let hello_buf = read_frame(&mut *transport).expect("read hello");
+    let (hello_frame, _) =
+        prsync::transfer::proto::codec::decode_frame(&hello_buf).expect("decode hello");
+    if args.verbose {
+        eprintln!(
+            "prsync: peer {} v{}",
+            hello_frame.name(),
+            match &hello_frame {
+                prsync::transfer::proto::frame::Frame::Hello { version, .. } => *version,
+                _ => 0,
+            }
+        );
+    }
+
+    // Create parent directory
+    if let Some(parent) = local_dest.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+
+    let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
+
+    // Receive files until EndOfTree
+    loop {
+        let frame_buf = match read_frame_optional(&mut *transport) {
+            Some(buf) => buf,
+            None => break, // connection closed
+        };
+
+        let (frame, _) =
+            prsync::transfer::proto::codec::decode_frame(&frame_buf).expect("decode frame");
+
+        match frame {
+            prsync::transfer::proto::frame::Frame::EndOfTree => {
+                if args.verbose {
+                    eprintln!("prsync: end of tree");
+                }
+                break;
+            }
+            prsync::transfer::proto::frame::Frame::FileManifest(info) => {
+                let dest_path = if info.path.starts_with('/') {
+                    // Absolute path in manifest — use as-is relative to dest root
+                    let rel = info.path.trim_start_matches('/');
+                    if _remote_path == "/" || _remote_path.is_empty() {
+                        local_dest.join(rel)
+                    } else {
+                        local_dest.join(rel) // receiver-side joining
+                    }
+                } else {
+                    local_dest.join(&info.path)
+                };
+
+                if args.verbose {
+                    eprintln!(
+                        "prsync: receiving {} ({} chunks, {})",
+                        info.path,
+                        info.chunks.len(),
+                        bytes_human(info.size),
+                    );
+                }
+
+                match prsync::transfer::receiver::receive_file_from_manifest(
+                    &mut *transport,
+                    &dest_path,
+                    &info,
+                ) {
+                    Ok(stats) => {
+                        total_stats.total_chunks += stats.total_chunks;
+                        total_stats.missing_chunks += stats.missing_chunks;
+                        total_stats.bytes_sent += stats.bytes_sent;
+                        total_stats.total_bytes += stats.total_bytes;
+                    }
+                    Err(e) => {
+                        eprintln!("prsync: error receiving {}: {e:#}", info.path);
+                    }
+                }
+            }
+            other => {
+                if args.verbose {
+                    eprintln!("prsync: unexpected frame: {other}");
+                }
+            }
+        }
+    }
+
+    if args.verbose || args.stats {
+        eprintln!(
+            "prsync: received {} chunks, {} missing, {} transferred",
+            total_stats.total_chunks,
+            total_stats.missing_chunks,
+            bytes_human(total_stats.bytes_sent),
+        );
+    }
+
+    transport.close().ok();
+    ExitCode::SUCCESS
+}
+
+// ── Helpers ─────────────────────────────────────────────────────
+
+/// Build a `Walker` from CLI args.
+fn walker_from_args(_args: &Args) -> Walker {
+    Walker::new()
+}
+
+/// Print sync stats if requested.
+fn maybe_print_stats(
+    stats: prsync::transfer::pipeline::SyncStats,
+    source: &std::path::Path,
+    args: &Args,
+) {
+    if args.verbose || args.stats {
+        let verb = if args.dry_run {
+            "would transfer"
+        } else {
+            "transferred"
+        };
+        eprintln!(
+            "prsync: {} — {} chunks total, {} chunks missing, {} {}",
+            source.display(),
+            stats.total_chunks,
+            stats.missing_chunks,
+            bytes_human(stats.bytes_sent),
+            verb,
+        );
+        if stats.total_bytes > 0 {
+            let pct = stats.bytes_sent as f64 / stats.total_bytes as f64 * 100.0;
+            eprintln!(
+                "prsync: efficiency — {:.1}% of file transferred ({}/{})",
+                pct,
+                bytes_human(stats.bytes_sent),
+                bytes_human(stats.total_bytes),
+            );
+        }
+    }
+}
+
+/// Read a complete frame from a transport (4-byte length prefix + payload).
+fn read_frame(transport: &mut dyn prsync::transfer::transport::Transport) -> anyhow::Result<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    transport
+        .read_exact(&mut len_buf)
+        .map_err(|e| anyhow::anyhow!("failed to read frame length: {e}"))?;
+    let frame_len = u32::from_le_bytes(len_buf) as usize;
+    let mut frame_buf = vec![0u8; frame_len + 4];
+    frame_buf[..4].copy_from_slice(&len_buf);
+    transport
+        .read_exact(&mut frame_buf[4..])
+        .map_err(|e| anyhow::anyhow!("failed to read frame payload: {e}"))?;
+    Ok(frame_buf)
+}
+
+/// Read a frame, returning `None` on connection close (EOF).
+fn read_frame_optional(
+    transport: &mut dyn prsync::transfer::transport::Transport,
+) -> Option<Vec<u8>> {
+    read_frame(transport).ok()
+}
+
+/// Format bytes in human-readable form.
 fn bytes_human(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB"];
     if bytes == 0 {

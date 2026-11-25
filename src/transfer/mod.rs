@@ -4,3 +4,7 @@
 //! for efficient file synchronisation.
 
 pub mod pipeline;
+pub mod proto;
+pub mod receiver;
+pub mod sender;
+pub mod transport;

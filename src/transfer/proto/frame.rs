@@ -1,0 +1,225 @@
+//! Wire protocol frame types.
+//!
+//! Each frame has a one-byte tag followed by a type-specific payload.
+//! The codec wraps these with a length prefix for transport.
+
+use std::fmt;
+
+/// Protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Frame tag byte — identifies the frame type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FrameTag {
+    Hello = 0x01,
+    FileManifest = 0x02,
+    ChunkRequest = 0x03,
+    ChunkData = 0x04,
+    ChunkMissing = 0x05,
+    Complete = 0x06,
+    Error = 0x07,
+    Progress = 0x08,
+    Cancel = 0x09,
+    KeepAlive = 0x0A,
+    Stats = 0x0B,
+    Resume = 0x0C,
+    ManifestAck = 0x0D,
+    DirEntry = 0x0E,
+    Symlink = 0x0F,
+    Delete = 0x10,
+    EndOfTree = 0x11,
+}
+
+impl FrameTag {
+    /// Create a frame tag from a byte. Returns `None` for invalid tags.
+    #[must_use]
+    pub fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0x01 => Some(Self::Hello),
+            0x02 => Some(Self::FileManifest),
+            0x03 => Some(Self::ChunkRequest),
+            0x04 => Some(Self::ChunkData),
+            0x05 => Some(Self::ChunkMissing),
+            0x06 => Some(Self::Complete),
+            0x07 => Some(Self::Error),
+            0x08 => Some(Self::Progress),
+            0x09 => Some(Self::Cancel),
+            0x0A => Some(Self::KeepAlive),
+            0x0B => Some(Self::Stats),
+            0x0C => Some(Self::Resume),
+            0x0D => Some(Self::ManifestAck),
+            0x0E => Some(Self::DirEntry),
+            0x0F => Some(Self::Symlink),
+            0x10 => Some(Self::Delete),
+            0x11 => Some(Self::EndOfTree),
+            _ => None,
+        }
+    }
+
+    /// Convert to byte.
+    #[must_use]
+    pub const fn to_byte(self) -> u8 {
+        self as u8
+    }
+}
+
+/// A chunk hash entry for manifest exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkInfo {
+    /// Offset in the source file.
+    pub offset: u64,
+    /// Chunk length in bytes.
+    pub length: u32,
+    /// xxh128 hash of chunk content.
+    pub hash: [u8; 16],
+}
+
+/// File metadata for manifest exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    /// Relative path from sync root.
+    pub path: String,
+    /// File size in bytes.
+    pub size: u64,
+    /// Modification time (UNIX timestamp in seconds).
+    pub mtime: u64,
+    /// Unix permission bits.
+    pub mode: u32,
+    /// Chunk list.
+    pub chunks: Vec<ChunkInfo>,
+}
+
+/// Wire protocol frame — all 17 types.
+#[derive(Debug, Clone)]
+pub enum Frame {
+    /// Connection handshake.
+    Hello {
+        version: u32,
+        capabilities: Vec<String>,
+    },
+    /// File metadata and chunk index (sender → receiver).
+    FileManifest(FileInfo),
+    /// Request missing chunks by hash (receiver → sender).
+    ChunkRequest {
+        chunk_hashes: Vec<[u8; 16]>,
+    },
+    /// Chunk data payload (sender → receiver).
+    ChunkData {
+        offset: u64,
+        length: u32,
+        hash: [u8; 16],
+        data: Vec<u8>,
+    },
+    /// A chunk that could not be matched in the receiver.
+    ChunkMissing {
+        hash: [u8; 16],
+    },
+    /// Transfer complete with status code.
+    Complete {
+        status: u32,
+    },
+    /// Protocol error.
+    Error {
+        code: u32,
+        message: String,
+    },
+    /// Progress update.
+    Progress {
+        bytes_transferred: u64,
+        total_bytes: u64,
+    },
+    /// Cancel the transfer.
+    Cancel {
+        reason: String,
+    },
+    /// Connection keepalive (no payload).
+    KeepAlive,
+    /// Transfer statistics (sender → receiver).
+    Stats {
+        total_files: u32,
+        total_bytes: u64,
+        elapsed_secs: f64,
+    },
+    /// Resume from a checkpoint offset.
+    Resume {
+        checkpoint_offset: u64,
+        file_hash: [u8; 16],
+    },
+    /// Acknowledge manifest receipt.
+    ManifestAck {
+        file_count: u32,
+    },
+    /// Directory entry.
+    DirEntry {
+        path: String,
+        mode: u32,
+    },
+    /// Symlink entry.
+    Symlink {
+        path: String,
+        target: String,
+    },
+    /// Delete extraneous file.
+    Delete {
+        path: String,
+    },
+    /// End of directory tree marker.
+    EndOfTree,
+}
+
+impl Frame {
+    /// Tag byte for this frame.
+    #[must_use]
+    pub fn tag(&self) -> FrameTag {
+        match self {
+            Self::Hello { .. } => FrameTag::Hello,
+            Self::FileManifest(_) => FrameTag::FileManifest,
+            Self::ChunkRequest { .. } => FrameTag::ChunkRequest,
+            Self::ChunkData { .. } => FrameTag::ChunkData,
+            Self::ChunkMissing { .. } => FrameTag::ChunkMissing,
+            Self::Complete { .. } => FrameTag::Complete,
+            Self::Error { .. } => FrameTag::Error,
+            Self::Progress { .. } => FrameTag::Progress,
+            Self::Cancel { .. } => FrameTag::Cancel,
+            Self::KeepAlive => FrameTag::KeepAlive,
+            Self::Stats { .. } => FrameTag::Stats,
+            Self::Resume { .. } => FrameTag::Resume,
+            Self::ManifestAck { .. } => FrameTag::ManifestAck,
+            Self::DirEntry { .. } => FrameTag::DirEntry,
+            Self::Symlink { .. } => FrameTag::Symlink,
+            Self::Delete { .. } => FrameTag::Delete,
+            Self::EndOfTree => FrameTag::EndOfTree,
+        }
+    }
+
+    /// Human-readable frame name.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Hello { .. } => "Hello",
+            Self::FileManifest(_) => "FileManifest",
+            Self::ChunkRequest { .. } => "ChunkRequest",
+            Self::ChunkData { .. } => "ChunkData",
+            Self::ChunkMissing { .. } => "ChunkMissing",
+            Self::Complete { .. } => "Complete",
+            Self::Error { .. } => "Error",
+            Self::Progress { .. } => "Progress",
+            Self::Cancel { .. } => "Cancel",
+            Self::KeepAlive => "KeepAlive",
+            Self::Stats { .. } => "Stats",
+            Self::Resume { .. } => "Resume",
+            Self::ManifestAck { .. } => "ManifestAck",
+            Self::DirEntry { .. } => "DirEntry",
+            Self::Symlink { .. } => "Symlink",
+            Self::Delete { .. } => "Delete",
+            Self::EndOfTree => "EndOfTree",
+        }
+    }
+}
+
+impl fmt::Display for Frame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Frame::{}", self.name())
+    }
+}

@@ -5,4 +5,6 @@
 //! FastCDC algorithm, enabling efficient delta transfer.
 
 pub mod chunker;
+pub mod index;
 pub mod parallel_chunker;
+pub mod walker;

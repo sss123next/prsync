@@ -14,13 +14,13 @@ use clap::Parser;
 pub struct Args {
     // ── Positional arguments ────────────────────────────────────────
 
-    /// Source path (file or directory)
+    /// Source path (file or directory); use `host:path` for remote source
     #[arg(value_name = "SOURCE")]
-    pub source: PathBuf,
+    pub source: String,
 
-    /// Destination path (file or directory)
+    /// Destination path (file or directory); use `host:path` for remote dest
     #[arg(value_name = "DEST")]
-    pub dest: PathBuf,
+    pub dest: String,
 
     // ── Behaviour flags ─────────────────────────────────────────────
 
@@ -75,6 +75,22 @@ pub struct Args {
     #[arg(long)]
     pub rsync_compat: bool,
 
+    /// Run in daemon/server mode (listen for incoming connections)
+    #[arg(long)]
+    pub daemon: bool,
+
+    /// Listen address for daemon mode (default: 0.0.0.0:8731)
+    #[arg(long, default_value = "0.0.0.0:8731")]
+    pub listen: String,
+
+    /// Disable TLS for native protocol (use plain TCP)
+    #[arg(long)]
+    pub no_tls: bool,
+
+    /// Peer fingerprint for TOFU verification (hex string)
+    #[arg(long)]
+    pub fingerprint: Option<String>,
+
     /// Hash algorithm: xxh128, blake3 (default: xxh128)
     #[arg(long, default_value = "xxh128")]
     pub checksum: String,
@@ -111,6 +127,43 @@ impl Args {
             adaptive_target(file_size)
         }
     }
+
+    /// Check if the source string looks like a remote path (`host:path`).
+    pub fn is_remote_source(&self) -> bool {
+        is_remote_path(&self.source)
+    }
+
+    /// Check if the dest string looks like a remote path (`host:path`).
+    pub fn is_remote_dest(&self) -> bool {
+        is_remote_path(&self.dest)
+    }
+
+    /// Parse remote source into `(host, path)`.
+    pub fn remote_source(&self) -> Option<(&str, &str)> {
+        parse_remote_path(&self.source)
+    }
+
+    /// Parse remote dest into `(host, path)`.
+    pub fn remote_dest(&self) -> Option<(&str, &str)> {
+        parse_remote_path(&self.dest)
+    }
+
+    /// Get source as `PathBuf` (for local paths only).
+    pub fn source_path(&self) -> Option<PathBuf> {
+        if self.is_remote_source() { None } else { Some(PathBuf::from(&self.source)) }
+    }
+
+    /// Get dest as `PathBuf` (for local paths only).
+    pub fn dest_path(&self) -> Option<PathBuf> {
+        if self.is_remote_dest() { None } else { Some(PathBuf::from(&self.dest)) }
+    }
+
+    /// Resolve a remote path into a hostname and path.
+    /// Returns `None` if path doesn't match `[user@]host:path` pattern.
+    #[must_use]
+    pub fn parse_remote_path(s: &str) -> Option<(&str, &str)> {
+        parse_remote_path(s)
+    }
 }
 
 /// Parse a human-readable size string (e.g. "64k", "1m", "256K").
@@ -133,7 +186,8 @@ fn parse_size(s: &str) -> Option<u64> {
 }
 
 /// Adaptive target chunk size based on file size.
-fn adaptive_target(file_size: u64) -> u64 {
+#[must_use]
+pub fn adaptive_target(file_size: u64) -> u64 {
     if file_size <= 16 * 1024 * 1024 {
         16 * 1024 // 16 KiB
     } else if file_size <= 1024 * 1024 * 1024 {
@@ -143,6 +197,68 @@ fn adaptive_target(file_size: u64) -> u64 {
     } else {
         1024 * 1024 // 1 MiB
     }
+}
+
+/// Check if a path string looks like a remote path (`[user@]host:path`).
+///
+/// A path is considered remote if it contains a colon before any `/`
+/// and the part before the colon looks like a hostname (no path separators).
+#[must_use]
+pub fn is_remote_path(s: &str) -> bool {
+    parse_remote_path(s).is_some()
+}
+
+/// Parse a remote path string into `(host, path)`.
+///
+/// Supports formats:
+/// - `host:path`
+/// - `user@host:path`
+/// - `host:/absolute/path`
+/// - `host:relative/path`
+///
+/// Returns `None` if the string doesn't match the remote pattern.
+/// A colon in the first path component (before any `/`) triggers
+/// remote detection.
+#[must_use]
+pub fn parse_remote_path(s: &str) -> Option<(&str, &str)> {
+    // Trim whitespace
+    let s = s.trim();
+
+    // Must contain a colon
+    let colon_pos = s.find(':')?;
+
+    // Colon must be before any `/` or `\` (otherwise it's a Windows path or similar)
+    let first_slash = s.find(|c: char| c == '/' || c == '\\');
+    if let Some(slash_pos) = first_slash {
+        if colon_pos > slash_pos {
+            return None; // colon after first path separator — not remote
+        }
+    }
+
+    // Colon at start? Not remote.
+    if colon_pos == 0 {
+        return None;
+    }
+
+    let host = &s[..colon_pos];
+    let path = &s[colon_pos + 1..];
+
+    // Host part must not be empty
+    if host.is_empty() {
+        return None;
+    }
+
+    // Host part must not contain path separators
+    if host.contains('/') || host.contains('\\') {
+        return None;
+    }
+
+    // Single letter + colon is a Windows drive letter, not a remote path
+    if host.len() == 1 && host.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+
+    Some((host, path))
 }
 
 #[cfg(test)]
@@ -176,5 +292,40 @@ mod tests {
     fn test_parse_size_invalid() {
         assert_eq!(parse_size(""), None);
         assert_eq!(parse_size("xyz"), None);
+    }
+
+    #[test]
+    fn test_remote_path_parsing() {
+        // Remote paths
+        assert_eq!(parse_remote_path("host:/path/to/file"), Some(("host", "/path/to/file")));
+        assert_eq!(parse_remote_path("server:relative/path"), Some(("server", "relative/path")));
+        assert_eq!(parse_remote_path("user@host:path"), Some(("user@host", "path")));
+        assert_eq!(parse_remote_path("192.168.1.1:/data"), Some(("192.168.1.1", "/data")));
+
+        // Local paths (not remote)
+        assert!(parse_remote_path("/local/path").is_none());
+        assert!(parse_remote_path("relative/path").is_none());
+        assert!(parse_remote_path("C:\\windows\\path").is_none());
+        assert!(parse_remote_path("").is_none());
+        assert!(parse_remote_path(":path").is_none());
+    }
+
+    #[test]
+    fn test_remote_path_isolation() {
+        // A file named "host:path" in current dir is NOT detected as remote
+        // if the file actually exists (we can't check that here, but the
+        // parser should correctly identify the remote pattern.)
+        let cases: &[(&str, bool)] = &[
+            ("/absolute/path", false),
+            ("./relative/path", false),
+            ("host:/absolute", true),
+            ("host:relative", true),
+            ("host:", true), // edge case — remote path with empty path part
+            (":notremote", false),
+            ("host", false), // no colon at all
+        ];
+        for (input, expected) in cases {
+            assert_eq!(is_remote_path(input), *expected, "is_remote_path({input:?})");
+        }
     }
 }
