@@ -45,7 +45,9 @@ rcgen = "0.13"
 pem = "3"
 
 [dev-dependencies]
-# TBD
+criterion = { version = "0.8", features = ["html_reports"] }
+rand = "0.8"
+tempfile = "3"
 
 [profile.release]
 opt-level = 3
@@ -53,3 +55,19 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 debug = false
+
+[[bench]]
+name = "chunker_bench"
+harness = false
+
+[[bench]]
+name = "hash_bench"
+harness = false
+
+[[bench]]
+name = "transfer_bench"
+harness = false
+
+[[bench]]
+name = "vs_rsync_bench"
+harness = false
