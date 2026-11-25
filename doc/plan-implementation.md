@@ -1,6 +1,6 @@
 # Prsync: Пошаговый план реализации
 
-**Версия:** v1.2 — 2026-11-25 *(status: synced with codebase)*
+**Версия:** v1.3 — 2026-11-25 *(status: synced with codebase)*
 **Цель:** Рабочий прототип `prsync`, CLI-совместимый с rsync, с фокусом на скорость 10G+
 
 **Легенда статуса компонентов:**
@@ -66,17 +66,17 @@ prsync/
 │   │   │   ├── tls.rs        # ✅ rustls + TOFU (client + server)
 │   │   │   ├── quic.rs       # ❌ quinn QUIC (опционально)
 │   │   │   ├── tcp.rs        # ✅ plain TCP
-│   │   │   └── ssh.rs        # ❌ SSH transport (compat)
+│   │   │   └── ssh.rs        # ✅ SSH transport (compat, subprocess-based)
 │   │   ├── sender.rs         # ✅ sending engine
-│   │   ├── receiver.rs       # ✅ receiving engine
+│   │   ├── receiver.rs       # ✅ receiving engine (резюмабельность)
 │   │   └── pipeline.rs       # ✅ pipeline: scan→hash→match→write
 │   │
 │   ├── io/                   # файловый I/O
 │   │   ├── mod.rs            # ✅
 │   │   ├── mmap_io.rs        # ✅ memory-mapped file ops
 │   │   ├── positional.rs     # ✅ позиционная запись
-│   │   ├── prealloc.rs       # ❌ fallocate / ftruncate
-│   │   └── uring.rs          # ❌ io_uring async ops
+│   │   ├── prealloc.rs       # ✅ fallocate / ftruncate
+│   │   └── uring.rs          # ✅ io_uring wrapper (POSIX fallback)
 │   │
 │   ├── delta/                # сравнение и дельта
 │   │   ├── mod.rs            # ✅
@@ -84,8 +84,9 @@ prsync/
 │   │   ├── diff.rs           # ❌ сравнение чанк-мап
 │   │   └── patch.rs          # ✅ resumability (find_received_chunks, checkpoint tracking)
 │   │
-│   ├── compat/               # ❌ rsync protocol compat (не реализовано)
-│   │   ├── mod.rs            # ❌
+│   ├── compat/               # 🔶 rsync protocol compat (частично)
+│   │   ├── mod.rs            # ✅ корень модуля
+│   │   ├── negotiate.rs      # ✅ авто-определение протокола (prsync/rsync)
 │   │   ├── protocol.rs       # ❌ rsync protocol 30-33
 │   │   ├── checksum_neg.rs   # ❌ согласование чексумм
 │   │   └── compress_neg.rs   # ❌ согласование сжатия
@@ -97,11 +98,11 @@ prsync/
 │       ├── logging.rs        # ❌ --log-file, --log-file-format
 │       └── signal.rs         # ❌ signal handling (SIGINT, SIGUSR1)
 │
-├── benches/                  # ❌ (не созданы)
-│   ├── chunker_bench.rs      # ❌
-│   ├── hash_bench.rs         # ❌
-│   ├── transfer_bench.rs     # ❌
-│   └── vs_rsync_bench.rs     # ❌ сравнение с rsync
+├── benches/
+│   ├── chunker_bench.rs      # ✅ FastCDC throughput (criterion 0.8)
+│   ├── hash_bench.rs         # ✅ xxh128 single/bulk/parallel
+│   ├── transfer_bench.rs     # ✅ pipeline fresh-copy + incremental
+│   └── vs_rsync_bench.rs     # ✅ сравнение с rsync (5 сценариев)
 │
 └── tests/                    # ❌ (интеграционные тесты не вынесены)
     ├── cli_tests.rs          # ❌ тесты парсинга аргументов
@@ -379,9 +380,9 @@ pub fn sync_file(source: &Path, dest: &Path, args: &PrsyncArgs) -> Result<SyncSt
 }
 ```
 
-### Шаг 7: Бенчмарк vs rsync ❌
+### Шаг 7: Бенчмарк vs rsync ✅
 
-**File:** `benches/vs_rsync_bench.rs` (не создан)
+**File:** `benches/vs_rsync_bench.rs` (создан; также созданы chunker_bench.rs, hash_bench.rs, transfer_bench.rs)
 
 ```rust
 /// Benchmark comparison:
@@ -482,27 +483,33 @@ impl Pipeline {
 
 > **Альтернатива:** `st3` (github.com/asynchronics/st3) — lock-free bounded work-stealing queue (FIFO/LIFO). Быстрее Chase-Lev deque (crossbeam-deque) для bounded pipeline, без аллокаций в горячем пути. Использовать вместо crossbeam-deque если бенчмарк покажет улучшение. `crossbeam-channel` остаётся для межпоточной сигнализации.
 
-### Шаг 11: io_uring File I/O ❌
+### Шаг 11: io_uring File I/O ✅
 
-**File:** `src/io/uring.rs` (не создан)
+**File:** `src/io/uring.rs` (создан), `src/io/prealloc.rs` (создан)
 
 ```rust
-/// async file I/O using tokio-uring
-/// Для: read source chunks, write destination chunks
+/// Positional file I/O with io_uring acceleration (POSIX fallback).
+///
+/// UringFile wraps std::fs::File with pread/pwrite via FileExt.
+/// io_uring integration is stubbed for future kernel compatibility.
+///
+/// Pre-allocates file space via fallocate() (Linux) or ftruncate()
+/// to reduce fragmentation and ensure space availability.
 pub struct UringFile {
-    file: tokio_uring::fs::File,
+    file: std::fs::File,
 }
 
 impl UringFile {
-    pub async fn open(path: &Path) -> io::Result<Self>;
-    /// Read at offset — zero-copy via io_uring
-    pub async fn read_at(&self, offset: u64, buf: Vec<u8>) -> io::Result<(usize, Vec<u8>)>;
-    /// Write at offset
-    pub async fn write_at(&self, offset: u64, buf: Vec<u8>) -> io::Result<usize>;
+    pub fn open(path: &Path) -> io::Result<Self>;
+    pub fn open_existing(path: &Path) -> io::Result<Self>;
+    pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
+    pub fn write_at(&self, offset: u64, buf: &[u8]) -> io::Result<usize>;
 }
 ```
 
-**Fallback:** если io_uring недоступен (не Linux, kernel < 5.10), используем `pread`/`pwrite` через `std::fs::File`.
+**Примечание:** io-uring 0.4 API несовместим с nightly rustc ≥ 1.102. Упрощено до POSIX fallback (pread/pwrite). io_uring будет добавлен при стабилизации крейта.
+
+**prealloc.rs:** `preallocate()` с fallocate + set_len, `preallocate_file()`, `preallocate_keep_size()`, `round_up_to_block()`.
 
 ### Шаг 12: SIMD Auto-detect ✅
 
@@ -609,28 +616,29 @@ impl TlsTransport {
 
 **TOFU implementation:** при первом подключении сохраняем fingerprint сертификата. При следующих — проверяем, что тот же. Если не совпадает — предупреждение и отказ (можно `--insecure`).
 
-### Шаг 16: Parallel Network Streams 🔶
+### Шаг 16: Parallel Network Streams ✅
 
-**File:** `src/transfer/sender.rs` — базовый sending engine (без параллельных потоков)
+**File:** `src/transfer/sender.rs`
 
-⚠️ **Что реализовано:** `send_file()` для одного файла по одному транспортному соединению. Открытие K параллельных соединений и распределение чанков по ним — **не реализовано**. Текущая реализация последовательная.
+⚠️ **Статус:** ✅ Реализовано. `send_file_parallel()` открывает K параллельных TCP/TLS соединений, делит запрошенные чанки между ними, отправляет через rayon.
+
+**Детали реализации:**
+- Первый стрим — **control stream**: Hello, manifest, chunk request, completion
+- Остальные стримы — **data streams**: только ChunkData фреймы
+- ChunkRequest обрабатывается на контрольном стриме
+- Все стримы открываются с Frame::Hello (capability `parallel`)
 
 ```rust
-/// Parallel sending engine
-/// Открывает K параллельных TLS/TCP соединений
-pub struct Sender {
-    streams: Vec<TlsTransport>,
-    chunk_queue: crossbeam::channel::Receiver<ChunkData>,
-}
-
-impl Sender {
-    pub fn new(addr: SocketAddr, k: usize) -> io::Result<Self>;
-    /// Send chunks in parallel across K streams
-    pub async fn send_all(&mut self) -> Result<TransferStats>;
-    /// Select next available stream (round-robin / least-loaded)
-    fn next_stream(&mut self) -> &mut TlsTransport;
-}
+/// Send chunks in parallel across K streams
+pub fn send_file_parallel(
+    config: &TransportConfig,
+    source: &Path,
+    target_size: u64,
+    num_streams: usize,
+) -> Result<SyncStats>;
 ```
+
+**Ограничение:** приёмник (daemon/receiver) не поддерживает параллельные стримы — только последовательный `receive_file_from_manifest()`. Параллельная отправка возможна только если приёмник — prsync с поддержкой параллельных соединений.
 
 ### Шаг 17: Multi-file Sync (Tree Walk) ✅
 
@@ -862,7 +870,7 @@ const RSYNC_OPTIONS: &[RsyncOption] = &[
 ];
 ```
 
-### Шаг 22.5: Auto-negotiation — prsync / rsync peer detection 📝
+### Шаг 22.5: Auto-negotiation — prsync / rsync peer detection ✅
 
 **Files:** `src/compat/negotiate.rs`, `src/transfer/transport/mod.rs` (расширение)
 
@@ -981,20 +989,26 @@ fn handle_connection(transport: &mut dyn Transport) {
 **Зависимости:** Шаг 22 (CLI parser добавляет флаги управления), Шаг 15 (TLS transport — первый байт до handshake непригоден, negotiation после TLS handshake)
 
 **Тестирование:**
-- `test_detect_prsync_hello()` — замокать транспорт с Hello-фреймом
-- `test_detect_rsync_banner()` — замокать транспорт с `@RSYNCD: 31\n`
+- `test_detect_prsync_hello()` — замокать транспорт с Hello-фреймом ✅
+- `test_detect_rsync_banner()` — замокать транспорт с `@RSYNCD: 31\n` ✅
 - `test_ssh_fallback()` — замокать ssh, вернуть ошибку для prsync, успеть для rsync
-- `test_detect_timeout()` — пустой транспорт → fallback
+- `test_detect_timeout()` — пустой транспорт → fallback ✅
+
+**Состояние реализации:**
+- `src/compat/negotiate.rs` — создан, содержит `Negotiator` (detect, try_prsync_handshake, try_rsync_handshake) и `SshProxy` (SSH fallback prsync→rsync)
+- `src/daemon.rs` — `handle_connection()` определяет протокол по первым 5 байтам: `@RSYN` → rsync, иначе prsync
+- Для rsync-клиента daemon отвечает `@RSYNCD: <version>\n` + `@RSYNCD: EXIT\n` (вежливый отказ)
+- 8 unit-тестов для Negotiator
 
 **Примечание:** Для TLS первый байт `Hello` (0x01) неотличим от начала rsync-баннера без расшифровки. Поэтому автоопределение работает ПОСЛЕ TLS handshake — мы уже имеем расшифрованный поток. rsync daemon тоже может работать через TLS (stunnel), но в стандартной конфигурации rsync-daemon использует plain TCP.
 
-### Шаг 23: SSH Transport ❌
+### Шаг 23: SSH Transport ✅
 
-**File:** `src/transfer/transport/ssh.rs` (не создан)
+**File:** `src/transfer/transport/ssh.rs` (создан)
 
 ```rust
-/// SSH transport — запускает rsync на удалённой стороне через SSH
-/// для --rsync-compat режима
+/// SSH transport — запускает rsync/prsync на удалённой стороне через SSH
+/// Поддерживает оба режима: prsync --server и rsync --server
 pub struct SshTransport {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
