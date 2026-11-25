@@ -13,7 +13,17 @@ categories = ["network", "filesystem"]
 # Phase 0 dependencies will be added as we go
 
 [dependencies]
-# TBD — added incrementally during implementation
+# ── CLI ──────────────────────────────────────────────────────────
+clap = { version = "4", features = ["derive"] }
+
+# ── Hashing ──────────────────────────────────────────────────────
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+# ── I/O ──────────────────────────────────────────────────────────
+memmap2 = "0.9"
+
+# ── Error handling ───────────────────────────────────────────────
+anyhow = "1"
 
 [dev-dependencies]
 # TBD

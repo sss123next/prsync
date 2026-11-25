@@ -1,7 +1,15 @@
 [target.x86_64-unknown-linux-gnu]
 # Compile with native CPU optimisations (AVX2, SSE4.2, etc.)
 # Override with RUSTFLAGS="-C target-cpu=x86-64-v3" for generic builds
-rustflags = ["-C", "target-cpu=native"]
+rustflags = [
+    "-C", "target-cpu=native",
+    "-W", "clippy::pedantic",
+    "-W", "clippy::nursery",
+    "-W", "clippy::unwrap_used",
+    "-W", "clippy::missing_errors_doc",
+    "-A", "clippy::module_name_repetitions",
+    "-A", "clippy::similar_names",
+]
 
 # Faster incremental compilation
 [build]
