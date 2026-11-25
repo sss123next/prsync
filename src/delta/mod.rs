@@ -11,3 +11,4 @@
 //! not just at content-defined chunk boundaries.
 
 pub mod matcher;
+pub mod patch;

@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::cli::args::adaptive_target;
+use crate::delta::patch::{find_received_chunks, should_resume};
 use crate::io::positional::PositionalWriter;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
 use crate::transfer::proto::frame::{FileInfo, Frame};
@@ -44,6 +45,12 @@ pub fn receive_file(
 ///
 /// This is used by the daemon (which receives the manifest directly
 /// from the frame stream) and by the pull-mode client.
+///
+/// # Resumability
+///
+/// If the destination file already exists (even if partially),
+/// the receiver scans existing data to find fully-received chunks
+/// and requests only the truly missing ones from the sender.
 pub fn receive_file_from_manifest(
     transport: &mut dyn Transport,
     dest: &Path,
@@ -51,18 +58,60 @@ pub fn receive_file_from_manifest(
 ) -> Result<SyncStats> {
     let full_dest = dest.to_path_buf();
 
-    // Check if destination exists with matching size
-    let missing_hashes = if full_dest.exists() && full_dest.metadata().map_or(false, |m| m.len() == manifest.size) {
-        // Build local manifest and compare
-        let target_size = adaptive_target(manifest.size);
-        let local_manifest = super::proto::manifest::build_file_manifest(&full_dest, target_size)?;
-        find_missing_chunks(manifest, &local_manifest)
+    // Determine which chunks are missing by inspecting local state
+    let (missing_hashes, _received_count) = if full_dest.exists() {
+        let meta = full_dest
+            .metadata()
+            .with_context(|| format!("failed to stat: {}", full_dest.display()))?;
+        let local_len = meta.len();
+
+        if local_len == manifest.size {
+            // Full-size file — normal delta comparison via re-chunking
+            let target_size = adaptive_target(manifest.size);
+            let local_manifest =
+                super::proto::manifest::build_file_manifest(&full_dest, target_size)?;
+            let missing = find_missing_chunks(manifest, &local_manifest);
+            let n_missing = missing.len();
+            (missing, manifest.chunks.len() - n_missing)
+        } else if should_resume(local_len, manifest.size) {
+            // Partial file — verify checkpoint (if exists) then scan
+            if let Ok(Some(cp)) = super::checkpoint::load_checkpoint(&full_dest) {
+                if !super::checkpoint::verify_checkpoint(&full_dest, &cp) {
+                    // Checkpoint mismatch — ignore partial file, start fresh
+                    let _all: Vec<_> = manifest.chunks.iter().map(|c| c.hash).collect();
+                    return Err(anyhow::anyhow!(
+                        "checkpoint mismatch for {}, size {} vs expected {}",
+                        full_dest.display(),
+                        local_len,
+                        cp.file_size,
+                    ));
+                }
+            }
+            // Scan existing data for already-received chunks
+            let received =
+                find_received_chunks(&full_dest, &manifest.chunks)
+                    .with_context(|| format!("resume scan failed: {}", full_dest.display()))?;
+            let received_set: std::collections::HashSet<[u8; 16]> =
+                received.iter().cloned().collect();
+            let missing: Vec<_> = manifest
+                .chunks
+                .iter()
+                .filter(|c| !received_set.contains(&c.hash))
+                .map(|c| c.hash)
+                .collect();
+            (missing, received.len())
+        } else {
+            // Partial file too small to justify resume — all chunks needed
+            let all: Vec<_> = manifest.chunks.iter().map(|c| c.hash).collect();
+            (all, 0)
+        }
     } else {
-        // File doesn't exist or size differs — all chunks missing
-        manifest.chunks.iter().map(|c| c.hash).collect()
+        // File doesn't exist — all chunks missing
+        let all: Vec<_> = manifest.chunks.iter().map(|c| c.hash).collect();
+        (all, 0)
     };
 
-    // Send ChunkRequest
+    // Send ChunkRequest with hashes of chunks we actually need
     let request_frame = Frame::ChunkRequest {
         chunk_hashes: missing_hashes.clone(),
     };
@@ -71,7 +120,7 @@ pub fn receive_file_from_manifest(
     transport.flush()?;
 
     if missing_hashes.is_empty() {
-        // All chunks present — send Complete
+        // All chunks already present — nothing to transfer
         let complete = Frame::Complete { status: 0 };
         let encoded = encode_frame(&complete)?;
         transport.write_all(&encoded)?;
@@ -91,14 +140,38 @@ pub fn receive_file_from_manifest(
             .with_context(|| format!("failed to create dir: {}", parent.display()))?;
     }
 
+    // Save a checkpoint to track this transfer's progress
+    let checkpoint = super::checkpoint::TransferCheckpoint::new(
+        manifest.size,
+        manifest.chunks.len(),
+        manifest.path.clone(),
+    );
+    super::checkpoint::save_checkpoint(&full_dest, &checkpoint)
+        .with_context(|| format!("failed to save checkpoint for {}", full_dest.display()))?;
+
+    // Open (or create) the destination file with appropriate strategy
     let mut writer = if full_dest.exists() {
-        // Incremental: open existing
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&full_dest)
-            .with_context(|| format!("failed to open: {}", full_dest.display()))?;
-        PositionalWriter::from_file(file, full_dest.display().to_string())?
+        let meta = full_dest.metadata()?;
+        if meta.len() < manifest.size {
+            // Partial file: open without truncation and extend to full size
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .open(&full_dest)
+                .with_context(|| format!("failed to open partial: {}", full_dest.display()))?;
+            file.set_len(manifest.size)
+                .with_context(|| format!("failed to extend partial file: {}", full_dest.display()))?;
+            PositionalWriter::from_file(file, full_dest.display().to_string())?
+        } else {
+            // Full-size file (e.g. for incremental overwrite)
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&full_dest)
+                .with_context(|| format!("failed to open: {}", full_dest.display()))?;
+            PositionalWriter::from_file(file, full_dest.display().to_string())?
+        }
     } else {
+        // New file — create and pre-allocate
         PositionalWriter::new(&full_dest, manifest.size)?
     };
 
@@ -110,9 +183,20 @@ pub fn receive_file_from_manifest(
         let (chunk_frame, _) = decode_frame(&chunk_buf)?;
 
         match chunk_frame {
-            Frame::ChunkData { offset, length: _length, hash: _hash, data } => {
-                writer.write_at(offset, &data)
-                    .with_context(|| format!("failed to write at offset {offset} in {}", full_dest.display()))?;
+            Frame::ChunkData {
+                offset,
+                length: _length,
+                hash: _hash,
+                data,
+            } => {
+                writer
+                    .write_at(offset, &data)
+                    .with_context(|| {
+                        format!(
+                            "failed to write at offset {offset} in {}",
+                            full_dest.display()
+                        )
+                    })?;
                 bytes_sent += data.len() as u64;
                 remaining -= 1;
             }
@@ -125,8 +209,13 @@ pub fn receive_file_from_manifest(
         }
     }
 
-    writer.finalize()
+    writer
+        .finalize()
         .with_context(|| format!("failed to fsync: {}", full_dest.display()))?;
+
+    // Transfer succeeded — remove progress checkpoint
+    super::checkpoint::remove_checkpoint(&full_dest)
+        .with_context(|| format!("failed to remove checkpoint for {}", full_dest.display()))?;
 
     // Send Complete
     let complete = Frame::Complete { status: 0 };

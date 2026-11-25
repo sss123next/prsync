@@ -711,6 +711,8 @@ dependencies = [
  "rayon",
  "rcgen",
  "rustls",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "xxhash-rust",

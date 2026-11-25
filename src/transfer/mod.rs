@@ -8,3 +8,5 @@ pub mod proto;
 pub mod receiver;
 pub mod sender;
 pub mod transport;
+
+pub mod checkpoint;
