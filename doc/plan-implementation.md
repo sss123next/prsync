@@ -808,6 +808,132 @@ const RSYNC_OPTIONS: &[RsyncOption] = &[
 ];
 ```
 
+### Шаг 22.5: Auto-negotiation — prsync / rsync peer detection
+
+**Files:** `src/compat/negotiate.rs`, `src/transfer/transport/mod.rs` (расширение)
+
+**Цель:** prsync автоматически определяет, с чем он соединяется — с prsync или rsync — и переключается в соответствующий режим без ручного `--rsync-compat`.
+
+**Сценарии:**
+
+1. **Прямое TCP/TLS-соединение (порт 8731 prsync / 873 rsync):**
+   - prsync отправляет `Hello`-фрейм (0x01 `native-v1`)
+   - Если в ответ получен `Hello` → prsync-native режим
+   - Если получен `@RSYNCD: xxx\n` (rsync daemon greeting) → автоматически переключаемся в rsync-compat режим
+   - Если ответа нет за таймаут (2 сек) → пробуем отправить rsync-совместимый handshake
+
+2. **SSH-соединение (`-e ssh` / автоопределение):**
+   - prsync пытается запустить `prsync --server` на удалённой стороне
+   - Если команда не найдена (exit 127/126) → fallback на `rsync --server`
+   - Если `rsync` тоже не найден → ошибка с предложением установить prsync
+
+3. **Daemon mode (приём соединений):**
+   - prsync-daemon слушает на порту 8731 (native protocol)
+   - Если входящее соединение начинается с `@RSYNCD:` → переключаемся в rsync-compat режим для этого соединения
+   - Если с `Hello` (0x01) → native prsync
+
+**Протокол обнаружения:**
+
+```rust
+/// Результат автоопределения протокола
+pub enum NegotiatedProtocol {
+    /// Native prsync protocol (FastCDC + xxh128)
+    PrsyncV1,
+    /// Rsync protocol version (30, 31, 32, 33)
+    RsyncCompat(u32),
+}
+
+/// Auto-negotiation engine
+pub struct Negotiator;
+
+impl Negotiator {
+    /// Попытаться определить протокол удалённой стороны.
+    /// Читает первые N байт из транспорта, анализирует сигнатуру.
+    pub fn detect(transport: &mut dyn Transport, timeout: Duration)
+        -> Result<NegotiatedProtocol>;
+
+    /// Отправить приветствие prsync и ждать ответ.
+    /// Если ответ — prsync Hello, вернуть PrsyncV1.
+    /// Если ответ — rsync banner, вернуть RsyncCompat(version).
+    pub fn try_prsync_handshake(transport: &mut dyn Transport)
+        -> Result<NegotiatedProtocol>;
+
+    /// Проверить, отвечает ли удалённая сторона как rsync daemon.
+    /// Отправляем `@RSYNCD: xxx\n` и анализируем ответ.
+    pub fn try_rsync_handshake(transport: &mut dyn Transport)
+        -> Result<NegotiatedProtocol>;
+}
+
+/// Флаги CLI для управления автоопределением:
+/// - `--prsync` / `--native` — принудительно prsync (не автоопределять)
+/// - `--rsync-compat` — принудительно rsync (не автоопределять)
+/// - Без флага — автоопределение
+```
+
+**SSH-прокси-обнаружение:**
+
+```rust
+/// SSH remote binary detection и fallback
+pub struct SshProxy {
+    /// SSH-команда для подключения (по умолчанию ssh)
+    rsh: String,
+    /// Путь к prsync на удалённой стороне (--rsync-path)
+    remote_prsync: String,
+    /// Путь к rsync на удалённой стороне
+    remote_rsync: String,
+}
+
+impl SshProxy {
+    /// Подключиться через SSH. Сначала пробует prsync --server,
+    /// при неудаче fallback на rsync --server.
+    pub fn connect(
+        host: &str,
+        args: &CompatArgs,
+    ) -> Result<(SshTransport, NegotiatedProtocol)>;
+
+    /// Проверить, доступен ли prsync на удалённой стороне.
+    /// Запускает `ssh host prsync --version` и проверяет exit code.
+    pub fn check_prsync_available(host: &str, rsh: &str) -> Result<bool>;
+}
+```
+
+**Изменения в `main.rs` / `daemon.rs`:**
+
+```rust
+// В режиме клиента (source → remote dest):
+// 1. Подключаемся
+// 2. Negotiator::detect() → узнаём протокол
+// 3. Запускаем соответствующий движок:
+//    - PrsyncV1 → send_file() (native)
+//    - RsyncCompat → send_rsync() (compat-обёртка)
+
+// В режиме daemon:
+fn handle_connection(transport: &mut dyn Transport) {
+    let proto = Negotiator::detect_from_first_bytes(transport);
+    match proto {
+        PrsyncV1 => handle_prsync(transport),
+        RsyncCompat(v) => handle_rsync(transport, v),
+    }
+}
+```
+
+**Стратегия таймаутов:**
+
+- На отправку Hello: 500ms
+- Ожидание ответа: 2s (rsync daemon может долго приветствовать)
+- Общий таймаут автоопределения: 5s
+- fallback: если за 5s не определили, предполагаем rsync-compat (консервативно)
+
+**Зависимости:** Шаг 22 (CLI parser добавляет флаги управления), Шаг 15 (TLS transport — первый байт до handshake непригоден, negotiation после TLS handshake)
+
+**Тестирование:**
+- `test_detect_prsync_hello()` — замокать транспорт с Hello-фреймом
+- `test_detect_rsync_banner()` — замокать транспорт с `@RSYNCD: 31\n`
+- `test_ssh_fallback()` — замокать ssh, вернуть ошибку для prsync, успеть для rsync
+- `test_detect_timeout()` — пустой транспорт → fallback
+
+**Примечание:** Для TLS первый байт `Hello` (0x01) неотличим от начала rsync-баннера без расшифровки. Поэтому автоопределение работает ПОСЛЕ TLS handshake — мы уже имеем расшифрованный поток. rsync daemon тоже может работать через TLS (stunnel), но в стандартной конфигурации rsync-daemon использует plain TCP.
+
 ### Шаг 23: SSH Transport
 
 **File:** `src/transfer/transport/ssh.rs`
@@ -1082,7 +1208,8 @@ pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStat
 | 1-7 | Фаза 0: Прототип ядра | 0 | 3-4 дня |
 | 8-13 | Фаза 1: Параллелизация | 1-7 | 7-10 дней |
 | 14-21 | Фаза 2: Сеть и протокол | 8-13 | 10-14 дней |
-| 22-29 | Фаза 3: Rsync-совместимость | 14-21 | 14-21 день |
+| 22-22.5 | Фаза 3: Rsync-совместимость — CLI + Auto-negotiation | 14-21 | 3-4 дня |
+| 23-29 | Фаза 3: Rsync-совместимость — Transport + Protocol | 22 | 14-18 дней |
 | 30-34 | Фаза 4: Полировка | 22-29 | 7-10 дней |
 
 **Итого:** ~6-8 недель до v1.0.0
