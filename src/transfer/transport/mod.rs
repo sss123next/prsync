@@ -12,6 +12,7 @@ use anyhow::Result;
 
 pub mod tcp;
 pub mod tls;
+pub mod ssh;
 
 /// Abstract transport trait: a bidirectional byte stream.
 ///
