@@ -15,6 +15,7 @@
 //! | [`transfer`] | Network protocol, transports, pipeline |
 
 pub mod cli;
+pub mod compat;
 pub mod delta;
 pub mod hash;
 pub mod io;
