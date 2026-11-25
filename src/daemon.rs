@@ -120,27 +120,62 @@ fn run_tls_daemon(addr: &str, args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Handle a single connection: exchange Hello, then receive files.
+/// Handle a single connection: detect protocol, then handle accordingly.
 fn handle_connection(
     transport: &mut dyn Transport,
     args: &Args,
 ) -> Result<()> {
-    // Receive Hello from sender
-    let hello_buf = read_frame(transport)?;
-    let (hello_frame, _) = decode_frame(&hello_buf)
+    // Read first 5 bytes to detect protocol:
+    // - prsync Hello: [length: u32 LE][tag: 0x01]
+    // - rsync banner: "@RSYN"
+    let mut peek_buf = [0u8; 5];
+    transport
+        .read_exact(&mut peek_buf)
+        .context("failed to read protocol detection bytes")?;
+
+    // Check for rsync banner (@RSYNCD: ...)
+    if &peek_buf[..5] == b"@RSYN" {
+        return handle_rsync_connection(transport, &peek_buf, args);
+    }
+
+    // Otherwise, treat as prsync native protocol.
+    // We already read the first 5 bytes of what should be a Hello frame.
+    // Construct the full frame by reading the remaining payload.
+    // The 5 bytes we have are: 4 bytes length (little-endian) + 1 byte tag.
+    let frame_len = u32::from_le_bytes([
+        peek_buf[0], peek_buf[1], peek_buf[2], peek_buf[3],
+    ]) as usize;
+    let tag = peek_buf[4];
+
+    // Verify it's a Hello frame
+    if tag != 0x01 {
+        send_error_frame(transport, 1, &format!(
+            "expected Hello frame (tag 0x01), got tag {:#04x}", tag
+        ))?;
+        anyhow::bail!("expected Hello frame, got tag {:#04x}", tag);
+    }
+
+    // Read the remaining frame payload
+    let payload_len = if frame_len >= 1 { frame_len - 1 } else { 0 };
+    let mut payload = vec![0u8; payload_len];
+    if payload_len > 0 {
+        transport
+            .read_exact(&mut payload)
+            .context("failed to read Hello frame payload")?;
+    }
+
+    // Reconstruct the full frame for decode_frame
+    let mut full_frame = Vec::with_capacity(5 + payload_len);
+    full_frame.extend_from_slice(&peek_buf[..5]);
+    full_frame.extend_from_slice(&payload);
+
+    let (hello_frame, _) = decode_frame(&full_frame)
         .context("failed to decode Hello frame")?;
 
     let (version, capabilities) = match hello_frame {
         Frame::Hello { version, capabilities } => (version, capabilities),
         other => {
-            // Send error
-            let error = Frame::Error {
-                code: 1,
-                message: format!("expected Hello, got {other}"),
-            };
-            let encoded = encode_frame(&error)?;
-            transport.write_all(&encoded)?;
-            transport.flush()?;
+            send_error_frame(transport, 1, &format!("expected Hello, got {other}"))?;
             anyhow::bail!("expected Hello, got {other}");
         }
     };
@@ -163,6 +198,73 @@ fn handle_connection(
     transport.write_all(&encoded)?;
     transport.flush()?;
 
+    // Process native prsync protocol
+    handle_prsync_files(transport, args)
+}
+
+/// Handle an rsync client connection — respond with rsync daemon greeting.
+fn handle_rsync_connection(
+    transport: &mut dyn Transport,
+    first_bytes: &[u8; 5],
+    _args: &Args,
+) -> Result<()> {
+    // Read the rest of the @RSYNCD: greeting line
+    let mut banner = first_bytes.to_vec(); // "@RSYN"
+    let mut buf = [0u8; 1];
+
+    // Read until newline
+    loop {
+        if transport.read_exact(&mut buf).is_err() {
+            break;
+        }
+        banner.push(buf[0]);
+        if buf[0] == b'\n' {
+            break;
+        }
+    }
+
+    let banner_str = String::from_utf8_lossy(&banner);
+    let client_version = banner_str
+        .trim_start_matches("@RSYNCD:")
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse::<u32>()
+        .unwrap_or(31);
+
+    eprintln!(
+        "prsync: rsync client v{} connected — compat mode not fully implemented",
+        client_version,
+    );
+
+    // Respond with our rsync protocol version
+    let greeting = format!("@RSYNCD: {}\n", client_version.min(31));
+    transport.write_all(greeting.as_bytes())?;
+    transport.flush()?;
+
+    // For now, report that rsync daemon mode is not yet implemented.
+    // The rsync client expects either:
+    // 1. A list of modules: "@RSYNC: <name> <comment>\n" ... "@RSYNCD: EXIT\n"
+    // 2. Or directly "@RSYNCD: EXIT\n" to close
+    //
+    // We send EXIT to gracefully close the connection.
+    let exit_msg = format!("@RSYNCD: EXIT\n");
+    transport.write_all(exit_msg.as_bytes())?;
+    transport.flush()?;
+
+    eprintln!(
+        "prsync: rsync daemon compat not yet implemented, sent EXIT to peer"
+    );
+
+    Ok(())
+}
+
+/// Process files after prsync native handshake.
+fn handle_prsync_files(
+    transport: &mut dyn Transport,
+    args: &Args,
+) -> Result<()> {
     // Create destination root directory
     let dest_root = PathBuf::from(&args.dest);
     if !dest_root.exists() {
@@ -229,6 +331,22 @@ fn handle_connection(
         }
     }
 
+    Ok(())
+}
+
+/// Send an error frame to the peer.
+fn send_error_frame(
+    transport: &mut dyn Transport,
+    code: u32,
+    message: &str,
+) -> Result<()> {
+    let error = Frame::Error {
+        code,
+        message: message.to_string(),
+    };
+    let encoded = encode_frame(&error)?;
+    transport.write_all(&encoded)?;
+    transport.flush()?;
     Ok(())
 }
 
