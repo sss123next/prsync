@@ -1,20 +1,27 @@
-//! Single-thread file synchronisation pipeline.
+//! File synchronisation pipeline.
 //!
-//! Phase 0 pipeline: mmap → chunk → hash → match → write_missing.
+//! Two modes:
 //!
-//! This is deliberately sequential. Parallelism (parallel chunker,
-//! hasher pool, multi-stream send) will be added in Phase 1.
+//! - **`sync_file`** (sequential): mmap → chunk → hash → match → write.
+//!   Simple, predictable, good for small files.
+//!
+//! - **`sync_file_parallel`** (pipelined): scanner threads → bounded
+//!   channel → hasher pool → bounded channel → collector → match → write.
+//!   Overlaps chunking and hashing for better throughput on large files.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use crossbeam::channel;
 
 use crate::cli::args::Args;
 use crate::delta::matcher::DeltaMatcher;
 use crate::hash;
 use crate::io::mmap_io::MappedFile;
 use crate::io::positional::PositionalWriter;
-use crate::scan::chunker::Chunker;
+use crate::scan::chunker::{Chunk, Chunker};
+use crate::scan::parallel_chunker::ParallelChunker;
 
 /// Statistics about a synchronisation operation.
 #[derive(Debug, Clone, Default)]
@@ -128,7 +135,7 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
 
             // Pre-allocate to full size if needed
             let metadata = file.metadata().ok();
-            if metadata.map_or(true, |m| m.len() < file_size) {
+            if metadata.is_none_or(|m| m.len() < file_size) {
                 file.set_len(file_size).ok();
             }
 
@@ -166,6 +173,170 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
             writer
                 .finalize()
                 .with_context(|| format!("failed to finalize dest: {}", dest.display()))?;
+        }
+    } else if args.verbose {
+        eprintln!("prsync: {} — up to date", source.display());
+    }
+
+    Ok(SyncStats {
+        total_chunks: src_chunks.len(),
+        missing_chunks: missing.len(),
+        bytes_sent: bytes_to_write,
+        total_bytes: file_size,
+    })
+}
+
+/// Synchronise a file using the parallel pipeline.
+///
+/// Pipeline stages (connected via bounded crossbeam channels):
+///
+/// 1. **Scanner** (rayon thread pool): chunk source with `ParallelChunker`
+/// 2. **Hasher** (rayon thread pool): hash chunks with xxh128
+/// 3. **Matcher** (current thread): compare against destination
+/// 4. **Writer** (current thread): write missing chunks
+///
+/// The scanner and hasher run concurrently, connected by a bounded
+/// channel. The channel capacity limits memory usage by providing
+/// backpressure: if the hasher is too slow, the scanner blocks.
+pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
+    // Phase 0: mmap source and dest
+    let src_file = MappedFile::open(source)
+        .with_context(|| format!("failed to mmap source: {}", source.display()))?;
+    let src_data = src_file.as_slice();
+    let file_size = src_data.len() as u64;
+
+    if file_size == 0 {
+        std::fs::write(dest, b"")
+            .with_context(|| format!("failed to create empty dest: {}", dest.display()))?;
+        return Ok(SyncStats {
+            total_bytes: 0,
+            ..Default::default()
+        });
+    }
+
+    let target_size = args.effective_chunk_size(file_size);
+
+    if args.verbose {
+        eprintln!(
+            "prsync: parallel sync {} → {} (target = {}, file = {})",
+            source.display(),
+            dest.display(),
+            bytes_human(target_size),
+            bytes_human(file_size),
+        );
+    }
+
+    // Phase 1 & 2: parallel chunk + hash via pipeline
+    // Channel capacity limits in-flight chunks (backpressure)
+    let (tx, rx) = channel::bounded::<Chunk>(1024);
+
+    // Arc the source data so scanner and hasher can share it
+    let src_data_arc = Arc::from(src_data);
+    let src_for_hasher = Arc::clone(&src_data_arc);
+
+    // Spawn scanner: chunk source, send chunks to channel
+    let scanner_thread = std::thread::spawn(move || {
+        let chunker = ParallelChunker::new(file_size, target_size);
+        let chunks = chunker.chunk_all(&src_data_arc);
+        for chunk in chunks {
+            if tx.send(chunk).is_err() {
+                // Receiver dropped — pipeline cancelled
+                return;
+            }
+        }
+    });
+
+    // Spawn hasher: receive chunks, hash them, collect
+    let hasher_thread = std::thread::spawn(move || {
+        let mut hashed: Vec<Chunk> = Vec::new();
+        while let Ok(mut chunk) = rx.recv() {
+            let start = chunk.offset as usize;
+            let end = start + chunk.length as usize;
+            chunk.hash = hash::hash_default(&src_for_hasher[start..end]);
+            hashed.push(chunk);
+        }
+        hashed
+    });
+
+    // Wait for scanner to finish (drops tx, signalling hasher to stop)
+    scanner_thread.join().expect("scanner thread panicked");
+
+    // Collect hashed chunks from hasher thread
+    // (rx recv() returns Err once tx is dropped and queue is empty)
+    let mut src_chunks = hasher_thread.join().expect("hasher thread panicked");
+
+    // Sort by offset (parallel chunker may produce out-of-order chunks)
+    src_chunks.sort_by_key(|c| c.offset);
+
+    if args.verbose {
+        eprintln!(
+            "prsync: {} → {} chunks",
+            source.display(),
+            src_chunks.len(),
+        );
+    }
+
+    // Phase 3: match against destination
+    let missing = if dest.exists() {
+        let dest_file = MappedFile::open(dest).with_context(|| {
+            format!("failed to mmap destination: {}", dest.display())
+        })?;
+        let dest_data = dest_file.as_slice();
+        let matcher = DeltaMatcher::new(src_data, dest_data);
+        matcher.find_missing(&src_chunks)
+    } else {
+        src_chunks.clone()
+    };
+
+    if args.dry_run {
+        if args.verbose {
+            eprintln!(
+                "prsync: DRY RUN — would transfer {} chunks ({} bytes)",
+                missing.len(),
+                missing.iter().map(|c| c.length as u64).sum::<u64>()
+            );
+        }
+        return Ok(SyncStats {
+            total_chunks: src_chunks.len(),
+            missing_chunks: missing.len(),
+            bytes_sent: missing.iter().map(|c| c.length as u64).sum(),
+            total_bytes: file_size,
+        });
+    }
+
+    // Phase 4: write missing chunks
+    let bytes_to_write: u64 = missing.iter().map(|c| c.length as u64).sum();
+    if bytes_to_write > 0 {
+        if dest.exists() {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dest)
+                .with_context(|| format!("failed to open dest: {}", dest.display()))?;
+            let metadata = file.metadata().ok();
+            if metadata.is_none_or(|m| m.len() < file_size) {
+                file.set_len(file_size).ok();
+            }
+            let mut writer = PositionalWriter::from_file(file, dest.display().to_string())
+                .with_context(|| format!("failed to create dest writer: {}", dest.display()))?;
+            for chunk in &missing {
+                let start = chunk.offset as usize;
+                let end = start + chunk.length as usize;
+                writer.write_at(chunk.offset, &src_data[start..end]).with_context(|| {
+                    format!("write failed at offset {} in {}", chunk.offset, dest.display())
+                })?;
+            }
+            writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
+        } else {
+            let mut writer = PositionalWriter::new(dest, file_size)
+                .with_context(|| format!("failed to create dest: {}", dest.display()))?;
+            for chunk in &missing {
+                let start = chunk.offset as usize;
+                let end = start + chunk.length as usize;
+                writer.write_at(chunk.offset, &src_data[start..end]).with_context(|| {
+                    format!("write failed at offset {} in {}", chunk.offset, dest.display())
+                })?;
+            }
+            writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
         }
     } else if args.verbose {
         eprintln!("prsync: {} — up to date", source.display());

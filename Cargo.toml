@@ -25,6 +25,13 @@ memmap2 = "0.9"
 # ── Error handling ───────────────────────────────────────────────
 anyhow = "1"
 
+# ── Parallelism ──────────────────────────────────────────────────
+rayon = "1"
+crossbeam = "0.8"
+
+# ── CPU feature detection ────────────────────────────────────────
+raw-cpuid = "11"
+
 [dev-dependencies]
 # TBD
 

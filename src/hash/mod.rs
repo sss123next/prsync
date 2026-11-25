@@ -5,7 +5,12 @@
 //! when AVX2/SSE4.2 are unavailable.
 
 pub mod rolling;
+pub mod simd_detect;
 pub mod xxhash;
+
+use rayon::prelude::*;
+
+use crate::scan::chunker::Chunk;
 
 /// Supported hash algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,4 +37,21 @@ pub fn hash(algo: HashAlgo, data: &[u8]) -> [u8; 16] {
 #[inline]
 pub fn hash_default(data: &[u8]) -> [u8; 16] {
     xxhash::xxh128(data)
+}
+
+/// Hash many chunks in parallel using rayon.
+///
+/// Each chunk's `.hash` field is filled from its content in the source
+/// data buffer. This is embarrassingly parallel — each chunk is hashed
+/// independently.
+///
+/// # Panics
+///
+/// Panics if any chunk's offset+length exceeds the data buffer.
+pub fn hash_chunks_parallel(chunks: &mut [Chunk], data: &[u8]) {
+    chunks.par_iter_mut().for_each(|chunk| {
+        let start = chunk.offset as usize;
+        let end = start + chunk.length as usize;
+        chunk.hash = hash_default(&data[start..end]);
+    });
 }
