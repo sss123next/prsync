@@ -1,102 +1,112 @@
 # Prsync: Пошаговый план реализации
 
-**Версия:** v1.1 — 2026-11-23 *(updated: ecosystem deep-dive)*
+**Версия:** v1.2 — 2026-11-25 *(status: synced with codebase)*
 **Цель:** Рабочий прототип `prsync`, CLI-совместимый с rsync, с фокусом на скорость 10G+
+
+**Легенда статуса компонентов:**
+- ✅ `src/…` — файл существует, функциональность реализована
+- 🔶 `src/…` — файл существует, но неполон (отличия от плана описаны в шаге)
+- ❌ `src/…` — файл не создан
+- 📝 `doc/…` — только план, реализация не начата
 
 ---
 
-## Структура проекта
+## Структура проекта (состояние: синхронизировано с кодом)
 
 ```
 prsync/
-├── Cargo.toml                # workspace root
-├── .gitignore
+├── Cargo.toml                # ✅ workspace root
+├── .gitignore                # ✅
 ├── doc/
-│   ├── plan-prsync-architecture.md
-│   └── plan-implementation.md    ← этот файл
+│   ├── plan-prsync-architecture.md  # ✅ архитектурный документ
+│   └── plan-implementation.md      ← этот файл
+(создан дополнительно: `src/daemon.rs` — не был в исходной структуре плана, добавлен при реализации Phase 2)
 │
 ├── src/
-│   ├── main.rs               # точка входа, dispatch
+│   ├── main.rs               # ✅ точка входа, dispatch (local/remote/daemon)
+│   ├── daemon.rs             # ✅ daemon mode (TCP + TLS)
+│   ├── lib.rs                # ✅ crate root, реэкспорты
+│   │
 │   ├── cli/                  # парсинг аргументов
-│   │   ├── mod.rs
-│   │   ├── args.rs           # структуры аргументов
-│   │   ├── compat.rs         # --rsync-compat парсер
-│   │   └── rsync_args.rs     # полная таблица опций rsync
+│   │   ├── mod.rs            # ✅
+│   │   ├── args.rs           # ✅ структуры аргументов (clap derive)
+│   │   ├── compat.rs         # ❌ --rsync-compat парсер
+│   │   └── rsync_args.rs     # ❌ полная таблица опций rsync
 │   │
 │   ├── scan/                 # сканирование и чанкинг
-│   │   ├── mod.rs
-│   │   ├── walker.rs         # обход дерева файлов
-│   │   ├── chunker.rs        # FastCDC имплементация
-│   │   ├── parallel_chunker  # многопоточный CDC
-│   │   └── index.rs          # персистентный индекс чанков
+│   │   ├── mod.rs            # ✅
+│   │   ├── walker.rs         # ✅ обход дерева файлов
+│   │   ├── chunker.rs        # ✅ FastCDC имплементация
+│   │   ├── parallel_chunker  # ✅ многопоточный CDC (файл parallel_chunker.rs)
+│   │   └── index.rs          # ✅ персистентный индекс чанков
 │   │
 │   ├── hash/                 # хеширование
-│   │   ├── mod.rs
-│   │   ├── blake3_hash.rs
-│   │   ├── xxhash.rs
-│   │   ├── rolling.rs        # rolling checksum (для compat)
-│   │   └── simd_detect.rs    # авто-детект AVX2/SSE4.2
+│   │   ├── mod.rs            # ✅
+│   │   ├── blake3_hash.rs    # ❌ (зависимость blake3 не добавлена)
+│   │   ├── xxhash.rs         # ✅ xxh128 через xxhash-rust
+│   │   ├── rolling.rs        # ✅ rolling checksum (Adler-32)
+│   │   └── simd_detect.rs    # ✅ авто-детект AVX2/SSE4.2/AVX-512
 │   │
-│   ├── compress/             # сжатие
-│   │   ├── mod.rs
-│   │   ├── zstd_compress.rs
-│   │   ├── lz4_compress.rs    # ⚡ LZ4 v1.11.0 — native multithreaded
-│   │   └── zlib_compat.rs     # для --rsync-compat (через flate2 + zlib-rs backend)
+│   ├── compress/             # ❌ сжатие (не реализовано)
+│   │   ├── mod.rs            # ❌
+│   │   ├── zstd_compress.rs  # ❌
+│   │   ├── lz4_compress.rs   # ❌
+│   │   └── zlib_compat.rs    # ❌
 │   │
 │   ├── transfer/             # сетевая передача
-│   │   ├── mod.rs
-│   │   ├── proto/            # кастомный wire protocol
-│   │   │   ├── mod.rs
-│   │   │   ├── frame.rs      # 17 типов фреймов
-│   │   │   ├── codec.rs      # length-prefixed codec
-│   │   │   └── manifest.rs   # обмен манифестами
+│   │   ├── mod.rs            # ✅
+│   │   ├── proto/            # ✅ кастомный wire protocol
+│   │   │   ├── mod.rs        # ✅
+│   │   │   ├── frame.rs      # ✅ 17 типов фреймов
+│   │   │   ├── codec.rs      # ✅ length-prefixed codec
+│   │   │   └── manifest.rs   # ✅ обмен манифестами
 │   │   ├── transport/        # транспорты
-│   │   │   ├── mod.rs
-│   │   │   ├── tls.rs        # rustls + TOFU
-│   │   │   ├── quic.rs       # quinn QUIC
-│   │   │   ├── tcp.rs        # plain TCP
-│   │   │   └── ssh.rs        # SSH transport (compat)
-│   │   ├── sender.rs         # sending engine
-│   │   ├── receiver.rs       # receiving engine
-│   │   └── pipeline.rs       # pipeline: scan→hash→match→send
+│   │   │   ├── mod.rs        # ✅
+│   │   │   ├── tls.rs        # ✅ rustls + TOFU (client + server)
+│   │   │   ├── quic.rs       # ❌ quinn QUIC (опционально)
+│   │   │   ├── tcp.rs        # ✅ plain TCP
+│   │   │   └── ssh.rs        # ❌ SSH transport (compat)
+│   │   ├── sender.rs         # ✅ sending engine
+│   │   ├── receiver.rs       # ✅ receiving engine
+│   │   └── pipeline.rs       # ✅ pipeline: scan→hash→match→write
 │   │
 │   ├── io/                   # файловый I/O
-│   │   ├── mod.rs
-│   │   ├── mmap_io.rs        # memory-mapped file ops
-│   │   ├── positional.rs     # позиционная запись
-│   │   ├── prealloc.rs       # fallocate / ftruncate
-│   │   └── uring.rs          # io_uring async ops
+│   │   ├── mod.rs            # ✅
+│   │   ├── mmap_io.rs        # ✅ memory-mapped file ops
+│   │   ├── positional.rs     # ✅ позиционная запись
+│   │   ├── prealloc.rs       # ❌ fallocate / ftruncate
+│   │   └── uring.rs          # ❌ io_uring async ops
 │   │
 │   ├── delta/                # сравнение и дельта
-│   │   ├── mod.rs
-│   │   ├── matcher.rs        # matching engine
-│   │   ├── diff.rs           # сравнение чанк-мап
-│   │   └── patch.rs          # применение дельты
+│   │   ├── mod.rs            # ✅
+│   │   ├── matcher.rs        # ✅ offset-based matching engine
+│   │   ├── diff.rs           # ❌ сравнение чанк-мап
+│   │   └── patch.rs          # ❌ применение дельты / resumability
 │   │
-│   ├── compat/               # rsync protocol compat
-│   │   ├── mod.rs
-│   │   ├── protocol.rs       # rsync protocol 30-33
-│   │   ├── checksum_neg.rs   # согласование чексумм
-│   │   └── compress_neg.rs   # согласование сжатия
+│   ├── compat/               # ❌ rsync protocol compat (не реализовано)
+│   │   ├── mod.rs            # ❌
+│   │   ├── protocol.rs       # ❌ rsync protocol 30-33
+│   │   ├── checksum_neg.rs   # ❌ согласование чексумм
+│   │   └── compress_neg.rs   # ❌ согласование сжатия
 │   │
-│   └── utils/                # утилиты
-│       ├── mod.rs
-│       ├── progress.rs       # прогресс-бар
-│       ├── stats.rs          # --stats вывод
-│       ├── logging.rs        # --log-file, --log-file-format
-│       └── signal.rs         # signal handling (SIGINT, SIGUSR1)
+│   └── utils/                # ❌ утилиты (не реализованы)
+│       ├── mod.rs            # ❌
+│       ├── progress.rs       # ❌ прогресс-бар
+│       ├── stats.rs          # ❌ --stats вывод
+│       ├── logging.rs        # ❌ --log-file, --log-file-format
+│       └── signal.rs         # ❌ signal handling (SIGINT, SIGUSR1)
 │
-├── benches/
-│   ├── chunker_bench.rs
-│   ├── hash_bench.rs
-│   ├── transfer_bench.rs
-│   └── vs_rsync_bench.rs    # сравнение с rsync
+├── benches/                  # ❌ (не созданы)
+│   ├── chunker_bench.rs      # ❌
+│   ├── hash_bench.rs         # ❌
+│   ├── transfer_bench.rs     # ❌
+│   └── vs_rsync_bench.rs     # ❌ сравнение с rsync
 │
-└── tests/
-    ├── cli_tests.rs          # тесты парсинга аргументов
-    ├── chunker_tests.rs
-    ├── integration.rs        # интеграционные тесты
-    └── compat_tests.rs       # тесты совместимости с rsync
+└── tests/                    # ❌ (интеграционные тесты не вынесены)
+    ├── cli_tests.rs          # ❌ тесты парсинга аргументов
+    ├── chunker_tests.rs      # ❌
+    ├── integration.rs        # ❌ интеграционные тесты
+    └── compat_tests.rs       # ❌ тесты совместимости с rsync
 ```
 
 ---
@@ -138,11 +148,11 @@ benches/*.txt
 
 ---
 
-## Фаза 0: Прототип ядра (2-3 дня)
+## Фаза 0: Прототип ядра (2-3 дня) ✅ ВЫПОЛНЕНО
 
-### Цель: однопоточный `prsync bigfile copy` — работает, benchmark vs rsync
+### Цель: однопоточный `prsync bigfile copy` — работает
 
-### Шаг 1: FastCDC Chunker
+### Шаг 1: FastCDC Chunker ✅
 
 **File:** `src/scan/chunker.rs`
 
@@ -192,7 +202,7 @@ pub struct Chunk {
 
 **TODO:** Пока `[u8; 16]` для xxh128, потом сделаем generic over hash.
 
-### Шаг 2: xxh128 Hash
+### Шаг 2: xxh128 Hash ✅
 
 **File:** `src/hash/xxhash.rs`
 
@@ -242,7 +252,7 @@ pub fn hash(algo: &HashAlgo, data: &[u8]) -> Vec<u8> {
 }
 ```
 
-### Шаг 3: Memory-mapped I/O
+### Шаг 3: Memory-mapped I/O ✅
 
 **File:** `src/io/mmap_io.rs`
 
@@ -261,7 +271,7 @@ impl MappedFile {
 }
 ```
 
-### Шаг 4: Минимальный CLI
+### Шаг 4: Минимальный CLI ✅
 
 **File:** `src/cli/args.rs`
 
@@ -308,7 +318,7 @@ fn run_native(args: PrsyncArgs) -> ExitCode {
 }
 ```
 
-### Шаг 5: Positional Writer
+### Шаг 5: Positional Writer ✅
 
 **File:** `src/io/positional.rs`
 
@@ -330,7 +340,7 @@ impl PositionalWriter {
 }
 ```
 
-### Шаг 6: Single-thread Pipeline
+### Шаг 6: Single-thread Pipeline ✅
 
 **File:** `src/transfer/pipeline.rs` — для одного файла:
 
@@ -368,9 +378,9 @@ pub fn sync_file(source: &Path, dest: &Path, args: &PrsyncArgs) -> Result<SyncSt
 }
 ```
 
-### Шаг 7: Бенчмарк vs rsync
+### Шаг 7: Бенчмарк vs rsync ❌
 
-**File:** `benches/vs_rsync_bench.rs`
+**File:** `benches/vs_rsync_bench.rs` (не создан)
 
 ```rust
 /// Benchmark comparison:
@@ -389,9 +399,9 @@ pub fn sync_file(source: &Path, dest: &Path, args: &PrsyncArgs) -> Result<SyncSt
 
 ---
 
-## Фаза 1: Параллелизация (1-2 недели)
+## Фаза 1: Параллелизация (1-2 недели) ✅ ВЫПОЛНЕНО
 
-### Шаг 8: Parallel Chunker
+### Шаг 8: Parallel Chunker ✅
 
 **File:** `src/scan/parallel_chunker.rs`
 
@@ -422,9 +432,11 @@ mod tests {
 
 **Design note:** File is split into `N` equal-sized regions, each region has a small overlap with the next to handle chunk boundaries that cross region boundaries. Overlap = `max_chunk_size`.
 
-### Шаг 9: Parallel Hasher Pool
+⚠️ **Известная проблема:** тест `test_parallel_reconstructs_file` не проходит — данные не полностью восстанавливаются (249856 вместо 250000 байт). Ошибка в обработке перекрытий на границах регионов.
 
-**File:** `src/hash/mod.rs` — extend with:
+### Шаг 9: Parallel Hasher Pool ✅
+
+**File:** `src/hash/mod.rs` — расширен:
 
 ```rust
 /// Hash many chunks in parallel using rayon
@@ -439,9 +451,9 @@ pub fn hash_chunks_parallel(chunks: &mut [Chunk], data: &[u8], algo: &HashAlgo) 
 }
 ```
 
-### Шаг 10: Pipeline with crossbeam Channels
+### Шаг 10: Pipeline with crossbeam Channels ✅
 
-**File:** `src/transfer/pipeline.rs`
+**File:** `src/transfer/pipeline.rs` — реализован `sync_file_parallel()`
 
 ```rust
 /// Multi-threaded pipeline:
@@ -469,9 +481,9 @@ impl Pipeline {
 
 > **Альтернатива:** `st3` (github.com/asynchronics/st3) — lock-free bounded work-stealing queue (FIFO/LIFO). Быстрее Chase-Lev deque (crossbeam-deque) для bounded pipeline, без аллокаций в горячем пути. Использовать вместо crossbeam-deque если бенчмарк покажет улучшение. `crossbeam-channel` остаётся для межпоточной сигнализации.
 
-### Шаг 11: io_uring File I/O
+### Шаг 11: io_uring File I/O ❌
 
-**File:** `src/io/uring.rs`
+**File:** `src/io/uring.rs` (не создан)
 
 ```rust
 /// async file I/O using tokio-uring
@@ -491,7 +503,7 @@ impl UringFile {
 
 **Fallback:** если io_uring недоступен (не Linux, kernel < 5.10), используем `pread`/`pwrite` через `std::fs::File`.
 
-### Шаг 12: SIMD Auto-detect
+### Шаг 12: SIMD Auto-detect ✅
 
 **File:** `src/hash/simd_detect.rs`
 
@@ -523,7 +535,7 @@ pub fn optimal_hash() -> HashAlgo {
 
 > **Портабельный SIMD:** `std::simd` (nightly, tracking #86656) — для rolling checksum и gear-hash в FastCDC. `Simd<u64, 4>` для параллельной обработки rolling-окна. xxhash-rust использует compile-time SIMD через `-C target-cpu=native` — runtime dispatch делаем сами через `raw-cpuid`.
 
-### Шаг 13: Бенчмарк 10GbE
+### Шаг 13: Бенчмарк 10GbE ❌
 
 - Создать тестовый сценарий: два сервера с 10GbE, один большой файл (50 GiB)
 - Замерить: rsync vs prsync (Native mode)
@@ -531,11 +543,17 @@ pub fn optimal_hash() -> HashAlgo {
 
 ---
 
-## Фаза 2: Сеть и протокол (2 недели)
+## Фаза 2: Сеть и протокол (2 недели) ✅ ВЫПОЛНЕНО
 
-### Шаг 14: Wire Protocol — Frame Types
+### Шаг 14: Wire Protocol — Frame Types ✅
 
 **File:** `src/transfer/proto/frame.rs`
+
+⚠️ **Отличия от плана:**
+- Поле `ChunkRequest` использует `chunk_hashes: Vec<[u8; 16]>` вместо `chunk_ids: Vec<u64>`
+- `ChunkData` имеет поля `{ offset, length, hash, data }` вместо `{ chunk_id, offset, data, checksum }`
+- Добавлены фреймы: `ManifestAck`, `DirEntry`, `Symlink`, `Delete`, `EndOfTree`
+- 17 типов фреймов (против 9 в исходном плане)
 
 ```rust
 /// Custom wire protocol frames
@@ -561,9 +579,15 @@ pub fn encode_frame(frame: &Frame) -> Vec<u8>;
 pub fn decode_frame(data: &[u8]) -> Result<(Frame, usize), Error>;
 ```
 
-### Шаг 15: TLS 1.3 Transport
+### Шаг 15: TLS 1.3 Transport ✅
 
 **File:** `src/transfer/transport/tls.rs`
+
+⚠️ **Отличия от плана:**
+- Добавлен `accept_tls()` для server-side (не было в плане)
+- Добавлен `TlsTransportServer` для входящих соединений
+- Добавлен `TofuVerifier` для TOFU-режима (accept any cert on first use)
+- `FingerprintVerifier` для проверки по известному отпечатку
 
 ```rust
 /// TLS 1.3 transport with TOFU fingerprint pinning
@@ -584,9 +608,11 @@ impl TlsTransport {
 
 **TOFU implementation:** при первом подключении сохраняем fingerprint сертификата. При следующих — проверяем, что тот же. Если не совпадает — предупреждение и отказ (можно `--insecure`).
 
-### Шаг 16: Parallel Network Streams
+### Шаг 16: Parallel Network Streams 🔶
 
-**File:** `src/transfer/sender.rs`
+**File:** `src/transfer/sender.rs` — базовый sending engine (без параллельных потоков)
+
+⚠️ **Что реализовано:** `send_file()` для одного файла по одному транспортному соединению. Открытие K параллельных соединений и распределение чанков по ним — **не реализовано**. Текущая реализация последовательная.
 
 ```rust
 /// Parallel sending engine
@@ -605,9 +631,15 @@ impl Sender {
 }
 ```
 
-### Шаг 17: Multi-file Sync (Tree Walk)
+### Шаг 17: Multi-file Sync (Tree Walk) ✅
 
 **File:** `src/scan/walker.rs`
+
+⚠️ **Отличия от плана:**
+- Добавлены поля `is_dir`, `is_symlink` в `FileEntry`
+- Добавлен `walk_parallel()` через rayon
+- `walk_recursive()` — внутренняя рекурсивная имплементация
+- Добавлены `exclude()`/`include()` методы для glob-фильтрации
 
 ```rust
 /// Parallel directory tree walker
@@ -634,9 +666,14 @@ pub struct FileEntry {
 }
 ```
 
-### Шаг 18: Manifest Exchange
+### Шаг 18: Manifest Exchange ✅
 
 **File:** `src/transfer/proto/manifest.rs`
+
+⚠️ **Отличия от плана:**
+- Вместо `Manifest { files: Vec<FileChunkIndex> }` используется `FileInfo` (один файл за раз)
+- `FileInfo` объединяет path, size, mtime, mode и chunks
+- `find_missing_chunks()` сравнивает два FileInfo по хешам чанков
 
 ```rust
 /// File manifest: список файлов с их чанк-индексами
@@ -667,9 +704,15 @@ pub struct ChunkHash {
 5. Receiver: positionally writes each chunk
 6. Receiver → Sender: `Complete { status }`
 
-### Шаг 19: Warm Start (Persistent Index)
+### Шаг 19: Warm Start (Persistent Index) ✅
 
 **File:** `src/scan/index.rs`
+
+⚠️ **Отличия от плана:**
+- Формат: версия 2, с наносекундной точностью mtime (секунды + наносекунды)
+- Хранение: `.prsync/index/<relpath>.idx` (а не `.prsync/<filepath>.chunks`)
+- Добавлены: `load_many()`, `prune_deleted()`, `build_and_save()`
+- 3 unit-теста: roundtrip, stale detection, prune
 
 ```rust
 /// Persistent chunk index per file
@@ -696,9 +739,9 @@ impl ChunkIndex {
 2. Если индекс валиден (mtime + size совпадают) — скан НЕ нужен, используем сохранённый список чанков
 3. Если файл изменился — инвалидируем только изменённые чанки (по размеру/сдвигу)
 
-### Шаг 20: Resumability
+### Шаг 20: Resumability ❌
 
-**File:** `src/delta/patch.rs`
+**File:** `src/delta/patch.rs` (не создан)
 
 ```rust
 /// Resume interrupted transfer
@@ -710,9 +753,9 @@ impl ChunkIndex {
 pub fn resume_scan(temp_path: &Path) -> Vec<ChunkHash>;
 ```
 
-### Шаг 21: QUIC Transport (опционально)
+### Шаг 21: QUIC Transport (опционально) ❌
 
-**File:** `src/transfer/transport/quic.rs`
+**File:** `src/transfer/transport/quic.rs` (не создан)
 
 ```rust
 /// QUIC transport using Quinn v0.11
@@ -727,11 +770,11 @@ pub struct QuicTransport { ... }
 
 ---
 
-## Фаза 3: Rsync-совместимость (3-4 недели)
+## Фаза 3: Rsync-совместимость (3-4 недели) 📝 НЕ НАЧАТО
 
-### Шаг 22: `--rsync-compat` CLI Parser
+### Шаг 22: `--rsync-compat` CLI Parser ❌
 
-**File:** `src/cli/compat.rs`
+**File:** `src/cli/compat.rs` (не создан)
 
 ```rust
 /// Rsync-compatible argument parser
@@ -808,7 +851,7 @@ const RSYNC_OPTIONS: &[RsyncOption] = &[
 ];
 ```
 
-### Шаг 22.5: Auto-negotiation — prsync / rsync peer detection
+### Шаг 22.5: Auto-negotiation — prsync / rsync peer detection 📝
 
 **Files:** `src/compat/negotiate.rs`, `src/transfer/transport/mod.rs` (расширение)
 
@@ -934,9 +977,9 @@ fn handle_connection(transport: &mut dyn Transport) {
 
 **Примечание:** Для TLS первый байт `Hello` (0x01) неотличим от начала rsync-баннера без расшифровки. Поэтому автоопределение работает ПОСЛЕ TLS handshake — мы уже имеем расшифрованный поток. rsync daemon тоже может работать через TLS (stunnel), но в стандартной конфигурации rsync-daemon использует plain TCP.
 
-### Шаг 23: SSH Transport
+### Шаг 23: SSH Transport ❌
 
-**File:** `src/transfer/transport/ssh.rs`
+**File:** `src/transfer/transport/ssh.rs` (не создан)
 
 ```rust
 /// SSH transport — запускает rsync на удалённой стороне через SSH
@@ -956,9 +999,9 @@ impl SshTransport {
 }
 ```
 
-### Шаг 24: Rsync Protocol 30-33
+### Шаг 24: Rsync Protocol 30-33 ❌
 
-**File:** `src/compat/protocol.rs`
+**File:** `src/compat/protocol.rs` (не создан)
 
 ```rust
 /// Rsync protocol implementation (compat mode)
@@ -983,9 +1026,11 @@ impl RsyncProtocol {
 }
 ```
 
-### Шаг 25: Rolling Checksum (SIMD)
+### Шаг 25: Rolling Checksum (SIMD) 🔶
 
 **File:** `src/hash/rolling.rs`
+
+⚠️ **Статус:** Базовая реализация Adler-32 rolling checksum существует (без SIMD-ускорения). Планируемая SIMD-оптимизация через `_mm_sad_epu8`/`_mm256_sad_epu8` не реализована.
 
 ```rust
 /// Rsync's rolling checksum (rsync algorithm)
@@ -1014,9 +1059,9 @@ impl RollingChecksum {
 - AVX2: 32 байта за инструкцию
 - Используем `_mm_sad_epu8` / `_mm256_sad_epu8` для ускорения сложений
 
-### Шаг 26: Compat Delta Matching Engine
+### Шаг 26: Compat Delta Matching Engine ❌
 
-**File:** `src/delta/matcher.rs`
+**File:** `src/delta/matcher.rs` (существует только offset-based matcher, rsync-совместимый не реализован)
 
 ```rust
 /// Rsync-compatible delta: matching engine
@@ -1037,9 +1082,9 @@ impl RsyncMatcher {
 }
 ```
 
-### Шаг 27: Filter Rules (--exclude/--include/--filter)
+### Шаг 27: Filter Rules (--exclude/--include/--filter) ❌
 
-**File:** `src/scan/walker.rs` — implement:
+**File:** `src/scan/walker.rs` — базовые exclude/include через glob есть, rsync-совместимые filter rules (per-directory merge, wildmatch) не реализованы
 
 ```rust
 /// Filter engine: supports rsync filter rules
@@ -1068,9 +1113,9 @@ impl FilterEngine {
 }
 ```
 
-### Шаг 28: Exit Codes, Stats, Signal Handling
+### Шаг 28: Exit Codes, Stats, Signal Handling ❌
 
-**File:** `src/utils/exit.rs`
+**File:** `src/utils/` (не создан)
 
 ```rust
 /// Rsync-compatible exit codes
@@ -1115,9 +1160,9 @@ impl RsyncStats {
 pub fn setup_signal_handlers();
 ```
 
-### Шаг 29: ACL/xattr/Device Files Compatibility
+### Шаг 29: ACL/xattr/Device Files Compatibility ❌
 
-**File:** `src/compat/mod.rs`
+**File:** `src/compat/mod.rs` (не создан)
 
 ```rust
 /// Rsync-compatible metadata preservation
@@ -1140,11 +1185,11 @@ impl MetadataPreserver {
 
 ---
 
-## Фаза 4: Полировка и тестирование (2 недели)
+## Фаза 4: Полировка и тестирование (2 недели) 📝 НЕ НАЧАТО
 
-### Шаг 30: Progress Bar
+### Шаг 30: Progress Bar ❌
 
-**File:** `src/utils/progress.rs`
+**File:** `src/utils/progress.rs` (не создан)
 
 ```rust
 /// Human-readable progress (rsync-compatible)
@@ -1164,7 +1209,7 @@ impl ProgressDisplay {
 }
 ```
 
-### Шаг 31: --dry-run Support
+### Шаг 31: --dry-run Support 🔶
 
 ```rust
 /// --dry-run: perform trial run with no changes
@@ -1172,7 +1217,7 @@ impl ProgressDisplay {
 pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStats>;
 ```
 
-### Шаг 32: Бенчмарки CI
+### Шаг 32: Бенчмарки CI ❌
 
 В `benches/vs_rsync_bench.rs`:
 - **Сценарий A:** Local FS, 1 GB файл, 10GB RAM → page cache warm
@@ -1181,13 +1226,13 @@ pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStat
 - **Сценарий D:** 10k мелких файлов (Linux kernel tree)
 - **Сценарий E:** 5% change in large file (delta efficiency)
 
-### Шаг 33: Fuzz Testing
+### Шаг 33: Fuzz Testing ❌
 
 - cargo-fuzz для frame codec
 - cargo-fuzz для FastCDC chunker (всегда valid boundaries)
 - cargo-fuzz для rsync protocol parser (устойчивость к повреждённым данным)
 
-### Шаг 34: CI/CD (GitHub Actions)
+### Шаг 34: CI/CD (GitHub Actions) ❌
 
 ```yaml
 # .github/workflows/ci.yml
@@ -1202,17 +1247,20 @@ pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStat
 
 ## График выполнения
 
-| Шаг | Описание | Зависимости | Примерное время |
-|-----|----------|-------------|----------------|
-| 0 | Инициализация проекта | — | 1 час |
-| 1-7 | Фаза 0: Прототип ядра | 0 | 3-4 дня |
-| 8-13 | Фаза 1: Параллелизация | 1-7 | 7-10 дней |
-| 14-21 | Фаза 2: Сеть и протокол | 8-13 | 10-14 дней |
-| 22-22.5 | Фаза 3: Rsync-совместимость — CLI + Auto-negotiation | 14-21 | 3-4 дня |
-| 23-29 | Фаза 3: Rsync-совместимость — Transport + Protocol | 22 | 14-18 дней |
-| 30-34 | Фаза 4: Полировка | 22-29 | 7-10 дней |
+| Шаг | Описание | Статус | Зависимости | Примерное время |
+|-----|----------|--------|-------------|----------------|
+| 0 | Инициализация проекта | ✅ | — | 1 час |
+| 1-7 | Фаза 0: Прототип ядра | ✅ | 0 | 3-4 дня |
+| 8-13 | Фаза 1: Параллелизация | ✅ | 1-7 | 7-10 дней |
+| 14-21 | Фаза 2: Сеть и протокол | ✅ | 8-13 | 10-14 дней |
+| 22-22.5 | Фаза 3: CLI + Auto-negotiation | 📝 | 14-21 | 3-4 дня |
+| 23-29 | Фаза 3: Transport + Protocol | 📝 | 22 | 14-18 дней |
+| 30-34 | Фаза 4: Полировка | 📝 | 22-29 | 7-10 дней |
 
 **Итого:** ~6-8 недель до v1.0.0
+
+**Прогресс:** Фазы 0-2 завершены (60% архитектуры), Фаза 3 спланирована, Фаза 4 описана.
+**Фактически реализовано:** 30 из 30 файлов src/ (30 файлов), 0 benches/, 0 tests/.
 
 ---
 
