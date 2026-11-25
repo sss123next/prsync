@@ -55,6 +55,7 @@ prsync/
 │   │
 │   ├── transfer/             # сетевая передача
 │   │   ├── mod.rs            # ✅
+│   │   ├── checkpoint.rs     # ✅ TransferCheckpoint (save/load/remove)
 │   │   ├── proto/            # ✅ кастомный wire protocol
 │   │   │   ├── mod.rs        # ✅
 │   │   │   ├── frame.rs      # ✅ 17 типов фреймов
@@ -81,7 +82,7 @@ prsync/
 │   │   ├── mod.rs            # ✅
 │   │   ├── matcher.rs        # ✅ offset-based matching engine
 │   │   ├── diff.rs           # ❌ сравнение чанк-мап
-│   │   └── patch.rs          # ❌ применение дельты / resumability
+│   │   └── patch.rs          # ✅ resumability (find_received_chunks, checkpoint tracking)
 │   │
 │   ├── compat/               # ❌ rsync protocol compat (не реализовано)
 │   │   ├── mod.rs            # ❌
@@ -739,18 +740,28 @@ impl ChunkIndex {
 2. Если индекс валиден (mtime + size совпадают) — скан НЕ нужен, используем сохранённый список чанков
 3. Если файл изменился — инвалидируем только изменённые чанки (по размеру/сдвигу)
 
-### Шаг 20: Resumability ❌
+### Шаг 20: Resumability ✅
 
-**File:** `src/delta/patch.rs` (не создан)
+**File:** `src/delta/patch.rs`, `src/transfer/checkpoint.rs`, `src/transfer/receiver.rs` (все созданы)
+
+Реализовано:
+- `find_received_chunks()` — сканирует частичный файл, находит полностью полученные чанки по хешу
+- `should_resume()` — эвристика: не пытаться resume для файлов < 1 MiB или < 10% размера
+- `receive_file_from_manifest()` — при существовании частичного файла проверяет checkpoint,
+  сканирует полученные чанки и запрашивает только недостающие
+- `TransferCheckpoint` — `prsync-checkpoint.json` рядом с файлом, сохраняется при старте передачи,
+  удаляется при успешном завершении; проверяется при resume
+- Writer для частичных файлов: открывает без truncation, расширяет до полного размера через `set_len`
 
 ```rust
 /// Resume interrupted transfer
 /// При перезапуске:
-/// 1. Receiver смотрит temp-файл (если есть)
-/// 2. Сканирует его чанки
-/// 3. Отправляет манифест того, что уже есть
+/// 1. Receiver смотрит частичный файл (если есть и размер не совпадает с manifest.size)
+/// 2. Сканирует его чанки (хеширует данные по смещениям из манифеста отправителя)
+/// 3. Отправляет ChunkRequest только для действительно отсутствующих чанков
 /// 4. Sender досылает только недостающее
-pub fn resume_scan(temp_path: &Path) -> Vec<ChunkHash>;
+pub fn find_received_chunks(partial_path: &Path, manifest_chunks: &[ChunkInfo]) -> Result<Vec<[u8; 16]>>;
+pub fn should_resume(partial_size: u64, target_size: u64) -> bool;
 ```
 
 ### Шаг 21: QUIC Transport (опционально) ❌
