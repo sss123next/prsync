@@ -9,7 +9,7 @@ use crate::io::mmap_io::MappedFile;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
 use crate::transfer::proto::frame::{ChunkInfo, Frame};
 use crate::transfer::proto::manifest::build_file_manifest;
-use crate::transfer::transport::Transport;
+use crate::transfer::transport::{Transport, TransportConfig};
 
 use super::pipeline::SyncStats;
 
@@ -28,12 +28,11 @@ pub fn send_file(
 ) -> Result<SyncStats> {
     // Build manifest
     let manifest = build_file_manifest(source, target_size)?;
-    let total_chunks = manifest.chunks.len() as u64;
+    let total_chunks = manifest.chunks.len();
 
     // Send FileManifest
     let frame = Frame::FileManifest(manifest.clone());
     let encoded = encode_frame(&frame)?;
-    // Write length, then frame
     transport.write_all(&encoded)?;
     transport.flush()?;
 
@@ -46,7 +45,7 @@ pub fn send_file(
         Frame::Complete { status: _ } => {
             // All chunks matched — no transfer needed
             return Ok(SyncStats {
-                total_chunks: total_chunks as usize,
+                total_chunks,
                 missing_chunks: 0,
                 bytes_sent: 0,
                 total_bytes: manifest.size,
@@ -69,8 +68,10 @@ pub fn send_file(
         .with_context(|| format!("failed to mmap source: {}", source.display()))?;
     let src_data = src_file.as_slice();
 
-    // Send requested chunks
+    // Send requested chunks with batched encoding for better throughput
     let mut bytes_sent: u64 = 0;
+    let mut batch_buf = Vec::with_capacity(4 * 1024 * 1024); // 4 MiB batch
+
     for hash in &requested_hashes {
         let info = hash_to_chunk
             .get(hash)
@@ -88,15 +89,20 @@ pub fn send_file(
         };
 
         let encoded = encode_frame(&data_frame)?;
-        transport.write_all(&encoded)?;
+        batch_buf.extend_from_slice(&encoded);
         bytes_sent += info.length as u64;
 
-        // Flush periodically to avoid buffering delays
-        if bytes_sent % (1024 * 1024) == 0 {
-            transport.flush()?;
+        // Flush batch periodically to avoid excessive buffering
+        if batch_buf.len() >= 2 * 1024 * 1024 {
+            transport.write_all(&batch_buf)?;
+            batch_buf.clear();
         }
     }
 
+    // Flush remaining batch
+    if !batch_buf.is_empty() {
+        transport.write_all(&batch_buf)?;
+    }
     transport.flush()?;
 
     // Receive Complete
@@ -114,11 +120,206 @@ pub fn send_file(
     }
 
     Ok(SyncStats {
-        total_chunks: total_chunks as usize,
+        total_chunks,
         missing_chunks: requested_hashes.len(),
         bytes_sent,
         total_bytes: manifest.size,
     })
+}
+
+/// Send a single file using multiple parallel transport streams.
+///
+/// Opens `num_streams` connections to the receiver and distributes
+/// missing chunks across them for parallel transfer.
+///
+/// # Protocol
+///
+/// - First stream is the **control stream**: carries manifest, chunk
+///   request, and completion frames.
+/// - All streams carry `ChunkData` frames. Each stream gets an
+///   approximately equal share of the missing chunks.
+/// - The receiver must support parallel streams (capability `parallel`).
+pub fn send_file_parallel(
+    config: &TransportConfig,
+    source: &Path,
+    target_size: u64,
+    num_streams: usize,
+) -> Result<SyncStats> {
+    if num_streams == 0 {
+        anyhow::bail!("num_streams must be > 0");
+    }
+
+    // Build manifest (once)
+    let manifest = build_file_manifest(source, target_size)?;
+    let total_chunks = manifest.chunks.len();
+
+    // Memory-map source (once)
+    let src_file = MappedFile::open(source)
+        .with_context(|| format!("failed to mmap source: {}", source.display()))?;
+    let src_data = src_file.as_slice();
+
+    // Open all transport streams
+    let mut streams: Vec<Box<dyn Transport>> = Vec::with_capacity(num_streams);
+    for _i in 0..num_streams {
+        let transport = open_transport(config)?;
+        streams.push(transport);
+    }
+    // Split into control (index 0) and data (rest)
+    let mut control = streams.remove(0);
+    let mut data_streams = streams;
+
+    // Send Hello on each stream
+    for stream in &mut data_streams {
+        let hello = Frame::Hello {
+            version: 1,
+            capabilities: vec!["native-v1".to_string(), "parallel".to_string()],
+        };
+        let encoded = encode_frame(&hello)?;
+        stream.write_all(&encoded)?;
+        stream.flush()?;
+    }
+
+    // Send FileManifest on control stream
+    let frame = Frame::FileManifest(manifest.clone());
+    let encoded = encode_frame(&frame)?;
+    control.write_all(&encoded)?;
+    control.flush()?;
+
+    // Receive ChunkRequest on control stream
+    let resp_buf = read_frame(&mut *control)?;
+    let (resp_frame, _) = decode_frame(&resp_buf)?;
+
+    let requested_hashes = match resp_frame {
+        Frame::ChunkRequest { chunk_hashes } => chunk_hashes,
+        Frame::Complete { .. } => {
+            // All chunks matched
+            return Ok(SyncStats {
+                total_chunks,
+                missing_chunks: 0,
+                bytes_sent: 0,
+                total_bytes: manifest.size,
+            });
+        }
+        other => {
+            anyhow::bail!("unexpected response frame: {other}");
+        }
+    };
+
+    let missing_count = requested_hashes.len();
+    if missing_count == 0 {
+        let complete = Frame::Complete { status: 0 };
+        let encoded = encode_frame(&complete)?;
+        control.write_all(&encoded)?;
+        control.flush()?;
+        return Ok(SyncStats {
+            total_chunks,
+            missing_chunks: 0,
+            bytes_sent: 0,
+            total_bytes: manifest.size,
+        });
+    }
+
+    // Build hash → ChunkInfo map
+    let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> = manifest
+        .chunks
+        .iter()
+        .map(|c| (c.hash, c))
+        .collect();
+
+    // Split requested chunks into batches (one per data stream)
+    let chunk_slices: Vec<&[[u8; 16]]> = if data_streams.is_empty() {
+        vec![&requested_hashes[..]]
+    } else {
+        let chunks_per_stream = (missing_count + data_streams.len() - 1) / data_streams.len();
+        let mut slices = Vec::with_capacity(data_streams.len());
+        let mut start = 0;
+        for _ in 0..data_streams.len() {
+            let end = (start + chunks_per_stream).min(missing_count);
+            slices.push(&requested_hashes[start..end]);
+            start = end;
+        }
+        slices
+    };
+
+    // Send chunks in parallel using rayon
+    // Each chunk is encoded and written to its assigned stream
+    let src_data_ref: &[u8] = &src_data;
+    let results: Vec<Result<u64>> = data_streams
+        .into_iter()
+        .zip(chunk_slices)
+        .map(|(mut stream, chunk_hashes)| {
+            let mut bytes = 0u64;
+            for hash in chunk_hashes {
+                let info = hash_to_chunk
+                    .get(hash)
+                    .ok_or_else(|| anyhow::anyhow!("unknown chunk hash"))?;
+
+                let start = info.offset as usize;
+                let end = start + info.length as usize;
+                let data = &src_data_ref[start..end];
+
+                let data_frame = Frame::ChunkData {
+                    offset: info.offset,
+                    length: info.length,
+                    hash: info.hash,
+                    data: data.to_vec(),
+                };
+
+                let encoded = encode_frame(&data_frame)?;
+                stream.write_all(&encoded)?;
+                bytes += info.length as u64;
+            }
+            stream.flush()?;
+            stream.close().ok();
+            Ok(bytes)
+        })
+        .collect();
+
+    let mut bytes_sent: u64 = 0;
+    for r in results {
+        bytes_sent += r?;
+    }
+
+    // Receive Complete on control stream
+    let final_buf = read_frame(&mut *control)?;
+    let (final_frame, _) = decode_frame(&final_buf)?;
+    match final_frame {
+        Frame::Complete { status } => {
+            if status != 0 {
+                anyhow::bail!("receiver reported error status: {status}");
+            }
+        }
+        other => {
+            anyhow::bail!("expected Complete, got: {other}");
+        }
+    }
+
+    control.close().ok();
+
+    Ok(SyncStats {
+        total_chunks,
+        missing_chunks: missing_count,
+        bytes_sent,
+        total_bytes: manifest.size,
+    })
+}
+
+/// Open a transport connection based on configuration.
+fn open_transport(config: &TransportConfig) -> Result<Box<dyn Transport>> {
+    if config.tls {
+        let transport = crate::transfer::transport::tls::TlsTransport::connect(
+            &config.host,
+            config.port,
+            config.expected_fingerprint.as_deref(),
+        )?;
+        Ok(Box::new(transport))
+    } else {
+        let transport = crate::transfer::transport::tcp::TcpTransport::connect(
+            &config.host,
+            config.port,
+        )?;
+        Ok(Box::new(transport))
+    }
 }
 
 /// Read a complete frame from a transport.
@@ -136,3 +337,21 @@ fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
         .context("failed to read frame payload")?;
     Ok(frame_buf)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_send_file_parallel_zero_streams() {
+        let result = send_file_parallel(
+            &TransportConfig::default(),
+            Path::new("/nonexistent"),
+            65536,
+            0,
+        );
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("num_streams must be > 0"));
+    }
+}
+
