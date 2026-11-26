@@ -20,10 +20,10 @@ mod daemon;
 fn main() -> ExitCode {
     let args = Args::parse();
 
-    // ── Rsync compat mode (not yet implemented) ─────────────────
+    // ── Rsync compat mode ───────────────────────────────────────
     if args.rsync_compat {
-        eprintln!("prsync: --rsync-compat mode not yet implemented");
-        return ExitCode::FAILURE;
+        let raw_args: Vec<String> = std::env::args().collect();
+        return run_rsync_compat(&raw_args);
     }
 
     // ── Daemon mode ─────────────────────────────────────────────
@@ -555,4 +555,143 @@ fn bytes_human(bytes: u64) -> String {
     } else {
         format!("{:.2} {}", size, UNITS[unit_idx])
     }
+}
+
+// ── Rsync-compat mode ──────────────────────────────────────────
+
+/// Run in `--rsync-compat` mode: parse args as rsync and dispatch.
+fn run_rsync_compat(raw_args: &[String]) -> ExitCode {
+    // Parse arguments as rsync-compatible
+    let config = match prsync::cli::compat::RsyncCompatParser::parse(raw_args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("prsync: --rsync-compat parse error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if config.verbose {
+        eprintln!("prsync: rsync-compat mode — parsed config:");
+        eprintln!("  sources:    {:?}", config.sources);
+        eprintln!("  dest:       {:?}", config.destination);
+        eprintln!("  remote:     {}", config.dest_is_remote);
+        eprintln!("  archive:    {}", config.archive);
+        eprintln!("  verbose:    {}", config.verbose);
+        eprintln!("  compress:   {}", config.compress);
+        eprintln!("  recursive:  {}", config.recursive);
+        eprintln!("  delete:     {}", config.delete);
+        eprintln!("  dry-run:    {}", config.dry_run);
+        if !config.exclude.is_empty() {
+            eprintln!("  exclude:    {:?}", config.exclude);
+        }
+        if !config.include.is_empty() {
+            eprintln!("  include:    {:?}", config.include);
+        }
+    }
+
+    let sources = config.sources.clone();
+    let dest = match &config.destination {
+        Some(d) => d.clone(),
+        None => {
+            eprintln!("prsync: no destination specified");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if sources.is_empty() {
+        eprintln!("prsync: no source files specified");
+        return ExitCode::FAILURE;
+    }
+
+    // Build Args struct from parsed config for the rest of the pipeline
+    let native_args = build_native_args(&config, &sources, &dest);
+
+    if config.dry_run {
+        eprintln!("prsync: dry-run — would transfer:");
+        for src in &sources {
+            eprintln!("  {}", src);
+        }
+        eprintln!("  → {}", dest);
+        return ExitCode::SUCCESS;
+    }
+
+    // Dispatch to the same native modes
+    let source_is_remote = prsync::cli::args::is_remote_path(&native_args.source);
+    let dest_is_remote = prsync::cli::args::is_remote_path(&native_args.dest);
+
+    match (source_is_remote, dest_is_remote) {
+        (true, true) => {
+            eprintln!("prsync: both source and dest are remote");
+            ExitCode::FAILURE
+        }
+        (true, false) => run_receiver(&native_args),
+        (false, true) => run_sender(&native_args),
+        (false, false) => run_local(&native_args),
+    }
+}
+
+/// Build a native Args from a parsed CompatConfig.
+fn build_native_args(config: &prsync::cli::rsync_args::CompatConfig, sources: &[String], dest: &str) -> prsync::cli::args::Args {
+    use clap::Parser;
+
+    // Build clap-style args from the parsed config
+    let mut cli_args = vec!["prsync".to_string()];
+
+    // Map rsync flags to prsync flags
+    if config.archive {
+        cli_args.push("--archive".to_string());
+    }
+    if config.verbose {
+        cli_args.push("--verbose".to_string());
+    }
+    if config.recursive {
+        cli_args.push("--recursive".to_string());
+    }
+    if config.times {
+        cli_args.push("--times".to_string());
+    }
+    if config.sparse {
+        cli_args.push("--sparse".to_string());
+    }
+    if config.dry_run {
+        cli_args.push("--dry-run".to_string());
+    }
+    if config.checksum {
+        cli_args.push("--checksum".to_string());
+    }
+    if config.human_readable {
+        cli_args.push("--human-readable".to_string());
+    }
+    if config.itemize_changes {
+        cli_args.push("--itemize-changes".to_string());
+    }
+    if config.stats {
+        cli_args.push("--stats".to_string());
+    }
+    if config.progress {
+        cli_args.push("--progress".to_string());
+    }
+    if config.delete {
+        cli_args.push("--delete".to_string());
+    }
+    if config.quiet {
+        cli_args.push("--quiet".to_string());
+    }
+
+    // Add source and destination
+    if sources.len() > 1 {
+        // For now, just use the first source for native mode
+        // Multi-source in rsync-compat would need directory-level sync
+        cli_args.push(sources[0].clone());
+    } else if !sources.is_empty() {
+        cli_args.push(sources[0].clone());
+    }
+    cli_args.push(dest.to_string());
+
+    // Parse as native Args
+    prsync::cli::args::Args::try_parse_from(cli_args)
+        .unwrap_or_else(|e| {
+            eprintln!("prsync: failed to convert rsync-compat args: {e}");
+            std::process::exit(1);
+        })
 }

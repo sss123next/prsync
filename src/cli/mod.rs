@@ -5,3 +5,5 @@
 //! - **Rsync-compat** (`prsync --rsync-compat ...`): rsync(1)-compatible parser
 
 pub mod args;
+pub mod compat;
+pub mod rsync_args;
