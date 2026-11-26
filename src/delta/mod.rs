@@ -12,3 +12,4 @@
 
 pub mod matcher;
 pub mod patch;
+pub mod rsync_matcher;
