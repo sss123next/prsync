@@ -18,10 +18,13 @@ pub fn run_daemon(args: &Args) -> Result<()> {
 
     eprintln!("prsync: daemon starting on {listen_addr}");
 
-    if args.no_tls {
+    if args.quic {
+        eprintln!("prsync: QUIC daemon mode requested but not yet implemented, falling back to TCP");
         run_tcp_daemon(listen_addr, args)
-    } else {
+    } else if args.tls {
         run_tls_daemon(listen_addr, args)
+    } else {
+        run_tcp_daemon(listen_addr, args)
     }
 }
 

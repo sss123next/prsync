@@ -93,9 +93,13 @@ pub struct Args {
     #[arg(long, default_value = "0.0.0.0:8731")]
     pub listen: String,
 
-    /// Disable TLS for native protocol (use plain TCP)
+    /// Enable TLS for native protocol (default: plain TCP for max speed)
     #[arg(long)]
-    pub no_tls: bool,
+    pub tls: bool,
+
+    /// Use QUIC transport (UDP, always encrypted, multiplexed streams)
+    #[arg(long)]
+    pub quic: bool,
 
     /// Peer fingerprint for TOFU verification (hex string)
     #[arg(long)]

@@ -204,8 +204,8 @@ impl Transport for TlsTransportServer {
 
 /// Verifier that checks the server certificate against a known fingerprint.
 #[derive(Debug)]
-struct FingerprintVerifier {
-    expected: Vec<u8>,
+pub struct FingerprintVerifier {
+    pub expected: Vec<u8>,
 }
 
 impl rustls::client::danger::ServerCertVerifier for FingerprintVerifier {
@@ -257,7 +257,7 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintVerifier {
 
 /// TOFU verifier: accepts any certificate on first use.
 #[derive(Debug)]
-struct TofuVerifier;
+pub struct TofuVerifier;
 
 impl rustls::client::danger::ServerCertVerifier for TofuVerifier {
     fn verify_server_cert(

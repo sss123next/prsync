@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 
 use anyhow::Result;
 
+pub mod quic;
 pub mod tcp;
 pub mod tls;
 pub mod ssh;

@@ -210,7 +210,7 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
     eprintln!("prsync: bench-client — connecting to {host}:{port} ...");
 
     // ── Connect ─────────────────────────────────────────────────
-    let use_tls = !args.no_tls;
+    let use_tls = args.tls;
     let fingerprint = args
         .fingerprint
         .as_ref()

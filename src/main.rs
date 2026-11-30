@@ -220,12 +220,16 @@ fn run_sender(args: &Args) -> ExitCode {
         .map(|s| hex::decode(s).unwrap_or_default());
 
     let mut transport: Box<dyn prsync::transfer::transport::Transport> =
-        if args.no_tls {
+        if args.quic {
             Box::new(
-                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
-                    .expect("failed to connect"),
+                prsync::transfer::transport::quic::QuicTransport::connect(
+                    _host,
+                    port,
+                    fingerprint.as_deref(),
+                )
+                .expect("failed to connect QUIC"),
             )
-        } else {
+        } else if args.tls {
             Box::new(
                 prsync::transfer::transport::tls::TlsTransport::connect(
                     _host,
@@ -233,6 +237,11 @@ fn run_sender(args: &Args) -> ExitCode {
                     fingerprint.as_deref(),
                 )
                 .expect("failed to connect TLS"),
+            )
+        } else {
+            Box::new(
+                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
+                    .expect("failed to connect"),
             )
         };
 
@@ -388,12 +397,16 @@ fn run_receiver(args: &Args) -> ExitCode {
         .map(|s| hex::decode(s).unwrap_or_default());
 
     let mut transport: Box<dyn prsync::transfer::transport::Transport> =
-        if args.no_tls {
+        if args.quic {
             Box::new(
-                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
-                    .expect("failed to connect"),
+                prsync::transfer::transport::quic::QuicTransport::connect(
+                    _host,
+                    port,
+                    fingerprint.as_deref(),
+                )
+                .expect("failed to connect QUIC"),
             )
-        } else {
+        } else if args.tls {
             Box::new(
                 prsync::transfer::transport::tls::TlsTransport::connect(
                     _host,
@@ -401,6 +414,11 @@ fn run_receiver(args: &Args) -> ExitCode {
                     fingerprint.as_deref(),
                 )
                 .expect("failed to connect TLS"),
+            )
+        } else {
+            Box::new(
+                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
+                    .expect("failed to connect"),
             )
         };
 
