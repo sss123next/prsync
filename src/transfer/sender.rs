@@ -21,8 +21,12 @@ use super::pipeline::SyncStats;
 /// zstd level) before sending, using `CompressedChunkData` frames.
 /// The receiver must decompress using matching settings.
 ///
+/// If `prebuilt_manifest` is `Some`, the manifest is used directly
+/// instead of rebuilding (avoids re-hashing the file).
+///
 /// Protocol flow:
-/// 1. Build file manifest (chunk + hash the source file)
+/// 1. Build file manifest (chunk + hash the source file) — skipped
+///    when `prebuilt_manifest` is provided.
 /// 2. Send `FileManifest` frame
 /// 3. Receive `ChunkRequest` with list of missing chunk hashes
 /// 4. Send `ChunkData` (or `CompressedChunkData`) frames
@@ -35,8 +39,29 @@ pub fn send_file(
     compress_algo: CompressionAlgo,
     compress_level: u8,
 ) -> Result<SyncStats> {
-    // Build manifest
-    let manifest = build_file_manifest(source, target_size)?;
+    send_file_with_manifest(transport, source, target_size, None, compress, compress_algo, compress_level)
+}
+
+/// Like [`send_file`] but accepts an optional pre-built manifest.
+///
+/// When `prebuilt` is `Some(manifest)`, the manifest is used as-is;
+/// no file scanning or hashing is performed.  The caller must ensure
+/// the manifest matches the file at `source`.
+pub fn send_file_with_manifest(
+    transport: &mut dyn Transport,
+    source: &Path,
+    target_size: u64,
+    prebuilt: Option<super::proto::frame::FileInfo>,
+    compress: bool,
+    compress_algo: CompressionAlgo,
+    compress_level: u8,
+) -> Result<SyncStats> {
+    // Build manifest (or use pre-built)
+    let manifest = if let Some(m) = prebuilt {
+        m
+    } else {
+        build_file_manifest(source, target_size)?
+    };
     let total_chunks = manifest.chunks.len();
 
     // Send FileManifest

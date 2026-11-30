@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use clap::Parser;
+use crate::net;
 
 /// High-performance rsync-compatible file synchroniser — 10G+ LAN & local.
 #[derive(Parser, Debug, Clone)]
@@ -276,26 +277,42 @@ impl Args {
     }
 
     /// Resolve effective chunk size based on profile, args, and file size.
+    ///
+    /// For LAN profiles with large MTU (≥9000), chunk size is scaled up
+    /// to reduce per-chunk overhead.  Simple heuristic: MTU-aware
+    /// adaptive sizing relative to the base target.
     pub fn effective_chunk_size(&self, file_size: u64) -> u64 {
         if let Some(ref bs) = self.block_size {
-            parse_size(bs).unwrap_or_else(|| self.profile_chunk_target())
+            return parse_size(bs).unwrap_or_else(|| self.profile_chunk_target());
+        }
+
+        let base = self.profile_chunk_target();
+
+        // MTU-aware upscaling: if interface supports jumbo frames,
+        // bump chunk size to reduce protocol overhead.
+        let mtu_boost = if self.profile == NetworkProfile::Lan {
+            let mtu = net::detect_interface_mtu("127.0.0.1:1", 1500);
+            if mtu >= 9000 { 4 } else if mtu >= 4000 { 2 } else { 1 }
         } else {
-            // Use profile target, then apply adaptive scaling
-            let base = self.profile_chunk_target();
-            if file_size <= base * 4 {
-                base / 2
-            } else if file_size >= 16 * 1024 * 1024 * 1024 {
-                base * 4
-            } else {
-                base
-            }
+            1
+        };
+
+        let base = base * mtu_boost;
+
+        // File-size adaptive scaling
+        if file_size <= base * 4 {
+            base / 2          // small files: finer granularity
+        } else if file_size >= 16 * 1024 * 1024 * 1024 {
+            base * 4          // huge files: coarser chunks
+        } else {
+            base
         }
     }
 
     /// Default chunk target for the active profile.
     fn profile_chunk_target(&self) -> u64 {
         match self.profile {
-            NetworkProfile::Lan => 256 * 1024,      // 256 KiB
+            NetworkProfile::Lan => 1024 * 1024,     // 1 MiB — fewer chunks, higher throughput
             NetworkProfile::Internet => 64 * 1024,  // 64 KiB
             NetworkProfile::Lossy => 32 * 1024,     // 32 KiB (finer granularity for loss recovery)
         }

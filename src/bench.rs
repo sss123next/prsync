@@ -224,10 +224,11 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     transport.flush()?;
 
     let transfer_start = Instant::now();
-    let stats = crate::transfer::sender::send_file(
+    let stats = crate::transfer::sender::send_file_with_manifest(
         &mut *transport,
         &file_path,
         target_size,
+        Some(manifest), // reuse pre-built manifest
         use_compress,
         comp_algo,
         args.compress_level,

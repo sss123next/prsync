@@ -84,7 +84,6 @@ impl Default for QuicConfig {
 impl QuicConfig {
     /// Build from CLI args.
     pub fn from_args(args: &crate::cli::args::Args) -> Self {
-        use crate::cli::args::QuicPreset;
         let idle_timeout = {
             let t = args.quic_idle_timeout();
             if t.as_secs() == 0 { None } else { Some(t) }
@@ -134,7 +133,7 @@ impl QuicConfig {
 /// Build a quinn `TransportConfig` from a `QuicConfig`.
 fn build_transport_config(cfg: &QuicConfig) -> quinn::TransportConfig {
     let mut tc = quinn::TransportConfig::default();
-    tc.max_concurrent_bidi_streams(quinn::VarInt::from_u32(4));
+    tc.max_concurrent_bidi_streams(quinn::VarInt::from_u32(256));
     tc.stream_receive_window(quinn::VarInt::from_u64(cfg.stream_window).unwrap_or(quinn::VarInt::MAX));
     tc.receive_window(quinn::VarInt::from_u64(cfg.conn_window).unwrap_or(quinn::VarInt::MAX));
     // send_window takes u64 (unlike stream/receive_window which take VarInt)
@@ -191,6 +190,10 @@ fn tune_udp_socket(socket: &UdpSocket, cfg: &QuicConfig) {
 }
 
 /// QUIC transport wrapping a quinn connection and bi-directional stream.
+///
+/// **Performance note:** Writes are buffered internally to reduce
+/// expensive `block_on` calls into the tokio runtime.  The buffer is
+/// flushed on [`Write::flush`] or when it exceeds the flush threshold.
 pub struct QuicTransport {
     /// The QUIC endpoint (must outlive connection/streams).
     endpoint: quinn::Endpoint,
@@ -203,6 +206,10 @@ pub struct QuicTransport {
     recv: quinn::RecvStream,
     /// Peer address for identification.
     peer: String,
+    /// Write buffer — accumulates data and flushes in batches.
+    write_buf: Vec<u8>,
+    /// Flush threshold: when `write_buf` exceeds this, auto-flush.
+    flush_threshold: usize,
 }
 
 impl QuicTransport {
@@ -309,6 +316,8 @@ impl QuicTransport {
             send,
             recv,
             peer,
+            write_buf: Vec::with_capacity(65536),
+            flush_threshold: 65536, // 64 KiB — single block_on per threshold
         })
     }
 }
@@ -327,13 +336,30 @@ impl Read for QuicTransport {
 
 impl Write for QuicTransport {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        quic_runtime()
-            .block_on(self.send.write(buf))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))
+        // Accumulate into the write buffer.  Auto-flush when threshold
+        // is exceeded so that a single `block_on` sends a large chunk.
+        self.write_buf.extend_from_slice(buf);
+        if self.write_buf.len() >= self.flush_threshold {
+            self.flush_writes()?;
+        }
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.flush_writes()
+    }
+}
+
+impl QuicTransport {
+    /// Internal: flush the write buffer to the quinn send stream.
+    fn flush_writes(&mut self) -> std::io::Result<()> {
+        if self.write_buf.is_empty() {
+            return Ok(());
+        }
+        let data = std::mem::take(&mut self.write_buf);
+        quic_runtime()
+            .block_on(self.send.write_all(&data))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))
     }
 }
 
@@ -343,11 +369,14 @@ impl Transport for QuicTransport {
     }
 
     fn close(&mut self) -> Result<()> {
-        // Finish the send stream, then wait a tiny bit so the I/O
-        // worker can transmit the FIN frame.
+        // Flush any remaining buffered data, then finish the stream.
+        self.flush_writes()
+            .map_err(|e| anyhow::anyhow!("QUIC flush before close: {e}"))?;
+        // Finish the send stream so the server sees EOF.
         self.send.finish()?;
+        // Brief yield so the I/O worker transmits the FIN frame.
         quic_runtime().block_on(async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         });
         Ok(())
     }
@@ -411,7 +440,7 @@ pub fn accept_quic(
             .context("failed to bind QUIC server UDP socket")?;
         tune_udp_socket(&socket, cfg);
 
-        let mut endpoint = quinn::Endpoint::new(
+        let endpoint = quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
             Some(server_config),
             socket,
@@ -454,6 +483,8 @@ pub fn accept_quic(
         send,
         recv,
         peer,
+        write_buf: Vec::with_capacity(65536),
+        flush_threshold: 65536,
     })
 }
 
