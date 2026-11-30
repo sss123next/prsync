@@ -164,11 +164,13 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     let mut transport: Box<dyn Transport> = if args.quic {
         eprintln!("prsync: listening on quic://0.0.0.0:{port}");
         eprintln!("prsync: waiting for client ...");
+        let quic_cfg = crate::transfer::transport::quic::QuicConfig::default();
         let quic = crate::transfer::transport::quic::accept_quic(
             "0.0.0.0",
             port,
             cert_pem.as_ref().unwrap(),
             key_pem.as_ref().unwrap(),
+            &quic_cfg,
         ).context("QUIC accept failed")?;
         eprintln!("prsync: QUIC client connected from {}", quic.peer_ident());
         Box::new(quic)
@@ -280,6 +282,7 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
         Box::new(
             crate::transfer::transport::quic::QuicTransport::connect(
                 host, port, fingerprint.as_deref(),
+                &crate::transfer::transport::quic::QuicConfig::default(),
             ).context("QUIC connection failed")?,
         )
     } else if args.tls {

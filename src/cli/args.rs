@@ -134,6 +134,37 @@ pub struct Args {
     #[arg(long)]
     pub quic: bool,
 
+    /// QUIC performance preset: fast, gigabit, internet.
+    ///
+    /// Each preset tunes MTU, flow-control windows, and idle timeout
+    /// for the expected link speed. Individual `--quic-*` flags override.
+    ///
+    ///   fast     — lossless / loopback / 10GbE+ (MTU 65535, 8 MiB windows)
+    ///   gigabit  — 1 GbE LAN (MTU 9000, 2 MiB windows)
+    ///   internet — general WAN / lossy (MTU 1200, 512 KiB windows, long timeout)
+    #[arg(long = "quic-preset", default_value = "fast")]
+    pub quic_preset: QuicPreset,
+
+    /// QUIC initial MTU (bytes). Larger values reduce per-packet overhead.
+    /// Default depends on --quic-preset: 65535 (fast), 9000 (gigabit), 1200 (internet).
+    #[arg(long = "quic-mtu")]
+    pub quic_mtu: Option<u16>,
+
+    /// QUIC per-stream receive window (bytes). Larger = more data in-flight.
+    /// Default depends on --quic-preset.
+    #[arg(long = "quic-stream-window")]
+    pub quic_stream_window: Option<String>,
+
+    /// QUIC connection-level receive window (bytes). Larger = more data in-flight.
+    /// Default depends on --quic-preset.
+    #[arg(long = "quic-conn-window")]
+    pub quic_conn_window: Option<String>,
+
+    /// QUIC connection idle timeout (seconds). 0 = no timeout.
+    /// Default depends on --quic-preset.
+    #[arg(long = "quic-idle-timeout")]
+    pub quic_idle_timeout: Option<u64>,
+
     /// Peer fingerprint for TOFU verification (hex string)
     #[arg(long)]
     pub fingerprint: Option<String>,
@@ -223,6 +254,18 @@ pub enum NetworkProfile {
     /// - Batch buffer: 256 KiB
     /// - Timeout: 120 s
     Lossy,
+}
+
+/// QUIC performance preset — tunes MTU, flow-control windows, and idle
+/// timeout for the expected link speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum QuicPreset {
+    /// Lossless / loopback / 10GbE+ (MTU 65535, 8 MiB windows, short timeout).
+    Fast,
+    /// 1 GbE LAN (MTU 9000, 2 MiB windows).
+    Gigabit,
+    /// General WAN / lossy links (MTU 1200, 512 KiB windows, long timeout).
+    Internet,
 }
 
 impl Args {
@@ -348,6 +391,60 @@ impl Args {
             Some(true)
         } else {
             None // plain TCP
+        }
+    }
+
+    // ── QUIC tuning helpers ─────────────────────────────────────
+
+    /// Resolved QUIC initial MTU.
+    pub fn quic_mtu(&self) -> u16 {
+        if let Some(mtu) = self.quic_mtu {
+            return mtu;
+        }
+        match self.quic_preset {
+            QuicPreset::Fast => 65535,
+            QuicPreset::Gigabit => 9000,
+            QuicPreset::Internet => 1200,
+        }
+    }
+
+    /// Resolved QUIC per-stream receive window (bytes).
+    pub fn quic_stream_window(&self) -> u64 {
+        if let Some(ref s) = self.quic_stream_window {
+            if let Some(v) = parse_size(s) {
+                return v;
+            }
+        }
+        match self.quic_preset {
+            QuicPreset::Fast => 8 * 1024 * 1024,     // 8 MiB
+            QuicPreset::Gigabit => 2 * 1024 * 1024,  // 2 MiB
+            QuicPreset::Internet => 512 * 1024,       // 512 KiB
+        }
+    }
+
+    /// Resolved QUIC connection-level receive window (bytes).
+    pub fn quic_conn_window(&self) -> u64 {
+        if let Some(ref s) = self.quic_conn_window {
+            if let Some(v) = parse_size(s) {
+                return v;
+            }
+        }
+        match self.quic_preset {
+            QuicPreset::Fast => 32 * 1024 * 1024,    // 32 MiB
+            QuicPreset::Gigabit => 8 * 1024 * 1024,  // 8 MiB
+            QuicPreset::Internet => 2 * 1024 * 1024, // 2 MiB
+        }
+    }
+
+    /// Resolved QUIC idle timeout.
+    pub fn quic_idle_timeout(&self) -> std::time::Duration {
+        if let Some(secs) = self.quic_idle_timeout {
+            return std::time::Duration::from_secs(secs);
+        }
+        match self.quic_preset {
+            QuicPreset::Fast => std::time::Duration::from_secs(15),
+            QuicPreset::Gigabit => std::time::Duration::from_secs(30),
+            QuicPreset::Internet => std::time::Duration::from_secs(120),
         }
     }
 

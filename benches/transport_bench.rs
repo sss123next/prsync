@@ -148,20 +148,22 @@ fn measure_tls(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
 
 fn measure_quic(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
     let d = Arc::new(data.to_vec());
+    let quic_cfg = prsync::transfer::transport::quic::QuicConfig::fast();
 
     for i in 0..WARMUP {
         let port: u16 = 19031 + i as u16;
         let d = Arc::clone(&d);
         let cert = cert.to_vec();
         let key = key.to_vec();
+        let cfg = quic_cfg.clone();
         let s = thread::spawn(move || {
-            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key) {
+            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key, &cfg) {
                 let _ = t.write_all(&d);
                 t.close().ok();
             }
         });
         thread::sleep(Duration::from_millis(50));
-        let conn = prsync::transfer::transport::quic::QuicTransport::connect("127.0.0.1", port, None).unwrap();
+        let conn = prsync::transfer::transport::quic::QuicTransport::connect("127.0.0.1", port, None, &quic_cfg).unwrap();
         read_all(conn);
         s.join().unwrap();
     }
@@ -172,14 +174,15 @@ fn measure_quic(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
         let d = Arc::clone(&d);
         let cert = cert.to_vec();
         let key = key.to_vec();
+        let cfg = quic_cfg.clone();
         let s = thread::spawn(move || {
-            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key) {
+            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key, &cfg) {
                 let _ = t.write_all(&d);
                 t.close().ok();
             }
         });
         thread::sleep(Duration::from_millis(50));
-        let conn = prsync::transfer::transport::quic::QuicTransport::connect("127.0.0.1", port, None).unwrap();
+        let conn = prsync::transfer::transport::quic::QuicTransport::connect("127.0.0.1", port, None, &quic_cfg).unwrap();
         read_all(conn);
         s.join().unwrap();
     }

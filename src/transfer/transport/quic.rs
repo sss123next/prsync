@@ -4,6 +4,12 @@
 //! all endpoints/connections. Worker threads drive I/O continuously, so
 //! stream data is flushed reliably.
 //!
+//! # QUIC tuning
+//!
+//! A [`QuicConfig`] controls MTU, flow-control windows, and idle timeout.
+//! Presets (`fast` / `gigabit` / `internet`) or individual overrides
+//! are set via CLI args (`--quic-preset`, `--quic-mtu`, …).
+//!
 //! # Stream initiation protocol
 //!
 //! QUIC only sends STREAM frames when there is data to write; merely
@@ -43,6 +49,132 @@ fn quic_runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+// ── QUIC tuning configuration ───────────────────────────────────
+
+/// QUIC performance tuning parameters.
+///
+/// Controls MTU, flow-control windows, and idle timeout.  Create from
+/// [`crate::cli::args::Args`] via [`QuicConfig::from_args`] or build
+/// manually for a preset.
+#[derive(Debug, Clone, Copy)]
+pub struct QuicConfig {
+    /// Initial MTU (bytes).  65535 = jumbo frames on loopback/fast LAN;
+    /// 1200–1500 for internet.
+    pub mtu: u16,
+    /// Per-stream receive window (bytes).  Larger ⇒ more data in-flight
+    /// before needing ACKs.  BDP = bandwidth × RTT.
+    pub stream_window: u64,
+    /// Connection-level receive window (bytes).
+    pub conn_window: u64,
+    /// Connection idle timeout.  No timeout if `None`.
+    pub idle_timeout: Option<Duration>,
+}
+
+impl Default for QuicConfig {
+    fn default() -> Self {
+        Self {
+            mtu: 1200,
+            stream_window: 256 * 1024,   // 256 KiB (quinn default)
+            conn_window: 1024 * 1024,    // 1 MiB (quinn default)
+            idle_timeout: None,
+        }
+    }
+}
+
+impl QuicConfig {
+    /// Build from CLI args.
+    pub fn from_args(args: &crate::cli::args::Args) -> Self {
+        use crate::cli::args::QuicPreset;
+        let idle_timeout = {
+            let t = args.quic_idle_timeout();
+            if t.as_secs() == 0 { None } else { Some(t) }
+        };
+        Self {
+            mtu: args.quic_mtu(),
+            stream_window: args.quic_stream_window(),
+            conn_window: args.quic_conn_window(),
+            idle_timeout,
+        }
+    }
+
+    /// Fast / loopback / 10GbE+ preset.
+    pub fn fast() -> Self {
+        Self {
+            mtu: 65535,
+            stream_window: 8 * 1024 * 1024,
+            conn_window: 32 * 1024 * 1024,
+            idle_timeout: Some(Duration::from_secs(15)),
+        }
+    }
+
+    /// Gigabit LAN preset.
+    pub fn gigabit() -> Self {
+        Self {
+            mtu: 9000,
+            stream_window: 2 * 1024 * 1024,
+            conn_window: 8 * 1024 * 1024,
+            idle_timeout: Some(Duration::from_secs(30)),
+        }
+    }
+
+    /// Internet / WAN preset.
+    pub fn internet() -> Self {
+        Self {
+            mtu: 1200,
+            stream_window: 512 * 1024,
+            conn_window: 2 * 1024 * 1024,
+            idle_timeout: Some(Duration::from_secs(120)),
+        }
+    }
+}
+
+/// Build a quinn `TransportConfig` from a `QuicConfig`.
+fn build_transport_config(cfg: &QuicConfig) -> quinn::TransportConfig {
+    let mut tc = quinn::TransportConfig::default();
+    tc.max_concurrent_bidi_streams(quinn::VarInt::from_u32(4));
+    tc.stream_receive_window(quinn::VarInt::from_u64(cfg.stream_window).unwrap_or(quinn::VarInt::MAX));
+    tc.receive_window(quinn::VarInt::from_u64(cfg.conn_window).unwrap_or(quinn::VarInt::MAX));
+    // send_window takes u64 (unlike stream/receive_window which take VarInt)
+    tc.send_window(cfg.conn_window);
+    tc.initial_mtu(cfg.mtu);
+    if let Some(timeout) = cfg.idle_timeout {
+        let ms = timeout.as_millis();
+        let max_ms = u64::from(quinn::VarInt::MAX);
+        let ms = ms.min(max_ms as u128) as u64;
+        tc.max_idle_timeout(Some(
+            quinn::IdleTimeout::from(quinn::VarInt::from_u64(ms).unwrap_or(quinn::VarInt::MAX)),
+        ));
+    }
+    tc
+}
+
+/// Apply socket buffer sizes to a UDP socket for QUIC.
+fn tune_udp_socket(socket: &UdpSocket, cfg: &QuicConfig) {
+    use std::os::unix::io::AsRawFd;
+    let fd = socket.as_raw_fd();
+    // Pick a sensible buffer: at least MTU * 256 for the BDP
+    let buf_size = (cfg.conn_window as libc::c_int)
+        .max(cfg.mtu as libc::c_int * 256)
+        .min(libc::c_int::MAX);
+    // SAFETY: fd is valid
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &buf_size as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            &buf_size as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
 /// QUIC transport wrapping a quinn connection and bi-directional stream.
 pub struct QuicTransport {
     /// The QUIC endpoint (must outlive connection/streams).
@@ -60,10 +192,13 @@ pub struct QuicTransport {
 
 impl QuicTransport {
     /// Connect to a QUIC server.
+    ///
+    /// `cfg` controls MTU, flow-control windows, and idle timeout.
     pub fn connect(
         host: &str,
         port: u16,
         expected_fingerprint: Option<&[u8]>,
+        cfg: &QuicConfig,
     ) -> Result<Self> {
         let port = if port == 0 { QUIC_DEFAULT_PORT } else { port };
         let addr = format!("{host}:{port}");
@@ -102,11 +237,8 @@ impl QuicTransport {
             .map_err(|e| anyhow::anyhow!("failed to create QUIC client config: {e}"))?;
 
         let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_config));
-        client_config.transport_config(Arc::new({
-            let mut config = quinn::TransportConfig::default();
-            config.max_concurrent_bidi_streams(quinn::VarInt::from_u32(4));
-            config
-        }));
+        let transport_config = build_transport_config(cfg);
+        client_config.transport_config(Arc::new(transport_config));
 
         let local_addr: SocketAddr = if server_addr.is_ipv4() {
             "0.0.0.0:0".parse().unwrap()
@@ -119,6 +251,7 @@ impl QuicTransport {
         let (endpoint, connection, send, recv) = rt.block_on(async {
             let socket = UdpSocket::bind(local_addr)
                 .context("failed to bind UDP socket")?;
+            tune_udp_socket(&socket, cfg);
 
             let mut endpoint = quinn::Endpoint::new(
                 quinn::EndpointConfig::default(),
@@ -208,11 +341,15 @@ impl Transport for QuicTransport {
 // ── Server-side ─────────────────────────────────────────────────
 
 /// Accept an incoming QUIC connection.
+///
+/// `cfg` controls MTU, flow-control windows, and idle timeout
+/// (applied to each accepted connection).
 pub fn accept_quic(
     host: &str,
     port: u16,
     cert_pem: &[u8],
     key_pem: &[u8],
+    cfg: &QuicConfig,
 ) -> Result<QuicTransport> {
     use pem::parse;
 
@@ -250,11 +387,14 @@ pub fn accept_quic(
     let quic_server_config = QuicServerConfig::try_from(tls_config)
         .map_err(|e| anyhow::anyhow!("failed to create QUIC server config: {e}"))?;
 
-    let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_config));
+    let transport_config = build_transport_config(cfg);
+    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_config));
+    server_config.transport_config(Arc::new(transport_config));
 
     let (endpoint, connection, send, recv, peer) = rt.block_on(async {
         let socket = UdpSocket::bind(listen_addr)
             .context("failed to bind QUIC server UDP socket")?;
+        tune_udp_socket(&socket, cfg);
 
         let mut endpoint = quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
@@ -327,9 +467,10 @@ mod tests {
         let key_pem = cert.key_pair.serialize_pem().into_bytes();
 
         let port: u16 = 18731;
+        let cfg = QuicConfig::fast();
 
         let server = std::thread::spawn(move || {
-            match accept_quic("127.0.0.1", port, &cert_pem, &key_pem) {
+            match accept_quic("127.0.0.1", port, &cert_pem, &key_pem, &cfg) {
                 Ok(mut t) => {
                     let _ = t.write_all(b"Hello QUIC!");
                     t.close().ok();
@@ -340,7 +481,7 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(200));
 
-        let mut client = QuicTransport::connect("127.0.0.1", port, None)
+        let mut client = QuicTransport::connect("127.0.0.1", port, None, &QuicConfig::fast())
             .expect("QUIC client connect");
 
         let mut buf = Vec::new();

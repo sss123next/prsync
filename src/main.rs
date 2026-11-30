@@ -221,13 +221,17 @@ fn run_sender(args: &Args) -> ExitCode {
 
     let mut transport: Box<dyn prsync::transfer::transport::Transport> =
         match args.effective_transport() {
-            Some(true) => Box::new(
-                prsync::transfer::transport::quic::QuicTransport::connect(
-                    _host, port,
-                    fingerprint.as_deref(),
+            Some(true) => {
+                let quic_cfg = prsync::transfer::transport::quic::QuicConfig::from_args(args);
+                Box::new(
+                    prsync::transfer::transport::quic::QuicTransport::connect(
+                        _host, port,
+                        fingerprint.as_deref(),
+                        &quic_cfg,
+                    )
+                    .expect("failed to connect QUIC"),
                 )
-                .expect("failed to connect QUIC"),
-            ),
+            }
             Some(false) => Box::new(
                 prsync::transfer::transport::tls::TlsTransport::connect(
                     _host, port,
@@ -394,13 +398,17 @@ fn run_receiver(args: &Args) -> ExitCode {
 
     let mut transport: Box<dyn prsync::transfer::transport::Transport> =
         match args.effective_transport() {
-            Some(true) => Box::new(
-                prsync::transfer::transport::quic::QuicTransport::connect(
-                    _host, port,
-                    fingerprint.as_deref(),
+            Some(true) => {
+                let quic_cfg = prsync::transfer::transport::quic::QuicConfig::from_args(args);
+                Box::new(
+                    prsync::transfer::transport::quic::QuicTransport::connect(
+                        _host, port,
+                        fingerprint.as_deref(),
+                        &quic_cfg,
+                    )
+                    .expect("failed to connect QUIC"),
                 )
-                .expect("failed to connect QUIC"),
-            ),
+            }
             Some(false) => Box::new(
                 prsync::transfer::transport::tls::TlsTransport::connect(
                     _host, port,
