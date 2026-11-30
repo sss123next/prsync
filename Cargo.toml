@@ -97,3 +97,11 @@ harness = false
 [[bench]]
 name = "matcher_bench"
 harness = false
+
+[[bench]]
+name = "compress_bench"
+harness = false
+
+[[bench]]
+name = "transport_bench"
+harness = false

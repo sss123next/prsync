@@ -142,6 +142,14 @@ pub struct Args {
     /// Test file size for benchmark (e.g. "1G", "500M", "10G")
     #[arg(long, default_value = "1G")]
     pub bench_size: Option<String>,
+
+    /// Enable compression in benchmark mode
+    #[arg(long)]
+    pub bench_compress: bool,
+
+    /// Hash algorithm for benchmark: xxh128, blake3 (default: xxh128)
+    #[arg(long, default_value = "xxh128")]
+    pub bench_hash: String,
 }
 
 impl Args {

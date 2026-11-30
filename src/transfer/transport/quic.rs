@@ -109,6 +109,10 @@ impl QuicTransport {
         } else {
             "[::]:0".parse().unwrap()
         };
+
+        // Enter tokio context so that quinn::TokioRuntime can spawn tasks
+        let _guard = runtime.enter();
+
         let socket = UdpSocket::bind(local_addr)
             .context("failed to bind UDP socket")?;
 
@@ -119,6 +123,8 @@ impl QuicTransport {
             Arc::new(quinn::TokioRuntime),
         )
         .context("failed to create QUIC endpoint")?;
+
+        drop(_guard);
 
         // Set the custom client config
         endpoint.set_default_client_config(client_config);
@@ -235,6 +241,9 @@ pub fn accept_quic(
 
     let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_config));
 
+    // Enter tokio context so that quinn::TokioRuntime can spawn tasks
+    let _guard = runtime.enter();
+
     let socket = UdpSocket::bind(listen_addr)
         .context("failed to bind QUIC server UDP socket")?;
 
@@ -245,6 +254,8 @@ pub fn accept_quic(
         Arc::new(quinn::TokioRuntime),
     )
     .context("failed to create QUIC server endpoint")?;
+
+    drop(_guard);
 
     // Accept a single connection.
     // `endpoint.accept()` returns a Future yielding `Option<Incoming>`.
