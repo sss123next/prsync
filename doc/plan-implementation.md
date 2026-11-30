@@ -543,11 +543,12 @@ pub fn optimal_hash() -> HashAlgo {
 
 > **Портабельный SIMD:** `std::simd` (nightly, tracking #86656) — для rolling checksum и gear-hash в FastCDC. `Simd<u64, 4>` для параллельной обработки rolling-окна. xxhash-rust использует compile-time SIMD через `-C target-cpu=native` — runtime dispatch делаем сами через `raw-cpuid`.
 
-### Шаг 13: Бенчмарк 10GbE ❌
+### Шаг 13: Бенчмарк 10GbE ✅
 
-- Создать тестовый сценарий: два сервера с 10GbE, один большой файл (50 GiB)
-- Замерить: rsync vs prsync (Native mode)
+- **Сценарий:** `prsync --bench-server --bench-size 10G` / `prsync --bench-client <host>`
+- Замер: rsync vs prsync (Native mode) через встроенную CLI-опцию
 - Цель: >80% утилизация 10GbE линка
+- Создан `src/bench.rs` — server/client режимы для network throughput benchmark
 
 ---
 
@@ -1217,14 +1218,19 @@ impl ProgressDisplay {
 pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStats>;
 ```
 
-### Шаг 32: Бенчмарки CI ❌
+### Шаг 32: Бенчмарки CI ✅
 
-В `benches/vs_rsync_bench.rs`:
-- **Сценарий A:** Local FS, 1 GB файл, 10GB RAM → page cache warm
-- **Сценарий B:** Local FS, 50 GB файл → disk-bound
-- **Сценарий C:** 10GbE, 50 GB файл → network-bound
-- **Сценарий D:** 10k мелких файлов (Linux kernel tree)
-- **Сценарий E:** 5% change in large file (delta efficiency)
+Созданы/расширены:
+
+| Бенчмарк | Сценарии |
+|----------|----------|
+| `rolling_bench` | Adler-32 dispatch vs scalar (16B–16MB), from_window, roll_through |
+| `matcher_bench` | index_blocks + match_source (identical/different/partial) |
+| `transfer_bench` | Fresh 1MiB–256MiB, incremental 0%–50%, delta efficiency |
+| `vs_rsync_bench` | A: fresh 1MB–1GB, B: 10GB* (env), D: 10k files dir, E: delta sweep |
+| `bench` (`--bench-server`/`--bench-client`) | Step 13: network throughput (two-machine) |
+
+* 10GB сценарий — `VS_RSYNC_LARGE=1`
 
 ### Шаг 33: Fuzz Testing ❌
 

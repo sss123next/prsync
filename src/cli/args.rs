@@ -110,6 +110,20 @@ pub struct Args {
     /// Port for native protocol (default: 8731)
     #[arg(long, default_value = "8731")]
     pub port: u16,
+
+    // ── Network benchmark (Step 13) ───────────────────────────────
+
+    /// Run in benchmark server mode: generate test file, listen, serve
+    #[arg(long)]
+    pub bench_server: bool,
+
+    /// Run in benchmark client mode: connect to server and measure
+    #[arg(long)]
+    pub bench_client: Option<String>,
+
+    /// Test file size for benchmark (e.g. "1G", "500M", "10G")
+    #[arg(long, default_value = "1G")]
+    pub bench_size: Option<String>,
 }
 
 impl Args {

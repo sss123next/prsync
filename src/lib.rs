@@ -22,6 +22,8 @@ pub mod io;
 pub mod scan;
 pub mod transfer;
 
+pub mod bench;
+
 // Re-exports for public API convenience
 pub use cli::args::Args;
 pub use hash::HashAlgo;

@@ -35,6 +35,23 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // ── Network benchmark (Step 13) ───────────────────────────────
+    if args.bench_server {
+        if let Err(e) = prsync::bench::run_bench_server(&args) {
+            eprintln!("prsync: bench-server error: {e:#}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if args.bench_client.is_some() {
+        if let Err(e) = prsync::bench::run_bench_client(&args) {
+            eprintln!("prsync: bench-client error: {e:#}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
     // ── Determine mode from source/dest paths ───────────────────
     let source_is_remote = is_remote_path(&args.source);
     let dest_is_remote = is_remote_path(&args.dest);

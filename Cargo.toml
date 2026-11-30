@@ -50,10 +50,12 @@ serde_json = "1"
 # ── Metadata ─────────────────────────────────────────────────────
 xattr = "1.4"
 
+# ── Temp dirs (bench server) ────────────────────────────────────
+tempfile = "3"
+
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
 rand = "0.8"
-tempfile = "3"
 
 [profile.release]
 opt-level = 3
@@ -76,4 +78,12 @@ harness = false
 
 [[bench]]
 name = "vs_rsync_bench"
+harness = false
+
+[[bench]]
+name = "rolling_bench"
+harness = false
+
+[[bench]]
+name = "matcher_bench"
 harness = false

@@ -132,7 +132,11 @@ pub fn adler32(data: &[u8]) -> u32 {
 }
 
 /// Scalar (portable) Adler-32 returning (a, b).
-fn adler32_scalar(data: &[u8]) -> (u32, u32) {
+///
+/// This is the portable reference implementation, used as a fallback
+/// on non-x86 platforms or for small buffers. Exposed publicly for
+/// benchmarking against SIMD-accelerated paths.
+pub fn adler32_scalar(data: &[u8]) -> (u32, u32) {
     let mut a: u32 = 1;
     let mut b: u32 = 0;
     for &byte in data {
