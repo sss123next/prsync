@@ -1164,28 +1164,24 @@ impl RsyncStats {
 pub fn setup_signal_handlers();
 ```
 
-### Шаг 29: ACL/xattr/Device Files Compatibility ❌
+### Шаг 29: ACL/xattr/Device Files Compatibility ✅
 
-**File:** `src/compat/mod.rs` (не создан)
+**File:** `src/compat/metadata.rs` (создан)
 
-```rust
-/// Rsync-compatible metadata preservation
-pub struct MetadataPreserver {
-    preserve_acls: bool,
-    preserve_xattrs: bool,
-    preserve_devices: bool,
-    preserve_specials: bool,
-    preserve_hard_links: bool,
-}
+**Статус:** ✅ Реализован `MetadataPreserver` + `FileMetadata`:
+- `MetadataPreserver::from_args()` / `all()` / `none()` — конфигурация флагов
+- `collect(path)` —读取 ACL, xattr, device numbers, symlink target, stat
+- `apply(path, md)` — применение метаданных (best-effort per-operation)
+- ACL через `system.posix_acl_{access,default}` xattrs (Linux)
+- xattr через крейт `xattr` (Linux, macOS, BSD)
+- Device files через `libc::mknod`
+- Owner/group через `libc::chown`
+- Timestamps через `libc::utimensat` (наносекундная точность)
+- 9 тестов: defaults, all/none modes, from_args, AclData, FileEntry→FileMetadata, collect(file+dir), xattr roundtrip, symlink roundtrip
 
-impl MetadataPreserver {
-    pub fn from_args(args: &CompatConfig) -> Self;
-    pub fn get_metadata(path: &Path) -> Result<FileMetadata>;
-    pub fn set_metadata(path: &Path, meta: &FileMetadata) -> Result<()>;
-    pub fn copy_acl(src: &Path, dst: &Path) -> Result<()>;
-    pub fn copy_xattr(src: &Path, dst: &Path) -> Result<()>;
-}
-```
+**Зависимость:** `xattr = "1.7"` добавлен в Cargo.toml
+
+**TODO:** Интеграция с `FileInfo`/`Manifest` для передачи ACL/xattr по протоколу — будет в отдельном PR.
 
 ---
 
