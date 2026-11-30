@@ -69,6 +69,16 @@ pub struct Args {
     #[arg(long)]
     pub stats: bool,
 
+    // ── Filter rules ───────────────────────────────────────────────
+
+    /// Exclude files matching PATTERN
+    #[arg(long, conflicts_with = "rsync_compat")]
+    pub exclude: Vec<String>,
+
+    /// Don't exclude files matching PATTERN
+    #[arg(long)]
+    pub include: Vec<String>,
+
     // ── Advanced options ────────────────────────────────────────────
 
     /// Enable rsync-compatible mode

@@ -23,6 +23,7 @@ pub mod scan;
 pub mod transfer;
 
 pub mod bench;
+pub mod utils;
 
 // Re-exports for public API convenience
 pub use cli::args::Args;

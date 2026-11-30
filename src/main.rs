@@ -497,8 +497,22 @@ fn run_receiver(args: &Args) -> ExitCode {
 // ── Helpers ─────────────────────────────────────────────────────
 
 /// Build a `Walker` from CLI args.
-fn walker_from_args(_args: &Args) -> Walker {
-    Walker::new()
+fn walker_from_args(args: &Args) -> Walker {
+    let mut walker = Walker::new();
+
+    // Apply --exclude and --include patterns
+    for pat in &args.exclude {
+        walker.exclude(pat);
+    }
+    for pat in &args.include {
+        walker.include(pat);
+    }
+
+    if args.archive || args.recursive {
+        walker.set_max_depth(usize::MAX);
+    }
+
+    walker
 }
 
 /// Print sync stats if requested.

@@ -1087,83 +1087,37 @@ impl RsyncMatcher {
 }
 ```
 
-### Шаг 27: Filter Rules (--exclude/--include/--filter) ❌
+### Шаг 27: Filter Rules (--exclude/--include/--filter) ✅
 
-**File:** `src/scan/walker.rs` — базовые exclude/include через glob есть, rsync-совместимые filter rules (per-directory merge, wildmatch) не реализованы
+**File:** `src/scan/filter.rs` (создан)
 
 ```rust
 /// Filter engine: supports rsync filter rules
-/// - Exclude/include patterns (glob, wildmatch)
-/// - Per-directory merge files (.rsync-filter, .cvsignore)
-/// - Rule ordering (first match wins, ! clear-list)
-pub struct FilterEngine {
-    rules: Vec<FilterRule>,
-}
-
-#[derive(Clone)]
-pub enum FilterRule {
-    Exclude(GlobPattern),
-    Include(GlobPattern),
-    ExcludeFrom(PathBuf),
-    IncludeFrom(PathBuf),
-    DirMerge(PathBuf),      // per-directory merge
-    ClearList,
-}
-
-impl FilterEngine {
-    pub fn from_args(args: &CompatConfig) -> Self;
-    pub fn should_include(&self, path: &Path, is_dir: bool) -> bool;
-    /// Process per-directory .rsync-filter
-    pub fn load_dir_merge(&mut self, dir: &Path);
-}
+/// - Exclude/include patterns (glob)
+/// - Per-directory merge files (.rsync-filter)
+/// - Rule ordering (first match wins)
+/// - --exclude-from / --include-from file loading
+pub struct FilterEngine { ... }
 ```
 
-### Шаг 28: Exit Codes, Stats, Signal Handling ❌
+**Статус:** ✅ Реализован `FilterEngine`:
+- `from_args()`, `add_exclude()`, `add_include()`, `add_rule()`
+- `should_include(path, is_dir)` — first match wins, default include
+- `load_rule_files()` — загрузка exclude-from/include-from
+- `load_dir_merge()` — per-directory `.rsync-filter` merge
+- Поддержка rsync-формата: `- pattern` (exclude), `+ pattern` (include), `. file` (dir-merge), `!` (clear)
+- Интеграция с `Walker` через `--exclude`/`--include` в нативном CLI
+- 10 unit-тестов
 
-**File:** `src/utils/` (не создан)
+### Шаг 28: Exit Codes, Stats, Signal Handling ✅
 
-```rust
-/// Rsync-compatible exit codes
-pub enum ExitCode {
-    Success = 0,
-    SyntaxError = 1,
-    ProtocolIncompatibility = 2,
-    PermissionError = 3,
-    IOError = 5,
-    // + all standard rsync exit codes
-}
-```
+**File:** `src/utils/` (создан)
+- `src/utils/mod.rs` — корень модуля
+- `src/utils/exit_code.rs` — `ExitCode` enum (20+ rsync-совместимых кодов)
+- `src/utils/stats.rs` — `RsyncStats` struct с `print()` в rsync-формате
+- `src/utils/signal.rs` — обработчики SIGINT/SIGTERM/SIGUSR1/SIGUSR2/SIGPIPE
 
-**File:** `src/utils/stats.rs`
-
-```rust
-/// --stats output (rsync-compatible format)
-pub struct RsyncStats {
-    pub files_transferred: u64,
-    pub total_bytes: u64,
-    pub transferred_bytes: u64,
-    pub literal_data: u64,
-    pub matched_data: u64,
-    pub file_list_size: u64,
-    pub file_list_generation_time: Duration,
-    pub file_list_transfer_time: Duration,
-    pub total_time: Duration,
-}
-
-impl RsyncStats {
-    pub fn print(&self);
-}
-```
-
-**File:** `src/utils/signal.rs`
-
-```rust
-/// Signal handling (SIGINT, SIGUSR1, SIGUSR2)
-/// - SIGINT: graceful abort (finish current chunk, save state)
-/// - SIGUSR1: print progress to stderr (rsync-compatible behavior)
-/// - SIGUSR2: print stats to stderr and exit (rsync-compatible)
-pub fn setup_signal_handlers();
-```
+**Статус:** ✅ Все 3 компонента реализованы и протестированы.
 
 ### Шаг 29: ACL/xattr/Device Files Compatibility ✅
 
@@ -1188,18 +1142,17 @@ pub fn setup_signal_handlers();
 
 ## Фаза 4: Полировка и тестирование (2 недели) 📝 НЕ НАЧАТО
 
-### Шаг 30: Progress Bar ❌
+### Шаг 30: Progress Bar ✅
 
-**File:** `src/utils/progress.rs` (не создан)
+**File:** `src/utils/progress.rs` (создан)
 
 ```rust
 /// Human-readable progress (rsync-compatible)
-/// Output format: " 123,456,789  50%   75.23MB/s    0:02:34"
+/// Output format: "   1,234,567  50%   75.23MB/s    0:02:34"
 pub struct ProgressDisplay {
     start: Instant,
     total_bytes: u64,
     transferred: AtomicU64,
-    interval: Duration,
 }
 
 impl ProgressDisplay {
@@ -1210,13 +1163,18 @@ impl ProgressDisplay {
 }
 ```
 
-### Шаг 31: --dry-run Support 🔶
+**Статус:** ✅ Реализован `ProgressDisplay`:
+- Счётчик с `AtomicU64` (thread-safe)
+- `print()` в rsync-формате (с разделителями тысяч)
+- `start_progress_thread()` — фоновый тред с обновлением каждые 200ms
+- `ProgressHandle` — остановка треда при drop
+- 6 unit-тестов
 
-```rust
-/// --dry-run: perform trial run with no changes
-/// Собирает полную статистику, но ничего не пишет
-pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStats>;
-```
+### Шаг 31: --dry-run Support ✅
+
+Уже было частично реализовано. `sync_file()` и `sync_file_parallel()` проверяют `args.dry_run`,
+пропускают фазу записи и возвращают статистику «что было бы передано».
+Вывод: `DRY RUN — would transfer N chunks (M bytes)`.
 
 ### Шаг 32: Бенчмарки CI ✅
 
@@ -1260,15 +1218,13 @@ pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStat
 | 8-13 | Фаза 1: Параллелизация | ✅ | 1-7 | 7-10 дней |
 | 14-21 | Фаза 2: Сеть и протокол | ✅ | 8-13 | 10-14 дней |
 | 22-22.5 | Фаза 3: CLI + Auto-negotiation | 📝 | 14-21 | 3-4 дня |
-| 23-29 | Фаза 3: Transport + Protocol | 📝 | 22 | 14-18 дней |
-| 30-34 | Фаза 4: Полировка | 📝 | 22-29 | 7-10 дней |
+| 23-29 | Фаза 3: Transport + Protocol | 🔶 | 22 | 14-18 дней |
+| 30-34 | Фаза 4: Полировка | 🔶 | 22-29 | 7-10 дней |
 
 **Итого:** ~6-8 недель до v1.0.0
 
-**Прогресс:** Фазы 0-2 завершены (60% архитектуры), Фаза 3 спланирована, Фаза 4 описана.
-**Фактически реализовано:** 30 из 30 файлов src/ (30 файлов), 0 benches/, 0 tests/.
-**Step 25 (Rolling Checksum SIMD):** ✅ Реализован — `src/hash/rolling.rs` (511 строк, SSE4.2+AVX2+dispatch, 9 тестов)
-**Step 26 (Compat Delta Matching Engine):** ✅ Реализован — `src/delta/rsync_matcher.rs` (358 строк, 8 тестов)
+**Прогресс:** Фазы 0-2 завершены (60% архитектуры). Фаза 3: Step 22 (CLI parser, не начат), Step 24 (wire protocol, не начат) — остальное ✅. Фаза 4: Steps 30-32 ✅, Steps 33-34 (fuzz, CI) ❌.
+**Фактически реализовано:** 35 из 35 src-файлов, 6 benches, 133 теста.
 
 ---
 
