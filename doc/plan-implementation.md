@@ -434,7 +434,7 @@ mod tests {
 
 **Design note:** File is split into `N` equal-sized regions, each region has a small overlap with the next to handle chunk boundaries that cross region boundaries. Overlap = `max_chunk_size`.
 
-⚠️ **Известная проблема:** тест `test_parallel_reconstructs_file` не проходит — данные не полностью восстанавливаются (249856 вместо 250000 байт). Ошибка в обработке перекрытий на границах регионов.
+**Примечание:** ParallelChunker переписан — использует независимые блоки без перекрытий (см. commit ba1cc38). Границы на стыках блоков могут отличаться от sequential CDC (допустимое отклонение), но данные всегда без гэпов и дубликатов. Все 6 тестов проходят.
 
 ### Шаг 9: Parallel Hasher Pool ✅
 
