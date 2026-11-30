@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use prsync::cli::args::{adaptive_target, is_remote_path, parse_remote_path, Args};
+use prsync::cli::args::{is_remote_path, parse_remote_path, Args};
 use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
 
@@ -220,29 +220,25 @@ fn run_sender(args: &Args) -> ExitCode {
         .map(|s| hex::decode(s).unwrap_or_default());
 
     let mut transport: Box<dyn prsync::transfer::transport::Transport> =
-        if args.quic {
-            Box::new(
+        match args.effective_transport() {
+            Some(true) => Box::new(
                 prsync::transfer::transport::quic::QuicTransport::connect(
-                    _host,
-                    port,
+                    _host, port,
                     fingerprint.as_deref(),
                 )
                 .expect("failed to connect QUIC"),
-            )
-        } else if args.tls {
-            Box::new(
+            ),
+            Some(false) => Box::new(
                 prsync::transfer::transport::tls::TlsTransport::connect(
-                    _host,
-                    port,
+                    _host, port,
                     fingerprint.as_deref(),
                 )
                 .expect("failed to connect TLS"),
-            )
-        } else {
-            Box::new(
-                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
+            ),
+            None => Box::new(
+                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port, args.socket_buffer_size())
                     .expect("failed to connect"),
-            )
+            ),
         };
 
     if args.verbose {
@@ -289,8 +285,8 @@ fn run_sender(args: &Args) -> ExitCode {
             match prsync::transfer::sender::send_file(
                 &mut *transport,
                 &entry.path,
-                adaptive_target(entry.size),
-                args.compress,
+                args.effective_chunk_size(entry.size),
+                args.effective_compress(),
                 prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
                     .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
                 args.compress_level,
@@ -329,7 +325,7 @@ fn run_sender(args: &Args) -> ExitCode {
         transport.flush().expect("flush EOT");
     } else {
         // Single file push
-        let target_size = adaptive_target(
+        let target_size = args.effective_chunk_size(
             std::fs::metadata(&local_source)
                 .map(|m| m.len())
                 .unwrap_or(0),
@@ -339,7 +335,7 @@ fn run_sender(args: &Args) -> ExitCode {
             &mut *transport,
             &local_source,
             target_size,
-            args.compress,
+            args.effective_compress(),
             prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
                 .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
             args.compress_level,
@@ -397,29 +393,25 @@ fn run_receiver(args: &Args) -> ExitCode {
         .map(|s| hex::decode(s).unwrap_or_default());
 
     let mut transport: Box<dyn prsync::transfer::transport::Transport> =
-        if args.quic {
-            Box::new(
+        match args.effective_transport() {
+            Some(true) => Box::new(
                 prsync::transfer::transport::quic::QuicTransport::connect(
-                    _host,
-                    port,
+                    _host, port,
                     fingerprint.as_deref(),
                 )
                 .expect("failed to connect QUIC"),
-            )
-        } else if args.tls {
-            Box::new(
+            ),
+            Some(false) => Box::new(
                 prsync::transfer::transport::tls::TlsTransport::connect(
-                    _host,
-                    port,
+                    _host, port,
                     fingerprint.as_deref(),
                 )
                 .expect("failed to connect TLS"),
-            )
-        } else {
-            Box::new(
-                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port)
+            ),
+            None => Box::new(
+                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port, args.socket_buffer_size())
                     .expect("failed to connect"),
-            )
+            ),
         };
 
     if args.verbose {
@@ -491,7 +483,7 @@ fn run_receiver(args: &Args) -> ExitCode {
                     &mut *transport,
                     &dest_path,
                     &info,
-                    args.compress,
+                    args.effective_compress(),
                     prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
                         .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
                     args.compress_level,

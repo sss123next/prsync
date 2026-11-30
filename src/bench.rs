@@ -292,7 +292,7 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
     } else {
         transport_label = "TCP";
         Box::new(
-            crate::transfer::transport::tcp::TcpTransport::connect(host, port)
+            crate::transfer::transport::tcp::TcpTransport::connect(host, port, 0)
                 .context("TCP connection failed")?,
         )
     };

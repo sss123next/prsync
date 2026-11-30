@@ -40,6 +40,8 @@ pub struct TransportConfig {
     pub expected_fingerprint: Option<Vec<u8>>,
     /// Connection timeout in seconds.
     pub timeout_secs: u64,
+    /// Socket send/receive buffer size in bytes (0 = OS default).
+    pub socket_buffer_size: usize,
 }
 
 impl Default for TransportConfig {
@@ -50,6 +52,7 @@ impl Default for TransportConfig {
             tls: false,        // TLS off by default — max throughput on LAN
             expected_fingerprint: None,
             timeout_secs: 30,
+            socket_buffer_size: 0,
         }
     }
 }

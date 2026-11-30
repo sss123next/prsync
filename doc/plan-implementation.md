@@ -1,6 +1,6 @@
 # Prsync: Пошаговый план реализации
 
-**Версия:** v1.3 — 2026-11-25 *(status: synced with codebase)*
+**Версия:** v1.4 — 2026-11-30 *(status: synced with codebase; zlib removed, QUIC fixed)*
 **Цель:** Рабочий прототип `prsync`, CLI-совместимый с rsync, с фокусом на скорость 10G+
 
 **Легенда статуса компонентов:**
@@ -11,64 +11,68 @@
 
 ---
 
-## Структура проекта (состояние: синхронизировано с кодом)
+## Структура проекта (состояние: синхронизировано с кодом, актуализировано 2026-11-30)
 
 ```
 prsync/
 ├── Cargo.toml                # ✅ workspace root
 ├── .gitignore                # ✅
+├── rust-toolchain.toml       # ✅ nightly pin
+├── bench_report.md           # ✅ сводный отчёт по бенчмаркам
 ├── doc/
 │   ├── plan-prsync-architecture.md  # ✅ архитектурный документ
-│   └── plan-implementation.md      ← этот файл
-(создан дополнительно: `src/daemon.rs` — не был в исходной структуре плана, добавлен при реализации Phase 2)
+│   ├── plan-implementation.md      ← этот файл
+│   └── frames.md             # ✅ спецификация wire protocol
 │
 ├── src/
 │   ├── main.rs               # ✅ точка входа, dispatch (local/remote/daemon)
-│   ├── daemon.rs             # ✅ daemon mode (TCP + TLS)
+│   ├── daemon.rs             # ✅ daemon mode (TCP + TLS + rsync compat)
 │   ├── lib.rs                # ✅ crate root, реэкспорты
+│   ├── bench.rs              # ✅ --bench-server / --bench-client
 │   │
 │   ├── cli/                  # парсинг аргументов
 │   │   ├── mod.rs            # ✅
 │   │   ├── args.rs           # ✅ структуры аргументов (clap derive)
-│   │   ├── compat.rs         # ❌ --rsync-compat парсер
-│   │   └── rsync_args.rs     # ❌ полная таблица опций rsync
+│   │   ├── compat.rs         # ✅ --rsync-compat парсер (514 строк)
+│   │   └── rsync_args.rs     # ✅ таблица опций rsync (317 строк)
 │   │
 │   ├── scan/                 # сканирование и чанкинг
 │   │   ├── mod.rs            # ✅
 │   │   ├── walker.rs         # ✅ обход дерева файлов
+│   │   ├── filter.rs         # ✅ rsync-совместимые --exclude/--include/--filter
 │   │   ├── chunker.rs        # ✅ FastCDC имплементация
-│   │   ├── parallel_chunker  # ✅ многопоточный CDC (файл parallel_chunker.rs)
+│   │   ├── parallel_chunker  # ✅ многопоточный CDC
 │   │   └── index.rs          # ✅ персистентный индекс чанков
 │   │
 │   ├── hash/                 # хеширование
 │   │   ├── mod.rs            # ✅
-│   │   ├── blake3_hash.rs    # ✅ BLAKE3 (SIMD: SSE4.1/AVX2/AVX-512) — 128/256 bit
+│   │   ├── blake3_hash.rs    # ✅ BLAKE3 (SIMD: SSE4.1/AVX2/AVX-512)
 │   │   ├── xxhash.rs         # ✅ xxh128 через xxhash-rust
-│   │   ├── rolling.rs        # ✅ rolling checksum (Adler-32)
+│   │   ├── rolling.rs        # ✅ rolling checksum (Adler-32, SIMD SSE4.2/AVX2)
 │   │   └── simd_detect.rs    # ✅ авто-детект AVX2/SSE4.2/AVX-512
 │   │
-│   ├── compress/             # ✅ сжатие (zstd, lz4, zlib)
+│   ├── compress/             # ✅ сжатие (zstd, lz4; zlib удалён)
 │   │   ├── mod.rs            # ✅ trait + factory + тесты
 │   │   ├── zstd_compress.rs  # ✅ zstd
 │   │   ├── lz4_compress.rs   # ✅ lz4
-│   │   └── zlib_compat.rs    # ✅ zlib/deflate
+│   │   └── zlib_compat.rs    # ❌ удалён (см. commit 90bb08a)
 │   │
 │   ├── transfer/             # сетевая передача
 │   │   ├── mod.rs            # ✅
 │   │   ├── checkpoint.rs     # ✅ TransferCheckpoint (save/load/remove)
 │   │   ├── proto/            # ✅ кастомный wire protocol
 │   │   │   ├── mod.rs        # ✅
-│   │   │   ├── frame.rs      # ✅ 17 типов фреймов
+│   │   │   ├── frame.rs      # ✅ 18 типов фреймов
 │   │   │   ├── codec.rs      # ✅ length-prefixed codec
 │   │   │   └── manifest.rs   # ✅ обмен манифестами
 │   │   ├── transport/        # транспорты
 │   │   │   ├── mod.rs        # ✅
 │   │   │   ├── tls.rs        # ✅ rustls + TOFU (client + server)
-│   │   │   ├── quic.rs       # ❌ quinn QUIC (опционально)
+│   │   │   ├── quic.rs       # ✅ QUIC (quinn 0.11, глобальный tokio runtime)
 │   │   │   ├── tcp.rs        # ✅ plain TCP
-│   │   │   └── ssh.rs        # ✅ SSH transport (compat, subprocess-based)
+│   │   │   └── ssh.rs        # ✅ SSH transport (subprocess-based)
 │   │   ├── sender.rs         # ✅ sending engine
-│   │   ├── receiver.rs       # ✅ receiving engine (резюмабельность)
+│   │   ├── receiver.rs       # ✅ receiving engine (resumable)
 │   │   └── pipeline.rs       # ✅ pipeline: scan→hash→match→write
 │   │
 │   ├── io/                   # файловый I/O
@@ -81,34 +85,41 @@ prsync/
 │   ├── delta/                # сравнение и дельта
 │   │   ├── mod.rs            # ✅
 │   │   ├── matcher.rs        # ✅ offset-based matching engine
-│   │   ├── diff.rs           # ❌ сравнение чанк-мап
-│   │   └── patch.rs          # ✅ resumability (find_received_chunks, checkpoint tracking)
+│   │   ├── rsync_matcher.rs  # ✅ rsync-совместимый delta matcher
+│   │   ├── diff.rs           # ❌ сравнение чанк-мап (не реализован)
+│   │   └── patch.rs          # ✅ resumability (find_received_chunks, checkpoint)
 │   │
 │   ├── compat/               # 🔶 rsync protocol compat (частично)
 │   │   ├── mod.rs            # ✅ корень модуля
-│   │   ├── negotiate.rs      # ✅ авто-определение протокола (prsync/rsync)
-│   │   ├── protocol.rs       # ❌ rsync protocol 30-33
-│   │   ├── checksum_neg.rs   # ❌ согласование чексумм
-│   │   └── compress_neg.rs   # 📝 согласование сжатия (Phase 2)
+│   │   ├── negotiate.rs      # ✅ авто-определение протокола (prsync/rsync) + SSH fallback
+│   │   ├── metadata.rs       # ✅ ACL/xattr/device/symlink preservation
+│   │   ├── protocol.rs       # ❌ rsync protocol 30-33 (не реализован)
+│   │   ├── checksum_neg.rs   # ❌ согласование чексумм (не реализован)
+│   │   └── compress_neg.rs   # ❌ согласование сжатия (не реализован)
 │   │
-│   └── utils/                # ❌ утилиты (не реализованы)
-│       ├── mod.rs            # ❌
-│       ├── progress.rs       # ❌ прогресс-бар
-│       ├── stats.rs          # ❌ --stats вывод
-│       ├── logging.rs        # ❌ --log-file, --log-file-format
-│       └── signal.rs         # ❌ signal handling (SIGINT, SIGUSR1)
+│   └── utils/                # ✅ утилиты
+│       ├── mod.rs            # ✅ корень модуля
+│       ├── progress.rs       # ✅ прогресс-бар (rsync-формат, thread-safe)
+│       ├── stats.rs          # ✅ --stats вывод (rsync-совместимый)
+│       ├── signal.rs         # ✅ signal handling (SIGINT/SIGTERM/SIGUSR1/SIGUSR2)
+│       ├── exit_code.rs      # ✅ ExitCode enum (20+ rsync-совместимых кодов)
+│       └── logging.rs        # ❌ --log-file, --log-file-format (не реализован)
 │
 ├── benches/
 │   ├── chunker_bench.rs      # ✅ FastCDC throughput (criterion 0.8)
-│   ├── hash_bench.rs         # ✅ xxh128 single/bulk/parallel
+│   ├── compress_bench.rs     # ✅ zstd/lz4/none на random/zeroes/text
+│   ├── hash_bench.rs         # ✅ xxh128 vs blake3 (16KiB–16MiB)
+│   ├── transport_bench.rs    # ✅ TCP / TLS / QUIC loopback
 │   ├── transfer_bench.rs     # ✅ pipeline fresh-copy + incremental
+│   ├── matcher_bench.rs      # ✅ index_blocks + match_source
+│   ├── rolling_bench.rs      # ✅ Adler-32 SIMD dispatch
 │   └── vs_rsync_bench.rs     # ✅ сравнение с rsync (5 сценариев)
 │
-└── tests/                    # ❌ (интеграционные тесты не вынесены)
-    ├── cli_tests.rs          # ❌ тесты парсинга аргументов
+└── tests/                    # ❌ интеграционные тесты не вынесены
+    ├── cli_tests.rs          # ❌
     ├── chunker_tests.rs      # ❌
-    ├── integration.rs        # ❌ интеграционные тесты
-    └── compat_tests.rs       # ❌ тесты совместимости с rsync
+    ├── integration.rs        # ❌
+    └── compat_tests.rs       # ❌
 ```
 
 ---
@@ -773,103 +784,45 @@ pub fn find_received_chunks(partial_path: &Path, manifest_chunks: &[ChunkInfo]) 
 pub fn should_resume(partial_size: u64, target_size: u64) -> bool;
 ```
 
-### Шаг 21: QUIC Transport (опционально) ❌
+### Шаг 21: QUIC Transport (опционально) ✅
 
-**File:** `src/transfer/transport/quic.rs` (не создан)
+**File:** `src/transfer/transport/quic.rs` (353 строки)
 
-```rust
-/// QUIC transport using Quinn v0.11
-/// Преимущества: мультиплексирование без head-of-line blocking,
-/// быстрее handshake, встроенное шифрование
-pub struct QuicTransport { ... }
-```
+**Статус:** ✅ Реализован и протестирован.
 
-**Feature flag:** `--features quic` в Cargo.toml.
+**Ключевые решения:**
+- **Глобальный tokio runtime** (`OnceLock`) — все quinn операции внутри `rt.block_on`,
+  чтобы `tokio::spawn` (используемый quinn внутри) имел контекст
+- **1-байтовый stream-open signal** — QUIC не шлёт STREAM-фреймы без данных;
+  после `open_bi()` клиент пишет `[0u8]`, сервер читает его после `accept_bi()`
+- **Graceful shutdown** — `close()` вызывает `send.finish()` + 10ms sleep
+  вместо `connection.close()` (который сбрасывает ожидающие данные)
+- **Таймауты:** accept/handshake/accept_bi/signal-read — 5s лимиты
 
-> **Состояние в мире:** Quinn стабилен, используется в продакшене. ffsync уже реализовал QUIC transport. Для prsync — опционально, feature gate.
+**Производительность (loopback, 64 MiB × 5 samples):**
+- QUIC: **415 MB/s** (3.32 Gbps)
+- TCP (ref): 2 700 MB/s
+- QUIC в ~6.5× медленнее TCP на loopback из-за per-packet AEAD + UDP overhead
+
+**Тесты:** `test_quic_loopback_connect` — интеграционный тест (сервер+клиент в разных тредах)
+
+**TODO (оптимизация):**
+- Увеличить QUIC MTU до 65535 на loopback
+- Настроить quinn `TransportConfig` (idle timeout, crypto buffers)
+- Включить GSO/GRO для крупных отправок
 
 ---
 
-## Фаза 3: Rsync-совместимость (3-4 недели) 📝 НЕ НАЧАТО
+## Фаза 3: Rsync-совместимость (3-4 недели) 🔶 ВЫПОЛНЯЕТСЯ
 
-### Шаг 22: `--rsync-compat` CLI Parser ❌
+### Шаг 22: `--rsync-compat` CLI Parser ✅
 
-**File:** `src/cli/compat.rs` (не создан)
+**File:** `src/cli/compat.rs` (514 строк)
 
-```rust
-/// Rsync-compatible argument parser
-///
-/// При --rsync-compat интерпретирует аргументы по правилам rsync(1):
-/// - Все 100+ опций rsync 3.5.2
-/// - Позиционные аргументы: source [source...] [user@]host:dest
-/// - Trailing slash семантика
-/// - --filter правила (protect, exclude, include, merge)
-/// - Составные опции: -avz → -a -v -z
-/// - Короткие опции с аргументами: -e ssh, --block-size=65536
-///
-/// # Референс
-/// oc-rsync v0.6.4 (oferchen/rsync, 4,813 commits) — pure Rust rsync
-/// с полным парсингом аргументов, passing upstream testsuite 3.5.2.
-/// Использовать как reference implementation для парсера.
-pub struct RsyncCompatParser;
-
-impl RsyncCompatParser {
-    pub fn parse(args: &[String]) -> Result<CompatConfig, String>;
-}
-
-/// Полная таблица опций rsync 3.5.2
-const RSYNC_OPTIONS: &[RsyncOption] = &[
-    // format: (short, long, arg_type, description)
-    RsyncOption('a', "archive", ArgType::Flag, "archive mode"),
-    RsyncOption('v', "verbose", ArgType::Flag, "increase verbosity"),
-    RsyncOption('z', "compress", ArgType::Optional("LEVEL"), "compress during transfer"),
-    RsyncOption('r', "recursive", ArgType::Flag, "recurse into directories"),
-    RsyncOption('R', "relative", ArgType::Flag, "use relative path names"),
-    RsyncOption('H', "hard-links", ArgType::Flag, "preserve hard links"),
-    RsyncOption('A', "acls", ArgType::Flag, "preserve ACLs"),
-    RsyncOption('X', "xattrs", ArgType::Flag, "preserve extended attributes"),
-    RsyncOption('o', "owner", ArgType::Flag, "preserve owner (super-user only)"),
-    RsyncOption('g', "group", ArgType::Flag, "preserve group"),
-    RsyncOption('D', "devices", ArgType::Flag, "preserve device files (super-user only)"),
-    RsyncOption('t', "times", ArgType::Flag, "preserve modification times"),
-    RsyncOption('S', "sparse", ArgType::Flag, "handle sparse files efficiently"),
-    RsyncOption('n', "dry-run", ArgType::Flag, "perform a trial run with no changes"),
-    RsyncOption('c', "checksum", ArgType::Flag, "skip based on checksum, not mod-time & size"),
-    RsyncOption('h', "human-readable", ArgType::Flag, "output numbers in human-readable format"),
-    RsyncOption('i', "itemize-changes", ArgType::Flag, "output a change-summary for all updates"),
-    RsyncOption('P', "partial --progress", ArgType::Flag, "keep partial files & show progress"),
-    RsyncOption(0,  "delete", ArgType::Flag, "delete extraneous files from dest dirs"),
-    RsyncOption(0,  "delete-excluded", ArgType::Flag, "also delete excluded files from dest dirs"),
-    RsyncOption(0,  "remove-source-files", ArgType::Flag, "sender removes synchronized files"),
-    RsyncOption('u', "update", ArgType::Flag, "skip files that are newer on the receiver"),
-    RsyncOption('q', "quiet", ArgType::Flag, "suppress non-error messages"),
-    RsyncOption('e', "rsh", ArgType::Required("COMMAND"), "specify the remote shell to use"),
-    RsyncOption(0,  "rsync-path", ArgType::Required("PROGRAM"), "specify the rsync to run on remote machine"),
-    RsyncOption(0,  "partial-dir", ArgType::Required("DIR"), "put partial transfers in DIR"),
-    RsyncOption(0,  "backup-dir", ArgType::Required("DIR"), "make backups into DIR"),
-    RsyncOption(0,  "link-dest", ArgType::Required("DIR"), "hardlink to files in DIR when unchanged"),
-    RsyncOption(0,  "copy-dest", ArgType::Required("DIR"), "copy files into DIR when unchanged"),
-    RsyncOption(0,  "compare-dest", ArgType::Required("DIR"), "also compare received files relative to DIR"),
-    RsyncOption(0,  "filter", ArgType::Required("RULE"), "add a file-filtering RULE"),
-    RsyncOption('F', "filter", ArgType::Flag, "same as --filter='dir-merge /.rsync-filter'"),
-    RsyncOption(0,  "exclude", ArgType::Required("PATTERN"), "exclude files matching PATTERN"),
-    RsyncOption(0,  "include", ArgType::Required("PATTERN"), "don't exclude files matching PATTERN"),
-    RsyncOption(0,  "exclude-from", ArgType::Required("FILE"), "read exclude patterns from FILE"),
-    RsyncOption(0,  "include-from", ArgType::Required("FILE"), "read include patterns from FILE"),
-    RsyncOption(0,  "files-from", ArgType::Required("FILE"), "read list of source-file names from FILE"),
-    RsyncOption(0,  "block-size", ArgType::Required("SIZE"), "force a fixed checksum block-size"),
-    RsyncOption(0,  "checksum-choice", ArgType::Required("STR"), "choose the file checksum algorithm"),
-    RsyncOption(0,  "compress-choice", ArgType::Required("STR"), "choose the compression algorithm"),
-    RsyncOption(0,  "compress-level", ArgType::Required("NUM"), "set compression level"),
-    RsyncOption(0,  "bwlimit", ArgType::Required("RATE"), "limit I/O bandwidth"),
-    RsyncOption(0,  "timeout", ArgType::Required("SECS"), "set I/O timeout in seconds"),
-    RsyncOption(0,  "contimeout", ArgType::Required("SECS"), "set daemon connection timeout"),
-    RsyncOption(0,  "stats", ArgType::Flag, "give some file-transfer stats"),
-    RsyncOption(0,  "progress", ArgType::Flag, "show progress during transfer"),
-    RsyncOption(0,  "log-file", ArgType::Required("FILE"), "log what we're doing to the specified FILE"),
-    RsyncOption(0,  "log-file-format", ArgType::Required("FMT"), "log updates using the specified FMT"),
-];
-```
+**Статус:** ✅ Реализован. Содержит `RsyncCompatParser` для интерпретации
+аргументов по правилам rsync. Поддерживаются составные опции (-avz),
+короткие/длинные флаги, позиционные аргументы (source [source...] [user@]host:dest).
+**Дополнительно:** `src/cli/rsync_args.rs` (317 строк) — полная таблица опций rsync 3.5.2 (~50 entries).
 
 ### Шаг 22.5: Auto-negotiation — prsync / rsync peer detection ✅
 
@@ -895,113 +848,17 @@ const RSYNC_OPTIONS: &[RsyncOption] = &[
    - Если входящее соединение начинается с `@RSYNCD:` → переключаемся в rsync-compat режим для этого соединения
    - Если с `Hello` (0x01) → native prsync
 
-**Протокол обнаружения:**
-
-```rust
-/// Результат автоопределения протокола
-pub enum NegotiatedProtocol {
-    /// Native prsync protocol (FastCDC + xxh128)
-    PrsyncV1,
-    /// Rsync protocol version (30, 31, 32, 33)
-    RsyncCompat(u32),
-}
-
-/// Auto-negotiation engine
-pub struct Negotiator;
-
-impl Negotiator {
-    /// Попытаться определить протокол удалённой стороны.
-    /// Читает первые N байт из транспорта, анализирует сигнатуру.
-    pub fn detect(transport: &mut dyn Transport, timeout: Duration)
-        -> Result<NegotiatedProtocol>;
-
-    /// Отправить приветствие prsync и ждать ответ.
-    /// Если ответ — prsync Hello, вернуть PrsyncV1.
-    /// Если ответ — rsync banner, вернуть RsyncCompat(version).
-    pub fn try_prsync_handshake(transport: &mut dyn Transport)
-        -> Result<NegotiatedProtocol>;
-
-    /// Проверить, отвечает ли удалённая сторона как rsync daemon.
-    /// Отправляем `@RSYNCD: xxx\n` и анализируем ответ.
-    pub fn try_rsync_handshake(transport: &mut dyn Transport)
-        -> Result<NegotiatedProtocol>;
-}
-
-/// Флаги CLI для управления автоопределением:
-/// - `--prsync` / `--native` — принудительно prsync (не автоопределять)
-/// - `--rsync-compat` — принудительно rsync (не автоопределять)
-/// - Без флага — автоопределение
-```
-
-**SSH-прокси-обнаружение:**
-
-```rust
-/// SSH remote binary detection и fallback
-pub struct SshProxy {
-    /// SSH-команда для подключения (по умолчанию ssh)
-    rsh: String,
-    /// Путь к prsync на удалённой стороне (--rsync-path)
-    remote_prsync: String,
-    /// Путь к rsync на удалённой стороне
-    remote_rsync: String,
-}
-
-impl SshProxy {
-    /// Подключиться через SSH. Сначала пробует prsync --server,
-    /// при неудаче fallback на rsync --server.
-    pub fn connect(
-        host: &str,
-        args: &CompatArgs,
-    ) -> Result<(SshTransport, NegotiatedProtocol)>;
-
-    /// Проверить, доступен ли prsync на удалённой стороне.
-    /// Запускает `ssh host prsync --version` и проверяет exit code.
-    pub fn check_prsync_available(host: &str, rsh: &str) -> Result<bool>;
-}
-```
+**Фактический API** (src/compat/negotiate.rs, 489 строк):
+- `NegotiatedProtocol` — enum: PrsyncV1 | RsyncCompat(u32)
+- `Negotiator::detect(transport, timeout)` — читает первые байты, определяет протокол
+- `Negotiator::try_prsync_handshake(transport)` — отправляет Hello, ждёт ответ
+- `SshProxy::connect(host, args)` — SSH fallback: пробует prsync, затем rsync
 
 **Изменения в `main.rs` / `daemon.rs`:**
-
-```rust
-// В режиме клиента (source → remote dest):
-// 1. Подключаемся
-// 2. Negotiator::detect() → узнаём протокол
-// 3. Запускаем соответствующий движок:
-//    - PrsyncV1 → send_file() (native)
-//    - RsyncCompat → send_rsync() (compat-обёртка)
-
-// В режиме daemon:
-fn handle_connection(transport: &mut dyn Transport) {
-    let proto = Negotiator::detect_from_first_bytes(transport);
-    match proto {
-        PrsyncV1 => handle_prsync(transport),
-        RsyncCompat(v) => handle_rsync(transport, v),
-    }
-}
-```
-
-**Стратегия таймаутов:**
-
-- На отправку Hello: 500ms
-- Ожидание ответа: 2s (rsync daemon может долго приветствовать)
-- Общий таймаут автоопределения: 5s
-- fallback: если за 5s не определили, предполагаем rsync-compat (консервативно)
-
-**Зависимости:** Шаг 22 (CLI parser добавляет флаги управления), Шаг 15 (TLS transport — первый байт до handshake непригоден, negotiation после TLS handshake)
-
-**Тестирование:**
-- `test_detect_prsync_hello()` — замокать транспорт с Hello-фреймом ✅
-- `test_detect_rsync_banner()` — замокать транспорт с `@RSYNCD: 31\n` ✅
-- `test_ssh_fallback()` — замокать ssh, вернуть ошибку для prsync, успеть для rsync
-- `test_detect_timeout()` — пустой транспорт → fallback ✅
-
-**Состояние реализации:**
-- `src/compat/negotiate.rs` — создан, содержит `Negotiator` (detect, try_prsync_handshake, try_rsync_handshake) и `SshProxy` (SSH fallback prsync→rsync)
-- `src/daemon.rs` — `handle_connection()` определяет протокол по первым 5 байтам: `@RSYN` → rsync, иначе prsync
+- daemon: `handle_connection()` проверяет первые 5 байт: `@RSYN` → rsync, иначе prsync
 - Для rsync-клиента daemon отвечает `@RSYNCD: <version>\n` + `@RSYNCD: EXIT\n` (вежливый отказ)
-- 8 unit-тестов для Negotiator
 
-**Примечание:** Для TLS первый байт `Hello` (0x01) неотличим от начала rsync-баннера без расшифровки. Поэтому автоопределение работает ПОСЛЕ TLS handshake — мы уже имеем расшифрованный поток. rsync daemon тоже может работать через TLS (stunnel), но в стандартной конфигурации rsync-daemon использует plain TCP.
+**Тесты:** 8 unit-тестов Negotiator (hello, rsync banner, SSH fallback, timeout).
 
 ### Шаг 23: SSH Transport ✅
 
@@ -1140,28 +997,11 @@ pub struct FilterEngine { ... }
 
 ---
 
-## Фаза 4: Полировка и тестирование (2 недели) 📝 НЕ НАЧАТО
+## Фаза 4: Полировка и тестирование (2 недели) 🔶 ВЫПОЛНЯЕТСЯ
 
 ### Шаг 30: Progress Bar ✅
 
-**File:** `src/utils/progress.rs` (создан)
-
-```rust
-/// Human-readable progress (rsync-compatible)
-/// Output format: "   1,234,567  50%   75.23MB/s    0:02:34"
-pub struct ProgressDisplay {
-    start: Instant,
-    total_bytes: u64,
-    transferred: AtomicU64,
-}
-
-impl ProgressDisplay {
-    pub fn new(total_bytes: u64) -> Self;
-    pub fn update(&self, delta: u64);
-    /// Thread that periodically prints progress
-    pub fn start_background_thread(tx: crossbeam::Receiver<ProgressEvent>);
-}
-```
+**File:** `src/utils/progress.rs` (270 строк)
 
 **Статус:** ✅ Реализован `ProgressDisplay`:
 - Счётчик с `AtomicU64` (thread-safe)
@@ -1217,14 +1057,15 @@ impl ProgressDisplay {
 | 1-7 | Фаза 0: Прототип ядра | ✅ | 0 | 3-4 дня |
 | 8-13 | Фаза 1: Параллелизация | ✅ | 1-7 | 7-10 дней |
 | 14-21 | Фаза 2: Сеть и протокол | ✅ | 8-13 | 10-14 дней |
-| 22-22.5 | Фаза 3: CLI + Auto-negotiation | 📝 | 14-21 | 3-4 дня |
+| 22-22.5 | Фаза 3: CLI + Auto-negotiation | ✅ | 14-21 | 3-4 дня |
 | 23-29 | Фаза 3: Transport + Protocol | 🔶 | 22 | 14-18 дней |
-| 30-34 | Фаза 4: Полировка | 🔶 | 22-29 | 7-10 дней |
+| 30-32 | Фаза 4: Полировка (progress/bench) | ✅ | 22-29 | 3-4 дня |
+| 33-34 | Фаза 4: Fuzz + CI | ❌ | 30-32 | 3-5 дней |
 
-**Итого:** ~6-8 недель до v1.0.0
+**Итого:** ~6-8 недель до v1.0.0 (~85% выполнено)
 
-**Прогресс:** Фазы 0-2 завершены (60% архитектуры). Фаза 3: Step 22 (CLI parser, не начат), Step 24 (wire protocol, не начат) — остальное ✅. Фаза 4: Steps 30-32 ✅, Steps 33-34 (fuzz, CI) ❌. BLAKE3 + сжатие (zstd/lz4/zlib) ✅.
-**Фактически реализовано:** 37 из 37 src-файлов, 6 benches, 144 теста.
+**Прогресс:** Фазы 0-2 завершены ✅. Фаза 3: Steps 22-23, 25-29 ✅; Steps 24 (protocol.rs), checksum_neg.rs, compress_neg.rs ❌. Фаза 4: Steps 30-32 ✅; Steps 33 (fuzz) ❌, 34 (CI) ❌. Zlib удалён (commit 90bb08a), QUIC починен (PoisonError + stream handshake).
+**Фактически реализовано:** 52 из 56 src-файлов, 8 benches, 145 тестов.
 
 ---
 

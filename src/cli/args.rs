@@ -79,6 +79,39 @@ pub struct Args {
     #[arg(long)]
     pub include: Vec<String>,
 
+    // ── Network profile ────────────────────────────────────────────
+
+    /// Network performance profile: lan, internet, lossy.
+    ///
+    /// Each profile sets sensible defaults for transport, compression,
+    /// socket buffers, parallel streams, chunk sizes and timeouts.
+    /// Individual flags (--quic, --compress, --block-size, etc.)
+    /// override the profile.
+    ///
+    ///   lan      — max throughput (TCP, no compression, 4 MiB buffers,
+    ///               4 parallel streams, 256 KiB+ chunks)
+    ///   internet — balanced (TCP, lz4 l1, 1 MiB buffers, 2 streams,
+    ///               64 KiB chunks)
+    ///   lossy    — loss-tolerant (QUIC, lz4 l1, 512 KiB buffers,
+    ///               1 stream, 16 KiB chunks, long timeouts)
+    #[arg(long, default_value = "lan")]
+    pub profile: NetworkProfile,
+
+    /// Socket send/receive buffer size (e.g. "4m", "1m", "512k").
+    /// Overrides profile default when set.
+    #[arg(long = "socket-buf")]
+    pub socket_buf: Option<String>,
+
+    /// Number of parallel transport streams (default: profile-dependent).
+    /// More streams can improve throughput on high-latency links.
+    #[arg(long = "par-streams")]
+    pub par_streams: Option<usize>,
+
+    /// Batch buffer size in bytes for frame encoding (default: profile-dependent).
+    /// Larger batches reduce syscall overhead at the cost of latency.
+    #[arg(long = "batch-buf")]
+    pub batch_buf: Option<usize>,
+
     // ── Advanced options ────────────────────────────────────────────
 
     /// Enable rsync-compatible mode
@@ -152,6 +185,46 @@ pub struct Args {
     pub bench_hash: String,
 }
 
+/// Network performance profile — presets for LAN / Internet / Lossy links.
+///
+/// Each profile sets sensible defaults for transport, compression,
+/// socket buffers, parallel streams, chunk sizes, and timeouts.
+/// Individual flags (`--quic`, `--compress`, `--block-size`, etc.)
+/// override the profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum NetworkProfile {
+    /// Max throughput on low-latency high-bandwidth links (LAN, 10GbE).
+    ///
+    /// - Transport: TCP (no encryption overhead)
+    /// - Compression: none (CPU → bandwidth trade-off on fast links)
+    /// - Socket buffers: 4 MiB
+    /// - Parallel streams: 4
+    /// - Chunk target: 256 KiB+
+    /// - Batch buffer: 4 MiB
+    /// - Timeout: 30 s
+    Lan,
+    /// Balanced for moderate-bandwidth links (cable, fibre, office WAN).
+    ///
+    /// - Transport: TCP
+    /// - Compression: lz4 level 1
+    /// - Socket buffers: 1 MiB
+    /// - Parallel streams: 2
+    /// - Chunk target: 64 KiB
+    /// - Batch buffer: 1 MiB
+    /// - Timeout: 60 s
+    Internet,
+    /// Lossy / high-latency links (mobile, satellite, congested WiFi).
+    ///
+    /// - Transport: QUIC (UDP, per-packet encryption, no HOL blocking)
+    /// - Compression: lz4 level 1
+    /// - Socket buffers: 512 KiB
+    /// - Parallel streams: 1 (QUIC is multiplexed natively)
+    /// - Chunk target: 16–64 KiB
+    /// - Batch buffer: 256 KiB
+    /// - Timeout: 120 s
+    Lossy,
+}
+
 impl Args {
     /// Whether archive mode is active (sets -rlptgoD).
     #[inline]
@@ -159,12 +232,122 @@ impl Args {
         self.archive
     }
 
-    /// Resolve effective chunk size based on args and file size.
+    /// Resolve effective chunk size based on profile, args, and file size.
     pub fn effective_chunk_size(&self, file_size: u64) -> u64 {
         if let Some(ref bs) = self.block_size {
-            parse_size(bs).unwrap_or_else(|| adaptive_target(file_size))
+            parse_size(bs).unwrap_or_else(|| self.profile_chunk_target())
         } else {
-            adaptive_target(file_size)
+            // Use profile target, then apply adaptive scaling
+            let base = self.profile_chunk_target();
+            if file_size <= base * 4 {
+                base / 2
+            } else if file_size >= 16 * 1024 * 1024 * 1024 {
+                base * 4
+            } else {
+                base
+            }
+        }
+    }
+
+    /// Default chunk target for the active profile.
+    fn profile_chunk_target(&self) -> u64 {
+        match self.profile {
+            NetworkProfile::Lan => 256 * 1024,      // 256 KiB
+            NetworkProfile::Internet => 64 * 1024,  // 64 KiB
+            NetworkProfile::Lossy => 32 * 1024,     // 32 KiB (finer granularity for loss recovery)
+        }
+    }
+
+    /// Socket send/receive buffer size in bytes.
+    pub fn socket_buffer_size(&self) -> usize {
+        if let Some(ref s) = self.socket_buf {
+            parse_size(s).unwrap_or(self.profile_socket_buf()) as usize
+        } else {
+            self.profile_socket_buf() as usize
+        }
+    }
+
+    fn profile_socket_buf(&self) -> u64 {
+        match self.profile {
+            NetworkProfile::Lan => 4 * 1024 * 1024,        // 4 MiB
+            NetworkProfile::Internet => 1 * 1024 * 1024,   // 1 MiB
+            NetworkProfile::Lossy => 512 * 1024,            // 512 KiB
+        }
+    }
+
+    /// Number of parallel transport streams.
+    pub fn parallel_streams(&self) -> usize {
+        if let Some(n) = self.par_streams {
+            n.max(1)
+        } else {
+            self.profile_parallel_streams()
+        }
+    }
+
+    fn profile_parallel_streams(&self) -> usize {
+        match self.profile {
+            NetworkProfile::Lan => 4,
+            NetworkProfile::Internet => 2,
+            NetworkProfile::Lossy => 1, // QUIC has built-in multiplexing
+        }
+    }
+
+    /// Frame-encoding batch buffer size in bytes.
+    pub fn batch_buffer_size(&self) -> usize {
+        if let Some(n) = self.batch_buf {
+            n.max(4096)
+        } else {
+            self.profile_batch_buf()
+        }
+    }
+
+    fn profile_batch_buf(&self) -> usize {
+        match self.profile {
+            NetworkProfile::Lan => 4 * 1024 * 1024,       // 4 MiB
+            NetworkProfile::Internet => 1 * 1024 * 1024,  // 1 MiB
+            NetworkProfile::Lossy => 256 * 1024,           // 256 KiB
+        }
+    }
+
+    /// Connection / I/O timeout.
+    pub fn timeout(&self) -> std::time::Duration {
+        match self.profile {
+            NetworkProfile::Lan => std::time::Duration::from_secs(30),
+            NetworkProfile::Internet => std::time::Duration::from_secs(60),
+            NetworkProfile::Lossy => std::time::Duration::from_secs(120),
+        }
+    }
+
+    /// Whether the profile implies QUIC (lossy) or TCP/TLS.
+    pub fn profile_uses_quic(&self) -> bool {
+        self.profile == NetworkProfile::Lossy
+    }
+
+    /// Whether the profile implies compression should be on by default.
+    pub fn profile_compression(&self) -> bool {
+        match self.profile {
+            NetworkProfile::Lan => false,     // CPU better spent elsewhere
+            NetworkProfile::Internet => true, // save bandwidth
+            NetworkProfile::Lossy => true,    // save bandwidth
+        }
+    }
+
+    /// Effective compression: explicit `-z` or profile default.
+    pub fn effective_compress(&self) -> bool {
+        self.compress || self.profile_compression()
+    }
+
+    /// Effective transport: explicit `--quic` / `--tls` or profile default.
+    /// Returns `Some(true)` for QUIC, `Some(false)` for TLS, `None` for TCP.
+    pub fn effective_transport(&self) -> Option<bool> {
+        if self.quic {
+            Some(true)
+        } else if self.tls {
+            Some(false)
+        } else if self.profile_uses_quic() {
+            Some(true)
+        } else {
+            None // plain TCP
         }
     }
 

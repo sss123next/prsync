@@ -376,6 +376,7 @@ fn open_transport(config: &TransportConfig) -> Result<Box<dyn Transport>> {
         let transport = crate::transfer::transport::tcp::TcpTransport::connect(
             &config.host,
             config.port,
+            config.socket_buffer_size,
         )?;
         Ok(Box::new(transport))
     }

@@ -70,7 +70,7 @@ fn measure_tcp(data: &[u8]) -> f64 {
                 let _ = t.flush();
             }
         });
-        let conn = prsync::transfer::transport::tcp::TcpTransport::connect("127.0.0.1", port).unwrap();
+        let conn = prsync::transfer::transport::tcp::TcpTransport::connect("127.0.0.1", port, 0).unwrap();
         read_all(conn);
         s.join().unwrap();
     }
@@ -87,7 +87,7 @@ fn measure_tcp(data: &[u8]) -> f64 {
                 let _ = t.flush();
             }
         });
-        let conn = prsync::transfer::transport::tcp::TcpTransport::connect("127.0.0.1", port).unwrap();
+        let conn = prsync::transfer::transport::tcp::TcpTransport::connect("127.0.0.1", port, 0).unwrap();
         read_all(conn);
         s.join().unwrap();
     }
