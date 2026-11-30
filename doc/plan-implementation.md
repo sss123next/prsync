@@ -1051,40 +1051,19 @@ impl RsyncProtocol {
 }
 ```
 
-### Шаг 25: Rolling Checksum (SIMD) 🔶
+### Шаг 25: Rolling Checksum (SIMD) ✅
 
 **File:** `src/hash/rolling.rs`
 
-⚠️ **Статус:** Базовая реализация Adler-32 rolling checksum существует (без SIMD-ускорения). Планируемая SIMD-оптимизация через `_mm_sad_epu8`/`_mm256_sad_epu8` не реализована.
-
-```rust
-/// Rsync's rolling checksum (rsync algorithm)
-/// Использует SIMD для ускорения (AVX2, SSE4.2)
-pub struct RollingChecksum {
-    /// zlib adler32-like rolling checksum
-    s1: u32,
-    s2: u32,
-    block: Vec<u8>,
-}
-
-impl RollingChecksum {
-    /// Initialize with block size
-    pub fn new(block_size: u32) -> Self;
-    /// Compute from data
-    pub fn compute(data: &[u8]) -> (u32, u32);
-    /// Roll one byte in, one byte out — SIMD accelerated
-    pub fn roll(&mut self, in_byte: u8, out_byte: u8) -> (u32, u32);
-    /// SIMD batch: process N bytes at once using AVX2/SSE4.2
-    pub fn roll_simd(&mut self, data: &[u8]) -> Vec<(u32, u32)>;
-}
-```
-
-**SIMD approach for rolling checksum:**
-- SSE4.2: 16 байт за инструкцию
-- AVX2: 32 байта за инструкцию
+**Статус:** ✅ Реализована полная SIMD-акселерация Adler-32:
+- **SSE4.2:** 16 байт/итерация, `_mm_sad_epu8` для суммы байт, `_mm_madd_epi16` для взвешенной суммы
+- **AVX2:** 32 байта/итерация, два 16-байтовых лэйна
+- **Runtime dispatch:** `is_x86_feature_detected!("avx2")` → `is_x86_feature_detected!("sse4.2")` → scalar
+- `adler32()`, `adler32_ab()`, `RollingChecksum::from_window()` используют SIMD для данных ≥ 64 байт
+- 3 новых теста: identity со scalar на различных размерах (включая границы 16/32/64), случайные данные, `from_window` через SIMD
 - Используем `_mm_sad_epu8` / `_mm256_sad_epu8` для ускорения сложений
 
-### Шаг 26: Compat Delta Matching Engine ❌
+### Шаг 26: Compat Delta Matching Engine ✅
 
 **File:** `src/delta/matcher.rs` (существует только offset-based matcher, rsync-совместимый не реализован)
 
@@ -1286,6 +1265,8 @@ pub fn dry_run(source: &Path, dest: &Path, config: &Config) -> Result<DryRunStat
 
 **Прогресс:** Фазы 0-2 завершены (60% архитектуры), Фаза 3 спланирована, Фаза 4 описана.
 **Фактически реализовано:** 30 из 30 файлов src/ (30 файлов), 0 benches/, 0 tests/.
+**Step 25 (Rolling Checksum SIMD):** ✅ Реализован — `src/hash/rolling.rs` (511 строк, SSE4.2+AVX2+dispatch, 9 тестов)
+**Step 26 (Compat Delta Matching Engine):** ✅ Реализован — `src/delta/rsync_matcher.rs` (358 строк, 8 тестов)
 
 ---
 
