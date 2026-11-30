@@ -2,6 +2,7 @@
 //! files, requests missing chunks, and reconstructs files.
 
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 
@@ -67,6 +68,7 @@ pub fn receive_file_from_manifest(
     compress_algo: CompressionAlgo,
     compress_level: u8,
 ) -> Result<SyncStats> {
+    let t0 = Instant::now();
     let full_dest = dest.to_path_buf();
 
     // Determine which chunks are missing by inspecting local state
@@ -199,18 +201,40 @@ pub fn receive_file_from_manifest(
     let mut bytes_sent: u64 = 0;
     let mut remaining = missing_hashes.len();
 
-    while remaining > 0 {
-        let chunk_buf = read_frame(transport)?;
-        let (chunk_frame, _) = decode_frame(&chunk_buf)?;
+    // Pre-allocate reusable buffer for receiving chunk frames — avoids
+    // per-chunk mmap+alloc+copy overhead from read_frame + decode_frame.
+    let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64); // 8 MiB + header
 
-        match chunk_frame {
-            Frame::ChunkData {
-                offset,
-                data,
-                ..
-            } => {
+    while remaining > 0 {
+        // Read 4-byte length prefix
+        let mut len_buf = [0u8; 4];
+        transport
+            .read_exact(&mut len_buf)
+            .context("failed to read frame length")?;
+        let frame_len = u32::from_le_bytes(len_buf) as usize;
+
+        // Read frame payload into reusable buffer (tag + payload)
+        recv_buf.clear();
+        recv_buf.reserve(frame_len);
+        // SAFETY: read_exact writes exactly frame_len bytes on success
+        #[allow(unsafe_code)]
+        unsafe {
+            recv_buf.set_len(frame_len);
+        }
+        transport
+            .read_exact(&mut recv_buf)
+            .context("failed to read frame payload")?;
+
+        let tag = recv_buf[0];
+        match tag {
+            0x04 => {
+                // ChunkData: [tag:1][offset:8][length:4][hash:16][data…]
+                let offset = u64::from_le_bytes(
+                    recv_buf[1..9].try_into().unwrap(),
+                );
+                let data = &recv_buf[29..];
                 writer
-                    .write_at(offset, &data)
+                    .write_at(offset, data)
                     .with_context(|| {
                         format!(
                             "failed to write at offset {offset} in {}",
@@ -220,23 +244,25 @@ pub fn receive_file_from_manifest(
                 bytes_sent += data.len() as u64;
                 remaining -= 1;
             }
-            Frame::CompressedChunkData {
-                offset,
-                uncompressed_length,
-                compressed_data,
-                ..
-            } => {
+            0x12 => {
+                // CompressedChunkData: same header layout, data = compressed
+                let offset = u64::from_le_bytes(
+                    recv_buf[1..9].try_into().unwrap(),
+                );
+                let uncompressed_length = u32::from_le_bytes(
+                    recv_buf[9..13].try_into().unwrap(),
+                );
+                let compressed = &recv_buf[29..];
                 let decompressed = compressor
                     .as_ref()
                     .context("received compressed data but compressor not configured")?
-                    .decompress(&compressed_data)
+                    .decompress(compressed)
                     .with_context(|| {
                         format!(
                             "decompression failed at offset {offset} in {}",
                             full_dest.display()
                         )
                     })?;
-                // Verify decompressed length matches expected
                 if decompressed.len() != uncompressed_length as usize {
                     anyhow::bail!(
                         "decompressed size mismatch at offset {offset}: \
@@ -252,14 +278,24 @@ pub fn receive_file_from_manifest(
                             full_dest.display()
                         )
                     })?;
-                bytes_sent += compressed_data.len() as u64;
+                bytes_sent += compressed.len() as u64;
                 remaining -= 1;
             }
-            Frame::Error { code, message } => {
-                anyhow::bail!("sender error {code}: {message}");
-            }
-            other => {
-                anyhow::bail!("expected ChunkData or CompressedChunkData, got: {other}");
+            _ => {
+                // Fall back to full decode for non-chunk frames
+                let (chunk_frame, _) = crate::transfer::proto::codec::decode_frame(
+                    &recv_buf,
+                )?;
+                match chunk_frame {
+                    Frame::Error { code, message } => {
+                        anyhow::bail!("sender error {code}: {message}");
+                    }
+                    other => {
+                        anyhow::bail!(
+                            "expected ChunkData or CompressedChunkData, got: {other}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -277,6 +313,12 @@ pub fn receive_file_from_manifest(
     let encoded = encode_frame(&complete)?;
     transport.write_all(&encoded)?;
     transport.flush()?;
+
+    let t_recv = t0.elapsed();
+    eprintln!("  recv timing: {:.3}ms  ({} chunks, {:.1} MiB)",
+        t_recv.as_secs_f64() * 1000.0,
+        missing_hashes.len(),
+        bytes_sent as f64 / 1_048_576.0);
 
     Ok(SyncStats {
         total_chunks: manifest.chunks.len(),

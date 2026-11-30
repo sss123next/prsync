@@ -2,6 +2,7 @@
 //! and chunk transfer over one or more parallel transport streams.
 
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 
@@ -56,6 +57,8 @@ pub fn send_file_with_manifest(
     compress_algo: CompressionAlgo,
     compress_level: u8,
 ) -> Result<SyncStats> {
+    let t0 = Instant::now();
+
     // Build manifest (or use pre-built)
     let manifest = if let Some(m) = prebuilt {
         m
@@ -73,6 +76,8 @@ pub fn send_file_with_manifest(
     // Receive ChunkRequest
     let resp_buf = read_frame(transport)?;
     let (resp_frame, _) = decode_frame(&resp_buf)?;
+
+    let t_handshake = t0.elapsed();
 
     let requested_hashes = match resp_frame {
         Frame::ChunkRequest { chunk_hashes } => chunk_hashes,
@@ -112,43 +117,49 @@ pub fn send_file_with_manifest(
         None
     };
 
-    // Send requested chunks with batched encoding for better throughput
+    // Send requested chunks — encode directly into batch buffer to avoid
+    // repeated mmap+copy overhead from intermediate Vec allocations.
     let mut bytes_sent: u64 = 0;
-    let mut batch_buf = Vec::with_capacity(4 * 1024 * 1024); // 4 MiB batch
+    let mut batch_buf = Vec::with_capacity(8 * 1024 * 1024); // 8 MiB pre-alloc — avoid realloc on large chunks
+    let t_prep = t0.elapsed();
 
-    for hash in &requested_hashes {
+    for hash in requested_hashes.iter() {
         let info = hash_to_chunk
             .get(hash)
             .with_context(|| format!("requested unknown chunk hash"))?;
 
         let start = info.offset as usize;
         let end = start + info.length as usize;
-        let data = &src_data[start..end];
+        let chunk_data = &src_data[start..end];
 
-        let data_frame = if let Some(ref comp) = compressor {
-            let compressed = comp.compress(data);
-            let frame_len = compressed.len() as u64;
-            bytes_sent += frame_len;
-            Frame::CompressedChunkData {
-                offset: info.offset,
-                uncompressed_length: info.length,
-                hash: info.hash,
-                compressed_data: compressed,
-            }
+        if let Some(ref comp) = compressor {
+            let compressed = comp.compress(chunk_data);
+            let frame_len = 1 + 8 + 4 + 16 + compressed.len(); // tag+offset+len+hash+data
+            bytes_sent += compressed.len() as u64;
+
+            // Encode CompressedChunkData directly into batch_buf
+            let len_bytes = (frame_len as u32).to_le_bytes();
+            batch_buf.extend_from_slice(&len_bytes);
+            batch_buf.push(0x12); // CompressedChunkData tag
+            batch_buf.extend_from_slice(&info.offset.to_le_bytes());
+            batch_buf.extend_from_slice(&info.length.to_le_bytes()); // uncompressed length
+            batch_buf.extend_from_slice(&info.hash);
+            batch_buf.extend_from_slice(&compressed);
         } else {
+            let frame_len = 1 + 8 + 4 + 16 + info.length; // tag+offset+len+hash+data
             bytes_sent += info.length as u64;
-            Frame::ChunkData {
-                offset: info.offset,
-                length: info.length,
-                hash: info.hash,
-                data: data.to_vec(),
-            }
-        };
 
-        let encoded = encode_frame(&data_frame)?;
-        batch_buf.extend_from_slice(&encoded);
+            // Encode ChunkData directly into batch_buf — zero extra copies
+            let len_bytes = (frame_len as u32).to_le_bytes();
+            batch_buf.extend_from_slice(&len_bytes);
+            batch_buf.push(0x04); // ChunkData tag
+            batch_buf.extend_from_slice(&info.offset.to_le_bytes());
+            batch_buf.extend_from_slice(&info.length.to_le_bytes());
+            batch_buf.extend_from_slice(&info.hash);
+            batch_buf.extend_from_slice(chunk_data);
+        }
 
-        // Flush batch periodically to avoid excessive buffering
+        // Flush batch periodically
         if batch_buf.len() >= 2 * 1024 * 1024 {
             transport.write_all(&batch_buf)?;
             batch_buf.clear();
@@ -160,6 +171,7 @@ pub fn send_file_with_manifest(
         transport.write_all(&batch_buf)?;
     }
     transport.flush()?;
+    let t_transfer = t0.elapsed();
 
     // Receive Complete
     let final_buf = read_frame(transport)?;
@@ -174,6 +186,14 @@ pub fn send_file_with_manifest(
             anyhow::bail!("expected Complete, got: {other}");
         }
     }
+
+    let t_finish = t0.elapsed();
+
+    eprintln!("  send timing: handshake={:.3}ms  prep={:.3}ms  transfer={:.3}ms  finish={:.3}ms",
+        t_handshake.as_secs_f64() * 1000.0,
+        t_prep.as_secs_f64() * 1000.0,
+        t_transfer.as_secs_f64() * 1000.0,
+        t_finish.as_secs_f64() * 1000.0);
 
     Ok(SyncStats {
         total_chunks,
@@ -313,14 +333,14 @@ pub fn send_file_parallel(
         None
     };
 
-    // Send chunks in parallel using rayon
-    // Each chunk is encoded and written to its assigned stream
+    // Send chunks via each data stream — encode directly into a per-stream buffer
     let src_data_ref: &[u8] = &src_data;
     let results: Vec<Result<u64>> = data_streams
         .into_iter()
         .zip(chunk_slices)
         .map(|(mut stream, chunk_hashes)| {
             let mut bytes = 0u64;
+            let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024);
             for hash in chunk_hashes {
                 let info = hash_to_chunk
                     .get(hash)
@@ -330,28 +350,31 @@ pub fn send_file_parallel(
                 let end = start + info.length as usize;
                 let data = &src_data_ref[start..end];
 
-                let data_frame = if let Some(ref comp) = compressor {
+                if let Some(ref comp) = compressor {
                     let compressed = comp.compress(data);
-                    let frame_len = compressed.len() as u64;
-                    bytes += frame_len;
-                    Frame::CompressedChunkData {
-                        offset: info.offset,
-                        uncompressed_length: info.length,
-                        hash: info.hash,
-                        compressed_data: compressed,
-                    }
-                } else {
-                    bytes += info.length as u64;
-                    Frame::ChunkData {
-                        offset: info.offset,
-                        length: info.length,
-                        hash: info.hash,
-                        data: data.to_vec(),
-                    }
-                };
+                    let frame_len = 1 + 8 + 4 + 16 + compressed.len();
+                    bytes += compressed.len() as u64;
 
-                let encoded = encode_frame(&data_frame)?;
-                stream.write_all(&encoded)?;
+                    stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+                    stream_buf.push(0x12);
+                    stream_buf.extend_from_slice(&info.offset.to_le_bytes());
+                    stream_buf.extend_from_slice(&info.length.to_le_bytes());
+                    stream_buf.extend_from_slice(&info.hash);
+                    stream_buf.extend_from_slice(&compressed);
+                } else {
+                    let frame_len = 1 + 8 + 4 + 16 + info.length;
+                    bytes += info.length as u64;
+
+                    stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+                    stream_buf.push(0x04);
+                    stream_buf.extend_from_slice(&info.offset.to_le_bytes());
+                    stream_buf.extend_from_slice(&info.length.to_le_bytes());
+                    stream_buf.extend_from_slice(&info.hash);
+                    stream_buf.extend_from_slice(data);
+                }
+
+                stream.write_all(&stream_buf)?;
+                stream_buf.clear();
             }
             stream.flush()?;
             stream.close().ok();
