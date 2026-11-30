@@ -29,8 +29,9 @@
 use std::future::IntoFuture;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
@@ -210,6 +211,13 @@ pub struct QuicTransport {
     write_buf: Vec<u8>,
     /// Flush threshold: when `write_buf` exceeds this, auto-flush.
     flush_threshold: usize,
+    // ── Profiling counters ─────────────────────────────────────
+    prof_write_us: u64,
+    prof_write_calls: u64,
+    prof_write_bytes: u64,
+    prof_read_us: u64,
+    prof_read_calls: u64,
+    prof_read_bytes: u64,
 }
 
 impl QuicTransport {
@@ -318,19 +326,31 @@ impl QuicTransport {
             peer,
             write_buf: Vec::with_capacity(65536),
             flush_threshold: 65536, // 64 KiB — single block_on per threshold
+            prof_write_us: 0,
+            prof_write_calls: 0,
+            prof_write_bytes: 0,
+            prof_read_us: 0,
+            prof_read_calls: 0,
+            prof_read_bytes: 0,
         })
     }
 }
 
 impl Read for QuicTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match quic_runtime()
+        let t0 = Instant::now();
+        let result = match quic_runtime()
             .block_on(self.recv.read(buf))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?
         {
-            Some(n) => Ok(n),
-            None => Ok(0), // graceful EOF
-        }
+            Some(n) => n as usize,
+            None => 0, // graceful EOF
+        };
+        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        self.prof_read_us += us as u64;
+        self.prof_read_calls += 1;
+        self.prof_read_bytes += result as u64;
+        Ok(result)
     }
 }
 
@@ -357,9 +377,15 @@ impl QuicTransport {
             return Ok(());
         }
         let data = std::mem::take(&mut self.write_buf);
-        quic_runtime()
+        let t0 = Instant::now();
+        let result = quic_runtime()
             .block_on(self.send.write_all(&data))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e));
+        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        self.prof_write_us += us as u64;
+        self.prof_write_calls += 1;
+        self.prof_write_bytes += data.len() as u64;
+        result
     }
 }
 
@@ -378,6 +404,27 @@ impl Transport for QuicTransport {
         quic_runtime().block_on(async {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         });
+
+        // ── Profiling report ────────────────────────────────────
+        let w_us = self.prof_write_us;
+        let w_calls = self.prof_write_calls;
+        let w_bytes = self.prof_write_bytes;
+        let r_us = self.prof_read_us;
+        let r_calls = self.prof_read_calls;
+        let r_bytes = self.prof_read_bytes;
+        if w_calls > 0 || r_calls > 0 {
+            eprintln!(
+                "  QUIC profile: write {} calls / {:.1} MiB / {:.1}ms avg {:.1}μs/call; \
+                 read {} calls / {:.1} MiB / {:.1}ms avg {:.1}μs/call",
+                w_calls, w_bytes as f64 / 1_048_576.0,
+                w_us as f64 / 1000.0,
+                w_us as f64 / w_calls.max(1) as f64,
+                r_calls, r_bytes as f64 / 1_048_576.0,
+                r_us as f64 / 1000.0,
+                r_us as f64 / r_calls.max(1) as f64,
+            );
+        }
+
         Ok(())
     }
 }
@@ -485,6 +532,12 @@ pub fn accept_quic(
         peer,
         write_buf: Vec::with_capacity(65536),
         flush_threshold: 65536,
+        prof_write_us: 0,
+        prof_write_calls: 0,
+        prof_write_bytes: 0,
+        prof_read_us: 0,
+        prof_read_calls: 0,
+        prof_read_bytes: 0,
     })
 }
 
