@@ -141,7 +141,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
 
     // ── Pre-compute manifest ────────────────────────────────────
     eprint!("prsync: chunking and hashing ... ");
-    let target_size = crate::cli::args::adaptive_target(bench_size);
+    let target_size = args.effective_chunk_size(bench_size);
     let manifest = crate::transfer::proto::manifest::build_file_manifest(
         &file_path, target_size,
     ).context("failed to build manifest")?;
@@ -152,7 +152,14 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     );
 
     // ── Generate certs if needed ────────────────────────────────
-    let (cert_pem, key_pem) = if args.tls || args.quic {
+    let needs_cert = args.effective_transport().is_some(); // TLS or QUIC
+    let is_quic = args.effective_transport() == Some(true);
+    let is_tls = args.effective_transport() == Some(false);
+    let use_compress = args.effective_compress();
+    let comp_algo = crate::compress::CompressionAlgo::from_str(&args.compress_choice)
+        .unwrap_or(crate::compress::CompressionAlgo::Zstd);
+
+    let (cert_pem, key_pem) = if needs_cert {
         let (c, k, fp) = generate_self_signed_cert()?;
         eprintln!("prsync: server fingerprint: {fp}");
         (Some(c), Some(k))
@@ -160,11 +167,11 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
         (None, None)
     };
 
-    // ── Create transport based on mode ──────────────────────────
-    let mut transport: Box<dyn Transport> = if args.quic {
+    // ── Create transport based on effective_transport ───────────
+    let mut transport: Box<dyn Transport> = if is_quic {
         eprintln!("prsync: listening on quic://0.0.0.0:{port}");
         eprintln!("prsync: waiting for client ...");
-        let quic_cfg = crate::transfer::transport::quic::QuicConfig::default();
+        let quic_cfg = crate::transfer::transport::quic::QuicConfig::from_args(args);
         let quic = crate::transfer::transport::quic::accept_quic(
             "0.0.0.0",
             port,
@@ -174,7 +181,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
         ).context("QUIC accept failed")?;
         eprintln!("prsync: QUIC client connected from {}", quic.peer_ident());
         Box::new(quic)
-    } else if args.tls {
+    } else if is_tls {
         let listen_addr = format!("0.0.0.0:{port}");
         let listener = TcpListener::bind(&listen_addr)
             .with_context(|| format!("failed to bind to {listen_addr}"))?;
@@ -221,9 +228,8 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
         &mut *transport,
         &file_path,
         target_size,
-        args.compress || args.bench_compress,
-        crate::compress::CompressionAlgo::from_str(&args.compress_choice)
-            .unwrap_or(crate::compress::CompressionAlgo::Zstd),
+        use_compress,
+        comp_algo,
         args.compress_level,
     )?;
     let elapsed = transfer_start.elapsed();
@@ -236,7 +242,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     };
     let gbps = mbps * 8.0 / 1000.0;
 
-    let transport_label = if args.quic { "QUIC" } else if args.tls { "TLS" } else { "TCP" };
+    let transport_label = if is_quic { "QUIC" } else if is_tls { "TLS" } else { "TCP" };
 
     eprintln!();
     eprintln!("═══════════════════ Bench Server Report ({transport_label}) ═══════════════════");
@@ -246,7 +252,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     eprintln!("  Data sent:     {}", bytes_human(stats.bytes_sent));
     eprintln!("  Transfer time: {:.3} s", elapsed.as_secs_f64());
     eprintln!("  Throughput:    {:.1} MB/s ({:.2} Gbps)", mbps, gbps);
-    if args.bench_compress || args.compress {
+    if use_compress {
         eprintln!("  Compression:   {} (level {})", args.compress_choice, args.compress_level);
     }
     eprintln!("═══════════════════════════════════════════════════════════");
@@ -270,22 +276,28 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
 
     eprintln!("prsync: bench-client — connecting to {host}:{port} ...");
 
-    // ── Connect ─────────────────────────────────────────────────
+    // ── Determine transport from effective_transport ────────────
     let fingerprint = args
         .fingerprint
         .as_ref()
         .map(|s| hex::decode(s).unwrap_or_default());
+    let is_quic = args.effective_transport() == Some(true);
+    let is_tls = args.effective_transport() == Some(false);
+    let use_compress = args.effective_compress();
+    let comp_algo = crate::compress::CompressionAlgo::from_str(&args.compress_choice)
+        .unwrap_or(crate::compress::CompressionAlgo::Zstd);
 
     let transport_label;
-    let mut transport: Box<dyn Transport> = if args.quic {
+    let mut transport: Box<dyn Transport> = if is_quic {
         transport_label = "QUIC";
+        let quic_cfg = crate::transfer::transport::quic::QuicConfig::from_args(args);
         Box::new(
             crate::transfer::transport::quic::QuicTransport::connect(
                 host, port, fingerprint.as_deref(),
-                &crate::transfer::transport::quic::QuicConfig::default(),
+                &quic_cfg,
             ).context("QUIC connection failed")?,
         )
-    } else if args.tls {
+    } else if is_tls {
         transport_label = "TLS";
         Box::new(
             crate::transfer::transport::tls::TlsTransport::connect(
@@ -295,8 +307,9 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
     } else {
         transport_label = "TCP";
         Box::new(
-            crate::transfer::transport::tcp::TcpTransport::connect(host, port, 0)
-                .context("TCP connection failed")?,
+            crate::transfer::transport::tcp::TcpTransport::connect(
+                host, port, args.socket_buffer_size(),
+            ).context("TCP connection failed")?,
         )
     };
     eprintln!("prsync: {transport_label} connected");
@@ -311,16 +324,12 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
     let dest_dir = tempfile::tempdir().context("failed to create temp dir")?;
     let dest_path = dest_dir.path().join("bench_dest.dat");
 
-    let use_compress = args.compress || args.bench_compress;
-    let compress_algo = crate::compress::CompressionAlgo::from_str(&args.compress_choice)
-        .unwrap_or(crate::compress::CompressionAlgo::Zstd);
-
     let transfer_start = Instant::now();
     let stats = crate::transfer::receiver::receive_file(
         &mut *transport,
         &dest_path,
         use_compress,
-        compress_algo,
+        comp_algo,
         args.compress_level,
     )?;
     let elapsed = transfer_start.elapsed();

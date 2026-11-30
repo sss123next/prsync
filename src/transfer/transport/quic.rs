@@ -98,9 +98,12 @@ impl QuicConfig {
     }
 
     /// Fast / loopback / 10GbE+ preset.
+    ///
+    /// Uses 9000 MTU (standard jumbo frame, safe everywhere),
+    /// 8 MiB stream / 32 MiB connection windows, 15s idle timeout.
     pub fn fast() -> Self {
         Self {
-            mtu: 65535,
+            mtu: 9000,
             stream_window: 8 * 1024 * 1024,
             conn_window: 32 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(15)),
@@ -152,6 +155,18 @@ fn build_transport_config(cfg: &QuicConfig) -> quinn::TransportConfig {
 fn tune_udp_socket(socket: &UdpSocket, cfg: &QuicConfig) {
     use std::os::unix::io::AsRawFd;
     let fd = socket.as_raw_fd();
+    // Enable address reuse to avoid EADDRINUSE on rapid restart
+    let reuse: libc::c_int = 1;
+    // SAFETY: fd is valid
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            &reuse as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
     // Pick a sensible buffer: at least MTU * 256 for the BDP
     let buf_size = (cfg.conn_window as libc::c_int)
         .max(cfg.mtu as libc::c_int * 256)

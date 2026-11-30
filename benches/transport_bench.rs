@@ -146,18 +146,17 @@ fn measure_tls(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
 
 // ── QUIC measurement ────────────────────────────────────────────
 
-fn measure_quic(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
+fn measure_quic(data: &[u8], cert: &[u8], key: &[u8], cfg: &prsync::transfer::transport::quic::QuicConfig) -> f64 {
     let d = Arc::new(data.to_vec());
-    let quic_cfg = prsync::transfer::transport::quic::QuicConfig::fast();
+    let quic_cfg = *cfg;
 
     for i in 0..WARMUP {
         let port: u16 = 19031 + i as u16;
         let d = Arc::clone(&d);
         let cert = cert.to_vec();
         let key = key.to_vec();
-        let cfg = quic_cfg.clone();
         let s = thread::spawn(move || {
-            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key, &cfg) {
+            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key, &quic_cfg) {
                 let _ = t.write_all(&d);
                 t.close().ok();
             }
@@ -174,9 +173,8 @@ fn measure_quic(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
         let d = Arc::clone(&d);
         let cert = cert.to_vec();
         let key = key.to_vec();
-        let cfg = quic_cfg.clone();
         let s = thread::spawn(move || {
-            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key, &cfg) {
+            if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key, &quic_cfg) {
                 let _ = t.write_all(&d);
                 t.close().ok();
             }
@@ -211,13 +209,28 @@ fn main() {
     let tls = measure_tls(&data, &cert, &key);
     println!("  TLS  loopback: {:.0} MB/s ({:.2} Gbps)", tls, tls * 8.0 / 1000.0);
 
-    // QUIC (loopback)
-    let quic = measure_quic(&data, &cert, &key);
-    println!("  QUIC loopback: {:.0} MB/s ({:.2} Gbps)", quic, quic * 8.0 / 1000.0);
+    // QUIC — test all 3 presets
+    let quic_presets: &[(&str, prsync::transfer::transport::quic::QuicConfig)] = &[
+        ("fast",      prsync::transfer::transport::quic::QuicConfig::fast()),
+        ("gigabit",   prsync::transfer::transport::quic::QuicConfig::gigabit()),
+        ("internet",  prsync::transfer::transport::quic::QuicConfig::internet()),
+    ];
+
+    println!("  ── QUIC presets ──");
+    let quic_default = quic_presets[0].1;
+    let mut quic_results: Vec<(&str, f64)> = Vec::new();
+    for (name, cfg) in quic_presets {
+        let mbps = measure_quic(&data, &cert, &key, cfg);
+        println!("  QUIC {name:>9}: {mbps:>6.0} MB/s  ({:.2} Gbps)", mbps * 8.0 / 1000.0);
+        quic_results.push((name, mbps));
+    }
 
     println!();
     println!("═══ Relative (TCP = 1.0) ═══");
     if tcp > 0.0 {
-        println!("  TLS/TCP:  {:.2}×", tls / tcp);
+        println!("  TLS/TCP:          {:.2}×", tls / tcp);
+        for (name, mbps) in &quic_results {
+            println!("  QUIC {name:>9}/TCP: {:.2}×", mbps / tcp);
+        }
     }
 }

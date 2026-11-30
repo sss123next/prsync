@@ -18,6 +18,9 @@ use prsync::transfer::pipeline::sync_file;
 mod daemon;
 
 fn main() -> ExitCode {
+    // Install rustls crypto provider for QUIC/TLS
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let args = Args::parse();
 
     // ── Rsync compat mode ───────────────────────────────────────

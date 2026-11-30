@@ -139,7 +139,7 @@ pub struct Args {
     /// Each preset tunes MTU, flow-control windows, and idle timeout
     /// for the expected link speed. Individual `--quic-*` flags override.
     ///
-    ///   fast     — lossless / loopback / 10GbE+ (MTU 65535, 8 MiB windows)
+    ///   fast     — lossless / loopback / 10GbE+ (MTU 9000, 8 MiB windows)
     ///   gigabit  — 1 GbE LAN (MTU 9000, 2 MiB windows)
     ///   internet — general WAN / lossy (MTU 1200, 512 KiB windows, long timeout)
     #[arg(long = "quic-preset", default_value = "fast")]
@@ -260,7 +260,7 @@ pub enum NetworkProfile {
 /// timeout for the expected link speed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum QuicPreset {
-    /// Lossless / loopback / 10GbE+ (MTU 65535, 8 MiB windows, short timeout).
+    /// Lossless / loopback / 10GbE+ (MTU 9000, 8 MiB windows, short timeout).
     Fast,
     /// 1 GbE LAN (MTU 9000, 2 MiB windows).
     Gigabit,
@@ -402,7 +402,7 @@ impl Args {
             return mtu;
         }
         match self.quic_preset {
-            QuicPreset::Fast => 65535,
+            QuicPreset::Fast => 9000,
             QuicPreset::Gigabit => 9000,
             QuicPreset::Internet => 1200,
         }

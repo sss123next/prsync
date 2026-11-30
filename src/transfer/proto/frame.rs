@@ -55,6 +55,7 @@ impl FrameTag {
             0x0F => Some(Self::Symlink),
             0x10 => Some(Self::Delete),
             0x11 => Some(Self::EndOfTree),
+            0x12 => Some(Self::CompressedChunkData),
             _ => None,
         }
     }
