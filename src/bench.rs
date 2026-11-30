@@ -167,6 +167,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
         &file_path,
         target_size,
         false,   // compress
+        crate::compress::CompressionAlgo::Lz4,
         1,       // compress_level
     )?;
     let elapsed = transfer_start.elapsed();
@@ -244,6 +245,7 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
         &mut *transport,
         &dest_path,
         false,   // compress
+        crate::compress::CompressionAlgo::Lz4,
         1,       // compress_level
     )?;
     let elapsed = transfer_start.elapsed();

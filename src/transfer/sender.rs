@@ -32,6 +32,7 @@ pub fn send_file(
     source: &Path,
     target_size: u64,
     compress: bool,
+    compress_algo: CompressionAlgo,
     compress_level: u8,
 ) -> Result<SyncStats> {
     // Build manifest
@@ -79,8 +80,8 @@ pub fn send_file(
     // Create compressor if compression is enabled
     let compressor: Option<Box<dyn Compressor>> = if compress {
         Some(compress::create_compressor(
-            CompressionAlgo::Zstd,
-            CompressionLevel::clamp(CompressionAlgo::Zstd, compress_level),
+            compress_algo,
+            CompressionLevel::clamp(compress_algo, compress_level),
         ))
     } else {
         None
@@ -178,6 +179,7 @@ pub fn send_file_parallel(
     target_size: u64,
     num_streams: usize,
     compress: bool,
+    compress_algo: CompressionAlgo,
     compress_level: u8,
 ) -> Result<SyncStats> {
     if num_streams == 0 {
@@ -279,8 +281,8 @@ pub fn send_file_parallel(
     // Create shared compressor if compression is enabled
     let compressor: Option<Box<dyn Compressor + Sync>> = if compress {
         Some(compress::create_compressor(
-            CompressionAlgo::Zstd,
-            CompressionLevel::clamp(CompressionAlgo::Zstd, compress_level),
+            compress_algo,
+            CompressionLevel::clamp(compress_algo, compress_level),
         ))
     } else {
         None
@@ -407,6 +409,7 @@ mod tests {
             65536,
             0,
             false,
+            CompressionAlgo::Lz4,
             1,
         );
         assert!(result.is_err());

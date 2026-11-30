@@ -318,6 +318,8 @@ fn handle_prsync_files(
                     &dest_path,
                     &info,
                     args.compress,
+                    prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+                        .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
                     args.compress_level,
                 )?;
             }

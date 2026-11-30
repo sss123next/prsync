@@ -282,6 +282,8 @@ fn run_sender(args: &Args) -> ExitCode {
                 &entry.path,
                 adaptive_target(entry.size),
                 args.compress,
+                prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+                    .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
                 args.compress_level,
             ) {
                 Ok(stats) => {
@@ -329,6 +331,8 @@ fn run_sender(args: &Args) -> ExitCode {
             &local_source,
             target_size,
             args.compress,
+            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+                .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
             args.compress_level,
         ) {
             Ok(stats) => {
@@ -470,6 +474,8 @@ fn run_receiver(args: &Args) -> ExitCode {
                     &dest_path,
                     &info,
                     args.compress,
+                    prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+                        .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
                     args.compress_level,
                 ) {
                     Ok(stats) => {

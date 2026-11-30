@@ -32,6 +32,7 @@ pub fn receive_file(
     transport: &mut dyn Transport,
     dest: &Path,
     compress: bool,
+    compress_algo: CompressionAlgo,
     compress_level: u8,
 ) -> Result<SyncStats> {
     // 1. Receive FileManifest
@@ -45,7 +46,7 @@ pub fn receive_file(
         }
     };
 
-    receive_file_from_manifest(transport, dest, &manifest, compress, compress_level)
+    receive_file_from_manifest(transport, dest, &manifest, compress, compress_algo, compress_level)
 }
 
 /// Receive a file given a pre-decoded manifest.
@@ -63,6 +64,7 @@ pub fn receive_file_from_manifest(
     dest: &Path,
     manifest: &FileInfo,
     compress: bool,
+    compress_algo: CompressionAlgo,
     compress_level: u8,
 ) -> Result<SyncStats> {
     let full_dest = dest.to_path_buf();
@@ -187,8 +189,8 @@ pub fn receive_file_from_manifest(
     // Create compressor if compression is enabled
     let compressor: Option<Box<dyn Compressor>> = if compress {
         Some(compress::create_compressor(
-            CompressionAlgo::Zstd,
-            CompressionLevel::clamp(CompressionAlgo::Zstd, compress_level),
+            compress_algo,
+            CompressionLevel::clamp(compress_algo, compress_level),
         ))
     } else {
         None

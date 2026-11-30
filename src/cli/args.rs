@@ -101,12 +101,16 @@ pub struct Args {
     #[arg(long)]
     pub fingerprint: Option<String>,
 
-    /// Hash algorithm: xxh128, blake3 (default: xxh128)
+    /// Hash algorithm: xxh128, blake3 (default: xxh128 — fastest)
     #[arg(long, default_value = "xxh128")]
     pub checksum: String,
 
-    /// Compression level (1-19 for zstd, 1-12 for lz4)
-    #[arg(long, default_value = "1")]
+    /// Compression algorithm: zstd, lz4, zlib (default: lz4 — fastest)
+    #[arg(long = "compress-choice", default_value = "lz4")]
+    pub compress_choice: String,
+
+    /// Compression level (1-19 for zstd, 1-12 for lz4, 1-9 for zlib)
+    #[arg(long, default_value = "3")]
     pub compress_level: u8,
 
     /// Number of threads for scanning + hashing (default: CPU count)

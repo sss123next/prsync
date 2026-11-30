@@ -46,7 +46,7 @@ impl Default for TransportConfig {
         Self {
             host: String::new(),
             port: 8731,
-            tls: true,
+            tls: false,        // TLS off by default — max throughput on LAN
             expected_fingerprint: None,
             timeout_secs: 30,
         }
