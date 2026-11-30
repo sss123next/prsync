@@ -49,13 +49,16 @@ impl SshTransport {
     /// # Example
     ///
     /// ```no_run
-    /// use crate::transfer::transport::ssh::SshTransport;
+    /// use prsync::transfer::transport::ssh::SshTransport;
     ///
-    /// let transport = SshTransport::connect(
-    ///     "server.example.com",
-    ///     "prsync",
-    ///     &["--server", "--sender", "/path/to/file"],
-    /// )?;
+    /// fn example() -> anyhow::Result<()> {
+    ///     let transport = SshTransport::connect(
+    ///         "server.example.com",
+    ///         "prsync",
+    ///         &["--server", "--sender", "/path/to/file"],
+    ///     )?;
+    ///     Ok(())
+    /// }
     /// ```
     pub fn connect(
         host: &str,
