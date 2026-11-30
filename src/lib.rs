@@ -23,6 +23,7 @@ pub mod scan;
 pub mod transfer;
 
 pub mod bench;
+pub mod compress;
 pub mod utils;
 
 // Re-exports for public API convenience

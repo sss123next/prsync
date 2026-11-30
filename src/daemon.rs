@@ -317,6 +317,8 @@ fn handle_prsync_files(
                     transport,
                     &dest_path,
                     &info,
+                    args.compress,
+                    args.compress_level,
                 )?;
             }
             Frame::Error { code, message } => {

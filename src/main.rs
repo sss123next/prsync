@@ -281,6 +281,8 @@ fn run_sender(args: &Args) -> ExitCode {
                 &mut *transport,
                 &entry.path,
                 adaptive_target(entry.size),
+                args.compress,
+                args.compress_level,
             ) {
                 Ok(stats) => {
                     total_stats.total_chunks += stats.total_chunks;
@@ -322,7 +324,13 @@ fn run_sender(args: &Args) -> ExitCode {
                 .unwrap_or(0),
         );
 
-        match prsync::transfer::sender::send_file(&mut *transport, &local_source, target_size) {
+        match prsync::transfer::sender::send_file(
+            &mut *transport,
+            &local_source,
+            target_size,
+            args.compress,
+            args.compress_level,
+        ) {
             Ok(stats) => {
                 total_stats = stats;
             }
@@ -461,6 +469,8 @@ fn run_receiver(args: &Args) -> ExitCode {
                     &mut *transport,
                     &dest_path,
                     &info,
+                    args.compress,
+                    args.compress_level,
                 ) {
                     Ok(stats) => {
                         total_stats.total_chunks += stats.total_chunks;

@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::cli::args::adaptive_target;
+use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
 use crate::delta::patch::{find_received_chunks, should_resume};
 use crate::io::positional::PositionalWriter;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
@@ -17,15 +18,21 @@ use super::pipeline::SyncStats;
 
 /// Receive a single file from the sender over the given transport.
 ///
+/// When `compress` is `true`, incoming `CompressedChunkData` frames
+/// are decompressed before writing to disk. Plain `ChunkData` frames
+/// are always accepted (backward compatible).
+///
 /// Protocol flow:
 /// 1. Receive `FileManifest` from sender
 /// 2. Compare with local file (if exists)
 /// 3. Send `ChunkRequest` with hashes of missing chunks
-/// 4. Receive `ChunkData` frames, write positionally
+/// 4. Receive `ChunkData` / `CompressedChunkData` frames, write positionally
 /// 5. Send `Complete` frame
 pub fn receive_file(
     transport: &mut dyn Transport,
     dest: &Path,
+    compress: bool,
+    compress_level: u8,
 ) -> Result<SyncStats> {
     // 1. Receive FileManifest
     let buf = read_frame(transport)?;
@@ -38,7 +45,7 @@ pub fn receive_file(
         }
     };
 
-    receive_file_from_manifest(transport, dest, &manifest)
+    receive_file_from_manifest(transport, dest, &manifest, compress, compress_level)
 }
 
 /// Receive a file given a pre-decoded manifest.
@@ -55,6 +62,8 @@ pub fn receive_file_from_manifest(
     transport: &mut dyn Transport,
     dest: &Path,
     manifest: &FileInfo,
+    compress: bool,
+    compress_level: u8,
 ) -> Result<SyncStats> {
     let full_dest = dest.to_path_buf();
 
@@ -175,6 +184,16 @@ pub fn receive_file_from_manifest(
         PositionalWriter::new(&full_dest, manifest.size)?
     };
 
+    // Create compressor if compression is enabled
+    let compressor: Option<Box<dyn Compressor>> = if compress {
+        Some(compress::create_compressor(
+            CompressionAlgo::Zstd,
+            CompressionLevel::clamp(CompressionAlgo::Zstd, compress_level),
+        ))
+    } else {
+        None
+    };
+
     let mut bytes_sent: u64 = 0;
     let mut remaining = missing_hashes.len();
 
@@ -185,9 +204,8 @@ pub fn receive_file_from_manifest(
         match chunk_frame {
             Frame::ChunkData {
                 offset,
-                length: _length,
-                hash: _hash,
                 data,
+                ..
             } => {
                 writer
                     .write_at(offset, &data)
@@ -200,11 +218,46 @@ pub fn receive_file_from_manifest(
                 bytes_sent += data.len() as u64;
                 remaining -= 1;
             }
+            Frame::CompressedChunkData {
+                offset,
+                uncompressed_length,
+                compressed_data,
+                ..
+            } => {
+                let decompressed = compressor
+                    .as_ref()
+                    .context("received compressed data but compressor not configured")?
+                    .decompress(&compressed_data)
+                    .with_context(|| {
+                        format!(
+                            "decompression failed at offset {offset} in {}",
+                            full_dest.display()
+                        )
+                    })?;
+                // Verify decompressed length matches expected
+                if decompressed.len() != uncompressed_length as usize {
+                    anyhow::bail!(
+                        "decompressed size mismatch at offset {offset}: \
+                         expected {uncompressed_length}, got {}",
+                        decompressed.len(),
+                    );
+                }
+                writer
+                    .write_at(offset, &decompressed)
+                    .with_context(|| {
+                        format!(
+                            "failed to write at offset {offset} in {}",
+                            full_dest.display()
+                        )
+                    })?;
+                bytes_sent += compressed_data.len() as u64;
+                remaining -= 1;
+            }
             Frame::Error { code, message } => {
                 anyhow::bail!("sender error {code}: {message}");
             }
             other => {
-                anyhow::bail!("expected ChunkData, got: {other}");
+                anyhow::bail!("expected ChunkData or CompressedChunkData, got: {other}");
             }
         }
     }

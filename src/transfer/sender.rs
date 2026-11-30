@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
 use crate::io::mmap_io::MappedFile;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
 use crate::transfer::proto::frame::{ChunkInfo, Frame};
@@ -15,16 +16,23 @@ use super::pipeline::SyncStats;
 
 /// Send a single file to the receiver over the given transport.
 ///
+/// When `compress` is `true`, chunk data is compressed with zstd
+/// (or the algorithm selected via `compress_level` — level determines
+/// zstd level) before sending, using `CompressedChunkData` frames.
+/// The receiver must decompress using matching settings.
+///
 /// Protocol flow:
 /// 1. Build file manifest (chunk + hash the source file)
 /// 2. Send `FileManifest` frame
 /// 3. Receive `ChunkRequest` with list of missing chunk hashes
-/// 4. Send `ChunkData` frames for each missing chunk
+/// 4. Send `ChunkData` (or `CompressedChunkData`) frames
 /// 5. Receive `Complete` frame
 pub fn send_file(
     transport: &mut dyn Transport,
     source: &Path,
     target_size: u64,
+    compress: bool,
+    compress_level: u8,
 ) -> Result<SyncStats> {
     // Build manifest
     let manifest = build_file_manifest(source, target_size)?;
@@ -68,6 +76,16 @@ pub fn send_file(
         .with_context(|| format!("failed to mmap source: {}", source.display()))?;
     let src_data = src_file.as_slice();
 
+    // Create compressor if compression is enabled
+    let compressor: Option<Box<dyn Compressor>> = if compress {
+        Some(compress::create_compressor(
+            CompressionAlgo::Zstd,
+            CompressionLevel::clamp(CompressionAlgo::Zstd, compress_level),
+        ))
+    } else {
+        None
+    };
+
     // Send requested chunks with batched encoding for better throughput
     let mut bytes_sent: u64 = 0;
     let mut batch_buf = Vec::with_capacity(4 * 1024 * 1024); // 4 MiB batch
@@ -81,16 +99,28 @@ pub fn send_file(
         let end = start + info.length as usize;
         let data = &src_data[start..end];
 
-        let data_frame = Frame::ChunkData {
-            offset: info.offset,
-            length: info.length,
-            hash: info.hash,
-            data: data.to_vec(),
+        let data_frame = if let Some(ref comp) = compressor {
+            let compressed = comp.compress(data);
+            let frame_len = compressed.len() as u64;
+            bytes_sent += frame_len;
+            Frame::CompressedChunkData {
+                offset: info.offset,
+                uncompressed_length: info.length,
+                hash: info.hash,
+                compressed_data: compressed,
+            }
+        } else {
+            bytes_sent += info.length as u64;
+            Frame::ChunkData {
+                offset: info.offset,
+                length: info.length,
+                hash: info.hash,
+                data: data.to_vec(),
+            }
         };
 
         let encoded = encode_frame(&data_frame)?;
         batch_buf.extend_from_slice(&encoded);
-        bytes_sent += info.length as u64;
 
         // Flush batch periodically to avoid excessive buffering
         if batch_buf.len() >= 2 * 1024 * 1024 {
@@ -132,18 +162,23 @@ pub fn send_file(
 /// Opens `num_streams` connections to the receiver and distributes
 /// missing chunks across them for parallel transfer.
 ///
+/// When `compress` is `true`, chunk data is compressed before sending
+/// using `CompressedChunkData` frames.
+///
 /// # Protocol
 ///
 /// - First stream is the **control stream**: carries manifest, chunk
 ///   request, and completion frames.
-/// - All streams carry `ChunkData` frames. Each stream gets an
-///   approximately equal share of the missing chunks.
+/// - All streams carry `ChunkData` (or `CompressedChunkData`) frames.
+///   Each stream gets an approximately equal share of the missing chunks.
 /// - The receiver must support parallel streams (capability `parallel`).
 pub fn send_file_parallel(
     config: &TransportConfig,
     source: &Path,
     target_size: u64,
     num_streams: usize,
+    compress: bool,
+    compress_level: u8,
 ) -> Result<SyncStats> {
     if num_streams == 0 {
         anyhow::bail!("num_streams must be > 0");
@@ -241,6 +276,16 @@ pub fn send_file_parallel(
         slices
     };
 
+    // Create shared compressor if compression is enabled
+    let compressor: Option<Box<dyn Compressor + Sync>> = if compress {
+        Some(compress::create_compressor(
+            CompressionAlgo::Zstd,
+            CompressionLevel::clamp(CompressionAlgo::Zstd, compress_level),
+        ))
+    } else {
+        None
+    };
+
     // Send chunks in parallel using rayon
     // Each chunk is encoded and written to its assigned stream
     let src_data_ref: &[u8] = &src_data;
@@ -258,16 +303,28 @@ pub fn send_file_parallel(
                 let end = start + info.length as usize;
                 let data = &src_data_ref[start..end];
 
-                let data_frame = Frame::ChunkData {
-                    offset: info.offset,
-                    length: info.length,
-                    hash: info.hash,
-                    data: data.to_vec(),
+                let data_frame = if let Some(ref comp) = compressor {
+                    let compressed = comp.compress(data);
+                    let frame_len = compressed.len() as u64;
+                    bytes += frame_len;
+                    Frame::CompressedChunkData {
+                        offset: info.offset,
+                        uncompressed_length: info.length,
+                        hash: info.hash,
+                        compressed_data: compressed,
+                    }
+                } else {
+                    bytes += info.length as u64;
+                    Frame::ChunkData {
+                        offset: info.offset,
+                        length: info.length,
+                        hash: info.hash,
+                        data: data.to_vec(),
+                    }
                 };
 
                 let encoded = encode_frame(&data_frame)?;
                 stream.write_all(&encoded)?;
-                bytes += info.length as u64;
             }
             stream.flush()?;
             stream.close().ok();
@@ -349,6 +406,8 @@ mod tests {
             Path::new("/nonexistent"),
             65536,
             0,
+            false,
+            1,
         );
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("num_streams must be > 0"));

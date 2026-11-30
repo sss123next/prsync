@@ -29,6 +29,8 @@ pub enum FrameTag {
     Symlink = 0x0F,
     Delete = 0x10,
     EndOfTree = 0x11,
+    /// Chunk data compressed with zstd/lz4/zlib.
+    CompressedChunkData = 0x12,
 }
 
 impl FrameTag {
@@ -166,6 +168,16 @@ pub enum Frame {
     },
     /// End of directory tree marker.
     EndOfTree,
+    /// Chunk data compressed with zstd/lz4/zlib.
+    CompressedChunkData {
+        offset: u64,
+        /// Uncompressed chunk length.
+        uncompressed_length: u32,
+        /// Hash of the uncompressed data.
+        hash: [u8; 16],
+        /// Compressed chunk payload.
+        compressed_data: Vec<u8>,
+    },
 }
 
 impl Frame {
@@ -190,6 +202,7 @@ impl Frame {
             Self::Symlink { .. } => FrameTag::Symlink,
             Self::Delete { .. } => FrameTag::Delete,
             Self::EndOfTree => FrameTag::EndOfTree,
+            Self::CompressedChunkData { .. } => FrameTag::CompressedChunkData,
         }
     }
 
@@ -214,6 +227,7 @@ impl Frame {
             Self::Symlink { .. } => "Symlink",
             Self::Delete { .. } => "Delete",
             Self::EndOfTree => "EndOfTree",
+            Self::CompressedChunkData { .. } => "CompressedChunkData",
         }
     }
 }

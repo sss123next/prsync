@@ -125,6 +125,12 @@ fn encode_payload(buf: &mut Vec<u8>, frame: &Frame) -> Result<()> {
             encode_string(buf, path);
         }
         Frame::EndOfTree => { /* no payload */ }
+        Frame::CompressedChunkData { offset, uncompressed_length, hash, compressed_data } => {
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&uncompressed_length.to_le_bytes());
+            buf.extend_from_slice(hash);
+            buf.extend_from_slice(compressed_data);
+        }
     }
     Ok(())
 }
@@ -218,6 +224,16 @@ fn decode_payload(tag: FrameTag, data: &[u8]) -> Result<Frame> {
             Ok(Frame::Delete { path })
         }
         FrameTag::EndOfTree => Ok(Frame::EndOfTree),
+        FrameTag::CompressedChunkData => {
+            let offset = read_u64(&mut cursor)?;
+            let uncompressed_length = read_u32(&mut cursor)?;
+            let mut hash = [0u8; 16];
+            cursor.read_exact(&mut hash)?;
+            let remaining = data.len() as u64 - cursor.position();
+            let mut compressed_data = vec![0u8; remaining as usize];
+            cursor.read_exact(&mut compressed_data)?;
+            Ok(Frame::CompressedChunkData { offset, uncompressed_length, hash, compressed_data })
+        }
     }
 }
 

@@ -4,6 +4,7 @@
 //! on modern x86-64 with AVX2. Falls back to portable implementation
 //! when AVX2/SSE4.2 are unavailable.
 
+pub mod blake3_hash;
 pub mod rolling;
 pub mod simd_detect;
 pub mod xxhash;
@@ -29,7 +30,7 @@ pub enum HashAlgo {
 pub fn hash(algo: HashAlgo, data: &[u8]) -> [u8; 16] {
     match algo {
         HashAlgo::Xxh128 => xxhash::xxh128(data),
-        HashAlgo::Blake3 => xxhash::xxh128(data), // FIXME: replace with blake3 once added
+        HashAlgo::Blake3 => blake3_hash::blake3_128(data),
     }
 }
 

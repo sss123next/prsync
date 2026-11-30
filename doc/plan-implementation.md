@@ -42,16 +42,16 @@ prsync/
 │   │
 │   ├── hash/                 # хеширование
 │   │   ├── mod.rs            # ✅
-│   │   ├── blake3_hash.rs    # ❌ (зависимость blake3 не добавлена)
+│   │   ├── blake3_hash.rs    # ✅ BLAKE3 (SIMD: SSE4.1/AVX2/AVX-512) — 128/256 bit
 │   │   ├── xxhash.rs         # ✅ xxh128 через xxhash-rust
 │   │   ├── rolling.rs        # ✅ rolling checksum (Adler-32)
 │   │   └── simd_detect.rs    # ✅ авто-детект AVX2/SSE4.2/AVX-512
 │   │
-│   ├── compress/             # ❌ сжатие (не реализовано)
-│   │   ├── mod.rs            # ❌
-│   │   ├── zstd_compress.rs  # ❌
-│   │   ├── lz4_compress.rs   # ❌
-│   │   └── zlib_compat.rs    # ❌
+│   ├── compress/             # ✅ сжатие (zstd, lz4, zlib)
+│   │   ├── mod.rs            # ✅ trait + factory + тесты
+│   │   ├── zstd_compress.rs  # ✅ zstd
+│   │   ├── lz4_compress.rs   # ✅ lz4
+│   │   └── zlib_compat.rs    # ✅ zlib/deflate
 │   │
 │   ├── transfer/             # сетевая передача
 │   │   ├── mod.rs            # ✅
@@ -89,7 +89,7 @@ prsync/
 │   │   ├── negotiate.rs      # ✅ авто-определение протокола (prsync/rsync)
 │   │   ├── protocol.rs       # ❌ rsync protocol 30-33
 │   │   ├── checksum_neg.rs   # ❌ согласование чексумм
-│   │   └── compress_neg.rs   # ❌ согласование сжатия
+│   │   └── compress_neg.rs   # 📝 согласование сжатия (Phase 2)
 │   │
 │   └── utils/                # ❌ утилиты (не реализованы)
 │       ├── mod.rs            # ❌
@@ -1223,8 +1223,8 @@ impl ProgressDisplay {
 
 **Итого:** ~6-8 недель до v1.0.0
 
-**Прогресс:** Фазы 0-2 завершены (60% архитектуры). Фаза 3: Step 22 (CLI parser, не начат), Step 24 (wire protocol, не начат) — остальное ✅. Фаза 4: Steps 30-32 ✅, Steps 33-34 (fuzz, CI) ❌.
-**Фактически реализовано:** 35 из 35 src-файлов, 6 benches, 133 теста.
+**Прогресс:** Фазы 0-2 завершены (60% архитектуры). Фаза 3: Step 22 (CLI parser, не начат), Step 24 (wire protocol, не начат) — остальное ✅. Фаза 4: Steps 30-32 ✅, Steps 33-34 (fuzz, CI) ❌. BLAKE3 + сжатие (zstd/lz4/zlib) ✅.
+**Фактически реализовано:** 37 из 37 src-файлов, 6 benches, 144 теста.
 
 ---
 
