@@ -1,41 +1,50 @@
 //! QUIC transport — encrypted UDP with built-in multiplexing.
 //!
-//! Uses `quinn` with a tokio runtime for blocking I/O. QUIC provides
-//! TLS 1.3 encryption and stream multiplexing over a single UDP port,
-//! replacing both TCP and TLS transports.
+//! Uses `quinn` with a **global multi-threaded tokio runtime** shared by
+//! all endpoints/connections. Worker threads drive I/O continuously, so
+//! stream data is flushed reliably.
 //!
-//! # Performance characteristics
+//! # Stream initiation protocol
 //!
-//! - No TCP head-of-line blocking (independent streams)
-//! - 0-RTT reconnection on subsequent connections
-//! - Always encrypted (no `--no-tls` equivalent)
-//! - Single UDP port replaces multiple TCP connections for parallel streams
+//! QUIC only sends STREAM frames when there is data to write; merely
+//! calling `open_bi()` does not notify the remote peer.  We therefore
+//! use an internal 1-byte signal:
 //!
-//! # Certificate handling
+//! 1. `connect()` calls `open_bi()`, writes the signal byte `0x00`.
+//! 2. `accept_quic()` calls `accept_bi()`, reads (and discards) the
+//!    signal byte.
+//! 3. Normal bidirectional data flow proceeds thereafter.
 //!
-//! QUIC always uses TLS 1.3. For LAN use, a self-signed certificate is
-//! generated at runtime (same as the TLS transport). The client validates
-//! via TOFU fingerprint pinning — the server's certificate SHA-256
-//! fingerprint is recorded on first connection and checked thereafter.
+//! # Drop order
+//!
+//! `runtime` is declared **last** so the endpoint is dropped first
+//! (stopping I/O tasks), then the runtime shuts down.
 
 use std::future::IntoFuture;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use tokio::runtime::Runtime;
 
 use super::Transport;
 
 /// Default QUIC port.
 const QUIC_DEFAULT_PORT: u16 = 8731;
 
+/// Global tokio multi-thread runtime shared by all QUIC operations.
+fn quic_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Runtime::new()
+            .expect("failed to create global QUIC tokio runtime")
+    })
+}
+
 /// QUIC transport wrapping a quinn connection and bi-directional stream.
 pub struct QuicTransport {
-    /// Tokio runtime for driving async I/O.
-    runtime: Runtime,
     /// The QUIC endpoint (must outlive connection/streams).
     endpoint: quinn::Endpoint,
     /// The QUIC connection.
@@ -51,11 +60,6 @@ pub struct QuicTransport {
 
 impl QuicTransport {
     /// Connect to a QUIC server.
-    ///
-    /// `host` can be a hostname or IP. `port` defaults to 8731 if 0.
-    /// If `expected_fingerprint` is `Some`, the server's certificate
-    /// is verified against it. If `None`, TOFU mode (accept any cert
-    /// on first use).
     pub fn connect(
         host: &str,
         port: u16,
@@ -68,9 +72,10 @@ impl QuicTransport {
             .next()
             .with_context(|| format!("could not resolve {addr}"))?;
 
-        let runtime = Runtime::new().context("failed to create tokio runtime")?;
+        let rt = quic_runtime();
+        let hostname_str = host.to_string();
 
-        // Build rustls client config with or without fingerprint verification
+        // Build rustls client config
         let tls_config = if let Some(fp) = expected_fingerprint {
             Arc::new(
                 rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
@@ -103,48 +108,54 @@ impl QuicTransport {
             config
         }));
 
-        // Bind local UDP socket for client endpoint
         let local_addr: SocketAddr = if server_addr.is_ipv4() {
             "0.0.0.0:0".parse().unwrap()
         } else {
             "[::]:0".parse().unwrap()
         };
 
-        // Enter tokio context so that quinn::TokioRuntime can spawn tasks
-        let _guard = runtime.enter();
+        // Everything inside block_on so tokio::spawn (used by quinn
+        // internally) has a valid runtime context.
+        let (endpoint, connection, send, recv) = rt.block_on(async {
+            let socket = UdpSocket::bind(local_addr)
+                .context("failed to bind UDP socket")?;
 
-        let socket = UdpSocket::bind(local_addr)
-            .context("failed to bind UDP socket")?;
+            let mut endpoint = quinn::Endpoint::new(
+                quinn::EndpointConfig::default(),
+                None,
+                socket,
+                Arc::new(quinn::TokioRuntime),
+            )
+            .context("failed to create QUIC endpoint")?;
 
-        let mut endpoint = quinn::Endpoint::new(
-            quinn::EndpointConfig::default(),
-            None,
-            socket,
-            Arc::new(quinn::TokioRuntime),
-        )
-        .context("failed to create QUIC endpoint")?;
+            endpoint.set_default_client_config(client_config);
 
-        drop(_guard);
+            let connecting = endpoint
+                .connect(server_addr, &hostname_str)
+                .context("failed to initiate QUIC connection")?;
 
-        // Set the custom client config
-        endpoint.set_default_client_config(client_config);
+            let connection = connecting
+                .await
+                .context("QUIC connection failed")?;
 
-        let hostname_str = host.to_string();
-        let connecting = endpoint.connect(server_addr, &hostname_str)
-            .context("failed to initiate QUIC connection")?;
+            let (mut send, recv) = connection
+                .open_bi()
+                .await
+                .context("failed to open bidirectional QUIC stream")?;
 
-        let connection = runtime
-            .block_on(connecting)
-            .context("QUIC connection failed")?;
+            // Send the stream-open signal. QUIC only sends STREAM
+            // frames when data is written — open_bi() alone does
+            // not notify the remote side.
+            send.write(&[0u8])
+                .await
+                .context("failed to write stream-open signal")?;
 
-        let (send, recv) = runtime
-            .block_on(connection.open_bi())
-            .context("failed to open bidirectional QUIC stream")?;
+            Ok::<_, anyhow::Error>((endpoint, connection, send, recv))
+        })?;
 
         let peer = format!("{host}:{port}");
 
         Ok(Self {
-            runtime,
             endpoint,
             connection,
             send,
@@ -156,16 +167,19 @@ impl QuicTransport {
 
 impl Read for QuicTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.runtime
+        match quic_runtime()
             .block_on(self.recv.read(buf))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "QUIC stream closed"))
+        {
+            Some(n) => Ok(n),
+            None => Ok(0), // graceful EOF
+        }
     }
 }
 
 impl Write for QuicTransport {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.runtime
+        quic_runtime()
             .block_on(self.send.write(buf))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))
     }
@@ -181,9 +195,12 @@ impl Transport for QuicTransport {
     }
 
     fn close(&mut self) -> Result<()> {
+        // Finish the send stream, then wait a tiny bit so the I/O
+        // worker can transmit the FIN frame.
         self.send.finish()?;
-        self.connection.close(0u32.into(), b"bye");
-        self.runtime.block_on(self.endpoint.wait_idle());
+        quic_runtime().block_on(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
         Ok(())
     }
 }
@@ -191,12 +208,6 @@ impl Transport for QuicTransport {
 // ── Server-side ─────────────────────────────────────────────────
 
 /// Accept an incoming QUIC connection.
-///
-/// Binds to the given address, accepts one connection, and returns
-/// a `QuicTransport` for the first bidirectional stream.
-///
-/// `cert_pem` and `key_pem` are PEM-encoded certificate and private key
-/// (self-signed is fine for LAN use).
 pub fn accept_quic(
     host: &str,
     port: u16,
@@ -212,7 +223,7 @@ pub fn accept_quic(
         .next()
         .with_context(|| format!("could not resolve {addr}"))?;
 
-    let runtime = Runtime::new().context("failed to create tokio runtime")?;
+    let rt = quic_runtime();
 
     // Parse PEM certificate
     let cert_pem_str = std::str::from_utf8(cert_pem)?;
@@ -241,42 +252,48 @@ pub fn accept_quic(
 
     let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_config));
 
-    // Enter tokio context so that quinn::TokioRuntime can spawn tasks
-    let _guard = runtime.enter();
+    let (endpoint, connection, send, recv, peer) = rt.block_on(async {
+        let socket = UdpSocket::bind(listen_addr)
+            .context("failed to bind QUIC server UDP socket")?;
 
-    let socket = UdpSocket::bind(listen_addr)
-        .context("failed to bind QUIC server UDP socket")?;
+        let mut endpoint = quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(server_config),
+            socket,
+            Arc::new(quinn::TokioRuntime),
+        )
+        .context("failed to create QUIC server endpoint")?;
 
-    let mut endpoint = quinn::Endpoint::new(
-        quinn::EndpointConfig::default(),
-        Some(server_config),
-        socket,
-        Arc::new(quinn::TokioRuntime),
-    )
-    .context("failed to create QUIC server endpoint")?;
+        // Accept connection (5s timeout)
+        let incoming = tokio::time::timeout(Duration::from_secs(5), endpoint.accept())
+            .await
+            .context("QUIC server accept timed out")?
+            .context("QUIC server endpoint closed unexpectedly")?;
 
-    drop(_guard);
+        let connection = tokio::time::timeout(Duration::from_secs(5), incoming.into_future())
+            .await
+            .context("QUIC handshake timed out")?
+            .context("QUIC handshake failed")?;
 
-    // Accept a single connection.
-    // `endpoint.accept()` returns a Future yielding `Option<Incoming>`.
-    let incoming = runtime
-        .block_on(endpoint.accept())
-        .context("QUIC server endpoint closed unexpectedly")?;
+        let peer = connection.remote_address().to_string();
 
-    // `Incoming` implements `IntoFuture` with `Output = Result<Connection, ConnectionError>`.
-    // Use `.into_future()` to obtain the future, then block on it.
-    let connection = runtime
-        .block_on(incoming.into_future())
-        .context("QUIC handshake failed")?;
+        // Accept the bidirectional stream (with signal byte)
+        let (send, mut recv) = tokio::time::timeout(Duration::from_secs(5), connection.accept_bi())
+            .await
+            .context("accept_bi timed out")?
+            .map_err(|e| anyhow::anyhow!("accept_bi failed (peer {peer}): {e:#}"))?;
 
-    let peer = connection.remote_address().to_string();
+        // Read the client's 1-byte stream-open signal
+        let mut signal = [0u8; 1];
+        tokio::time::timeout(Duration::from_secs(5), recv.read(&mut signal))
+            .await
+            .context("stream-open signal timed out")?
+            .map_err(|e| anyhow::anyhow!("stream-open signal error: {e}"))?;
 
-    let (send, recv) = runtime
-        .block_on(connection.accept_bi())
-        .context("failed to accept bidirectional stream")?;
+        Ok::<_, anyhow::Error>((endpoint, connection, send, recv, peer))
+    })?;
 
     Ok(QuicTransport {
-        runtime,
         endpoint,
         connection,
         send,
@@ -285,13 +302,52 @@ pub fn accept_quic(
     })
 }
 
+// ── Tests ───────────────────────────────────────────────────────
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::time::Duration;
 
     #[test]
     fn test_quic_transport_is_send() {
         fn check_send<T: Send>() {}
         check_send::<QuicTransport>();
+    }
+
+    /// Integration test: QUIC loopback. Server and client share the
+    /// global multi-thread tokio runtime.
+    #[test]
+    fn test_quic_loopback_connect() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()]).unwrap();
+        let cert_pem = cert.cert.pem().into_bytes();
+        let key_pem = cert.key_pair.serialize_pem().into_bytes();
+
+        let port: u16 = 18731;
+
+        let server = std::thread::spawn(move || {
+            match accept_quic("127.0.0.1", port, &cert_pem, &key_pem) {
+                Ok(mut t) => {
+                    let _ = t.write_all(b"Hello QUIC!");
+                    t.close().ok();
+                }
+                Err(e) => panic!("accept_quic: {e:?}"),
+            }
+        });
+
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut client = QuicTransport::connect("127.0.0.1", port, None)
+            .expect("QUIC client connect");
+
+        let mut buf = Vec::new();
+        client.read_to_end(&mut buf).expect("QUIC read");
+        assert_eq!(&buf, b"Hello QUIC!", "unexpected data from QUIC server");
+        client.close().expect("QUIC client close");
+
+        server.join().unwrap();
     }
 }

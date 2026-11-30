@@ -29,7 +29,7 @@ pub enum FrameTag {
     Symlink = 0x0F,
     Delete = 0x10,
     EndOfTree = 0x11,
-    /// Chunk data compressed with zstd/lz4/zlib.
+    /// Chunk data compressed with zstd/lz4.
     CompressedChunkData = 0x12,
 }
 
@@ -168,7 +168,7 @@ pub enum Frame {
     },
     /// End of directory tree marker.
     EndOfTree,
-    /// Chunk data compressed with zstd/lz4/zlib.
+    /// Chunk data compressed with zstd/lz4.
     CompressedChunkData {
         offset: u64,
         /// Uncompressed chunk length.

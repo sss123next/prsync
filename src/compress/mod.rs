@@ -1,8 +1,7 @@
 //! Compression algorithms for transfer.
 //!
-//! Provides zstd, lz4, and zlib (deflate) compression with a common
-//! `Compressor` trait. Used by the transfer pipeline when `--compress`
-//! is set.
+//! Provides zstd and lz4 compression with a common `Compressor`
+//! trait. Used by the transfer pipeline when `--compress` is set.
 //!
 //! # Integration
 //!
@@ -13,7 +12,6 @@
 //! ```
 
 pub mod lz4_compress;
-pub mod zlib_compat;
 pub mod zstd_compress;
 
 use std::fmt;
@@ -25,8 +23,6 @@ pub enum CompressionAlgo {
     Zstd,
     /// LZ4 — fastest compression/decompression, lower ratio.
     Lz4,
-    /// Zlib (Deflate) — rsync-compatible.
-    Zlib,
 }
 
 impl CompressionAlgo {
@@ -36,7 +32,6 @@ impl CompressionAlgo {
         match s.to_lowercase().as_str() {
             "zstd" | "zstandard" => Some(Self::Zstd),
             "lz4" => Some(Self::Lz4),
-            "zlib" | "deflate" => Some(Self::Zlib),
             _ => None,
         }
     }
@@ -47,7 +42,6 @@ impl fmt::Display for CompressionAlgo {
         match self {
             Self::Zstd => write!(f, "zstd"),
             Self::Lz4 => write!(f, "lz4"),
-            Self::Zlib => write!(f, "zlib"),
         }
     }
 }
@@ -56,7 +50,7 @@ impl fmt::Display for CompressionAlgo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompressionLevel {
     pub algo: CompressionAlgo,
-    /// Raw level (1-19 for zstd, 1-12 for lz4, 1-9 for zlib).
+    /// Raw level (1-19 for zstd, 1-12 for lz4).
     pub level: u8,
 }
 
@@ -67,7 +61,6 @@ impl CompressionLevel {
         let max = match algo {
             CompressionAlgo::Zstd => 19,
             CompressionAlgo::Lz4 => 12,
-            CompressionAlgo::Zlib => 9,
         };
         Self {
             algo,
@@ -95,7 +88,6 @@ pub fn create_compressor(algo: CompressionAlgo, level: CompressionLevel) -> Box<
     match algo {
         CompressionAlgo::Zstd => Box::new(zstd_compress::ZstdCompressor::new(level.level)),
         CompressionAlgo::Lz4 => Box::new(lz4_compress::Lz4Compressor::new(level.level)),
-        CompressionAlgo::Zlib => Box::new(zlib_compat::ZlibCompressor::new(level.level)),
     }
 }
 
@@ -108,7 +100,6 @@ mod tests {
         assert_eq!(CompressionAlgo::from_str("zstd"), Some(CompressionAlgo::Zstd));
         assert_eq!(CompressionAlgo::from_str("ZSTD"), Some(CompressionAlgo::Zstd));
         assert_eq!(CompressionAlgo::from_str("lz4"), Some(CompressionAlgo::Lz4));
-        assert_eq!(CompressionAlgo::from_str("zlib"), Some(CompressionAlgo::Zlib));
         assert_eq!(CompressionAlgo::from_str("unknown"), None);
     }
 
@@ -128,11 +119,13 @@ mod tests {
             CompressionAlgo::Zstd,
             CompressionLevel::clamp(CompressionAlgo::Zstd, 3),
         );
-        // Use repetitive data that compresses well at zstd level 3
-        let data = b"Hello, World! This is a test of zstd compression. Hello, World! This is a test of zstd compression. Hello, World! This is a test of zstd compression. Hello, World! This is a test of zstd compression.";
+        let data = b"Hello, World! This is a test of zstd compression. \
+                     Hello, World! This is a test of zstd compression. \
+                     Hello, World! This is a test of zstd compression. \
+                     Hello, World! This is a test of zstd compression.";
         let compressed = compressor.compress(data);
-        assert!(compressed.len() < data.len(), "compressed length {} >= original {}", compressed.len(), data.len());
-
+        assert!(compressed.len() < data.len(),
+            "compressed {} >= original {}", compressed.len(), data.len());
         let decompressed = compressor.decompress(&compressed).unwrap();
         assert_eq!(decompressed, data);
     }
@@ -144,18 +137,6 @@ mod tests {
             CompressionLevel::clamp(CompressionAlgo::Lz4, 1),
         );
         let data = b"Hello, World! This is a test of lz4 compression.";
-        let compressed = compressor.compress(data);
-        let decompressed = compressor.decompress(&compressed).unwrap();
-        assert_eq!(decompressed, data);
-    }
-
-    #[test]
-    fn test_zlib_roundtrip() {
-        let compressor = create_compressor(
-            CompressionAlgo::Zlib,
-            CompressionLevel::clamp(CompressionAlgo::Zlib, 6),
-        );
-        let data = b"Hello, World! This is a test of zlib compression.";
         let compressed = compressor.compress(data);
         let decompressed = compressor.decompress(&compressed).unwrap();
         assert_eq!(decompressed, data);

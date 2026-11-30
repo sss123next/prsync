@@ -148,17 +148,15 @@ fn measure_tls(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
 
 fn measure_quic(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
     let d = Arc::new(data.to_vec());
-    let base_port: u16 = 19031;
 
-    for _ in 0..WARMUP {
-        let port = base_port;
+    for i in 0..WARMUP {
+        let port: u16 = 19031 + i as u16;
         let d = Arc::clone(&d);
         let cert = cert.to_vec();
         let key = key.to_vec();
         let s = thread::spawn(move || {
             if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key) {
                 let _ = t.write_all(&d);
-                let _ = t.flush();
                 t.close().ok();
             }
         });
@@ -169,15 +167,14 @@ fn measure_quic(data: &[u8], cert: &[u8], key: &[u8]) -> f64 {
     }
 
     let start = Instant::now();
-    for _ in 0..SAMPLES {
-        let port = base_port;
+    for i in 0..SAMPLES {
+        let port: u16 = (19031 + WARMUP) as u16 + i as u16;
         let d = Arc::clone(&d);
         let cert = cert.to_vec();
         let key = key.to_vec();
         let s = thread::spawn(move || {
             if let Ok(mut t) = prsync::transfer::transport::quic::accept_quic("127.0.0.1", port, &cert, &key) {
                 let _ = t.write_all(&d);
-                let _ = t.flush();
                 t.close().ok();
             }
         });
@@ -211,14 +208,9 @@ fn main() {
     let tls = measure_tls(&data, &cert, &key);
     println!("  TLS  loopback: {:.0} MB/s ({:.2} Gbps)", tls, tls * 8.0 / 1000.0);
 
-    // QUIC (try/catch — runtime threading is fragile in bench harness)
-    let quic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        measure_quic(&data, &cert, &key)
-    }));
-    match quic {
-        Ok(mbps) => println!("  QUIC loopback: {:.0} MB/s ({:.2} Gbps)", mbps, mbps * 8.0 / 1000.0),
-        Err(_) => println!("  QUIC loopback: N/A (runtime threading limitation)"),
-    }
+    // QUIC (loopback)
+    let quic = measure_quic(&data, &cert, &key);
+    println!("  QUIC loopback: {:.0} MB/s ({:.2} Gbps)", quic, quic * 8.0 / 1000.0);
 
     println!();
     println!("═══ Relative (TCP = 1.0) ═══");

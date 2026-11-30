@@ -53,7 +53,6 @@ const KEY_COMBOS: &[Combo] = &[
     Combo { algo: CompressionAlgo::Zstd, level: 3, name: "zstd_l3" },
     Combo { algo: CompressionAlgo::Lz4,  level: 1, name: "lz4_l1" },
     Combo { algo: CompressionAlgo::Lz4,  level: 6, name: "lz4_l6" },
-    Combo { algo: CompressionAlgo::Zlib, level: 6, name: "zlib_l6" },
 ];
 
 // ── Custom measurement benchmark ────────────────────────────────

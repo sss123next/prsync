@@ -109,11 +109,11 @@ pub struct Args {
     #[arg(long, default_value = "xxh128")]
     pub checksum: String,
 
-    /// Compression algorithm: zstd, lz4, zlib (default: lz4 — fastest)
+    /// Compression algorithm: zstd, lz4 (default: lz4 — fastest)
     #[arg(long = "compress-choice", default_value = "lz4")]
     pub compress_choice: String,
 
-    /// Compression level (1-19 for zstd, 1-12 for lz4, 1-9 for zlib)
+    /// Compression level (1-19 for zstd, 1-12 for lz4)
     #[arg(long, default_value = "3")]
     pub compress_level: u8,
 
