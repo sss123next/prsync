@@ -2,7 +2,7 @@
 //! files, requests missing chunks, and reconstructs files.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,6 +16,7 @@ use crate::transfer::proto::codec::{decode_frame, encode_frame};
 use crate::transfer::proto::frame::{FileInfo, Frame};
 use crate::transfer::proto::manifest::find_missing_chunks;
 use crate::transfer::transport::Transport;
+use crate::transfer::workpool::WorkPool;
 
 use super::pipeline::SyncStats;
 
@@ -391,7 +392,8 @@ pub fn receive_file_parallel(
         PositionalWriter::new(&full_dest, manifest.size)?
     };
 
-    // Create shared decompressor if compression is enabled
+    // Create shared decompressor if compression is enabled.
+    // Not wrapped in Arc — see comment below for why.
     let compressor: Option<Box<dyn Compressor + Sync>> = if compress {
         Some(compress::create_compressor(
             compress_algo,
@@ -400,24 +402,42 @@ pub fn receive_file_parallel(
     } else {
         None
     };
+    // The compressor is used by connection threads (via & reference in scope)
+    // for the inline no-compress path.  Pool tasks create their own compressor
+    // (stateless, cheap to construct) to avoid lifetime / Sized issues with
+    // `Arc<dyn Compressor>`.
 
-    // Shared byte counter (atomically updated by all data threads)
+    // ── Work pool for CPU-bound decompression ──────────────────
+    let num_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let pool = WorkPool::new(num_workers);
+    let pool_ref = &pool;
+    // ─────────────────────────────────────────────────────────────
+
+    // Shared byte counter + pending-task counter
     let bytes_sent = Arc::new(AtomicU64::new(0));
+    let pending = Arc::new(AtomicUsize::new(0));
+
+    // Wrap writer in Arc so pool tasks can access it with 'static lifetime.
+    // `write_at_pwrite(&self)` is thread-safe (pwrite64 syscall).
+    let writer = Arc::new(writer);
 
     // ── Parallel receive via thread::scope ──────────────────────
     // Each data transport runs on its own OS thread.  Shared resources
-    // (`writer`, `compressor`, `dest_path`) are borrowed via references
-    // which are `Copy` in the `move` closure.  `write_at_pwrite` on
-    // `&PositionalWriter` is thread-safe (uses `pwrite64`).
+    // (`writer`, `compressor`, `dest_path`) are borrowed via Arc or
+    // references (Copy in move closures).
     let num_data = data_transports.len();
-    let writer_ref = &writer;
-    let comp_ref = &compressor;
     let dest_str = full_dest.display().to_string();
     let dest_ref = &dest_str; // &String — Copy in move closure
     let results: Vec<Result<usize>> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(num_data);
         for mut transport in data_transports {
             let bytes_ref = Arc::clone(&bytes_sent);
+            let pending_ref = Arc::clone(&pending);
+            let writer_arc = Arc::clone(&writer);
+            // Only borrow compressor for the no-compress path in this thread
+            let comp_ref = &compressor;
             let handle = s.spawn(move || {
                 let mut count = 0usize;
                 let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
@@ -454,11 +474,12 @@ pub fn receive_file_parallel(
                     let tag = recv_buf[0];
                     match tag {
                         0x04 => {
+                            // Uncompressed: write directly (fast path)
                             let offset = u64::from_le_bytes(
                                 recv_buf[1..9].try_into().unwrap(),
                             );
                             let data = &recv_buf[29..];
-                            writer_ref
+                            writer_arc
                                 .write_at_pwrite(offset, data)
                                 .with_context(|| {
                                     format!("pwrite failed at offset {offset} in {dest_ref}")
@@ -467,42 +488,54 @@ pub fn receive_file_parallel(
                             count += 1;
                         }
                         0x12 => {
+                            // Compressed: offload decompress + write to work pool.
+                            // Compressor is stateless and cheap to create per task.
                             let offset = u64::from_le_bytes(
                                 recv_buf[1..9].try_into().unwrap(),
                             );
                             let uncompressed_length = u32::from_le_bytes(
                                 recv_buf[9..13].try_into().unwrap(),
                             );
-                            let compressed = &recv_buf[29..];
-                            if let Some(ref c) = *comp_ref {
-                                let decompressed = c
-                                    .decompress(compressed)
-                                    .with_context(|| {
-                                        format!(
-                                            "decompression failed at offset {offset} in {dest_ref}"
-                                        )
-                                    })?;
-                                if decompressed.len() != uncompressed_length as usize {
-                                    anyhow::bail!(
-                                        "decompressed size mismatch at offset {offset}: \
-                                         expected {uncompressed_length}, got {}",
-                                        decompressed.len(),
+                            // Copy compressed data into owned Vec for 'static lifetime
+                            let compressed = recv_buf[29..].to_vec();
+                            let compressed_len = compressed.len();
+                            let w = Arc::clone(&writer_arc);
+                            let p = Arc::clone(&pending_ref);
+                            let algo = compress_algo;
+                            let level = compress_level;
+
+                            p.fetch_add(1, Ordering::Release);
+                            pool_ref
+                                .execute_async(move || {
+                                    let comp = compress::create_compressor(
+                                        algo,
+                                        CompressionLevel::clamp(algo, level),
                                     );
-                                }
-                                writer_ref
-                                    .write_at_pwrite(offset, &decompressed)
-                                    .with_context(|| {
-                                        format!(
-                                            "pwrite failed at offset {offset} in {dest_ref}"
-                                        )
-                                    })?;
-                                bytes_ref.fetch_add(compressed.len() as u64, Ordering::Relaxed);
-                                count += 1;
-                            } else {
-                                anyhow::bail!(
-                                    "received compressed data but compressor not configured"
-                                );
-                            }
+                                    let decompressed = match comp.decompress(&compressed) {
+                                        Some(d) => d,
+                                        None => {
+                                            eprintln!("decompression failed at offset {offset}");
+                                            p.fetch_sub(1, Ordering::Release);
+                                            return;
+                                        }
+                                    };
+                                    if decompressed.len() != uncompressed_length as usize {
+                                        eprintln!(
+                                            "decompressed size mismatch at offset {offset}: \
+                                             expected {uncompressed_length}, got {}",
+                                            decompressed.len(),
+                                        );
+                                        p.fetch_sub(1, Ordering::Release);
+                                        return;
+                                    }
+                                    if let Err(e) = w.write_at_pwrite(offset, &decompressed) {
+                                        eprintln!("pwrite failed at offset {offset}: {e}");
+                                    }
+                                    p.fetch_sub(1, Ordering::Release);
+                                })
+                                .context("decompress pool submit failed")?;
+                            bytes_ref.fetch_add(compressed_len as u64, Ordering::Relaxed);
+                            count += 1;
                         }
                         _ => {
                             anyhow::bail!("unexpected frame tag: 0x{tag:02x}");
@@ -516,11 +549,16 @@ pub fn receive_file_parallel(
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
 
-    // Check for errors
+    // Check for errors in reader threads
     let mut total_chunks_received = 0usize;
     for r in &results {
         let count = r.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
         total_chunks_received += count;
+    }
+
+    // Wait for all in-flight decompress tasks to complete
+    while pending.load(Ordering::Acquire) > 0 {
+        std::thread::yield_now();
     }
 
     if total_chunks_received != total_chunks {
@@ -531,7 +569,10 @@ pub fn receive_file_parallel(
         );
     }
 
-    writer
+    // Recover the PositionalWriter from Arc for finalize.
+    // All pool tasks have completed (pending == 0), so only our Arc ref remains.
+    Arc::into_inner(writer)
+        .expect("all pool tasks completed")
         .finalize()
         .with_context(|| format!("failed to fsync: {}", full_dest.display()))?;
 

@@ -1,9 +1,8 @@
 //! Sending engine — orchestrates file scan, manifest exchange,
 //! and chunk transfer over one or more parallel transport streams.
 
-use std::io::{IoSlice, Write};
+use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -332,20 +331,10 @@ pub fn send_file_parallel(
         slices
     };
 
-    // Create shared compressor if compression is enabled.
-    // Wrapped in Arc for shared ownership across pool tasks.
-    let compressor: Option<Arc<dyn Compressor + Sync>> = if compress {
-        Some(Arc::new(compress::create_compressor(
-            compress_algo,
-            CompressionLevel::clamp(compress_algo, compress_level),
-        )))
-    } else {
-        None
-    };
-
     // ── Work pool for CPU-bound compression ────────────────────
     // Created even when compression is disabled (harmless, unused)
     // to keep the code path uniform.  Size = available parallelism.
+    // Pool tasks create their own compressor (stateless, cheap).
     let num_workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
@@ -363,7 +352,6 @@ pub fn send_file_parallel(
     let results: Vec<Result<u64>> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(num_data);
         for (mut stream, chunk_hashes) in data_streams.into_iter().zip(chunk_slices) {
-            let comp_clone = compressor.clone(); // Option<Arc<...>>
             let handle = s.spawn(move || {
                 let mut bytes = 0u64;
                 for hash in chunk_hashes {
@@ -375,13 +363,20 @@ pub fn send_file_parallel(
                     let end = start + info.length as usize;
                     let data = &src[start..end];
 
-                    if let Some(ref comp_arc) = comp_clone {
+                    if compress {
                         // Offload compression to the shared work pool.
-                        // Copy chunk data to owned Vec for 'static lifetime.
+                        // Compressor is stateless — create per task.
                         let chunk_owned = data.to_vec();
-                        let c = Arc::clone(comp_arc); // Arc<dyn Compressor + Sync>
+                        let algo = compress_algo;
+                        let level = compress_level;
                         let rx = pool_ref
-                            .execute(move || c.compress(&chunk_owned))
+                            .execute(move || {
+                                let comp = compress::create_compressor(
+                                    algo,
+                                    CompressionLevel::clamp(algo, level),
+                                );
+                                comp.compress(&chunk_owned)
+                            })
                             .context("compress pool submit failed")?;
                         let compressed = rx.recv().context("compress pool result failed")?;
                         let frame_len = 1 + 8 + 4 + 16 + compressed.len();
