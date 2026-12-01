@@ -98,6 +98,16 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // ── Benchmark validation (Phase 4) ─────────────────────────────
+    if args.bench_validate {
+        eprintln!("prsync: running phase 4 validation...");
+        if let Err(e) = prsync::bench_suite::validation::run_phase4(true) {
+            eprintln!("prsync: validation error: {e:#}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
     // ── Determine mode from source/dest paths ───────────────────
     let source_is_remote = is_remote_path(&args.source);
     let dest_is_remote = is_remote_path(&args.dest);

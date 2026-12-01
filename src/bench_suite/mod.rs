@@ -13,6 +13,7 @@
 pub mod runner;
 pub mod report;
 pub mod profile;
+pub mod validation;
 
 use std::time::{Duration, Instant};
 use std::path::Path;

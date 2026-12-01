@@ -242,6 +242,11 @@ pub struct Args {
     /// lossy, max-compress, local-nvme.  Implies --bench-suite.
     #[arg(long)]
     pub bench_profile: Option<String>,
+
+    /// Run roundtrip validation for all transport/compression/hash
+    /// combinations.  Verifies file integrity after each transfer.
+    #[arg(long)]
+    pub bench_validate: bool,
 }
 
 /// Network performance profile — presets for LAN / Internet / Lossy links.
