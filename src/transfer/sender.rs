@@ -3,6 +3,7 @@
 
 use std::io::{IoSlice, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -13,6 +14,7 @@ use crate::transfer::proto::codec::{decode_frame, encode_frame};
 use crate::transfer::proto::frame::{ChunkInfo, Frame};
 use crate::transfer::proto::manifest::build_file_manifest;
 use crate::transfer::transport::{ConnType, Transport, TransportConfig};
+use crate::transfer::workpool::WorkPool;
 
 use super::pipeline::SyncStats;
 
@@ -330,29 +332,38 @@ pub fn send_file_parallel(
         slices
     };
 
-    // Create shared compressor if compression is enabled
-    // `+ Sync` so multiple threads can call `compress(&self)` concurrently.
-    let compressor: Option<Box<dyn Compressor + Sync>> = if compress {
-        Some(compress::create_compressor(
+    // Create shared compressor if compression is enabled.
+    // Wrapped in Arc for shared ownership across pool tasks.
+    let compressor: Option<Arc<dyn Compressor + Sync>> = if compress {
+        Some(Arc::new(compress::create_compressor(
             compress_algo,
             CompressionLevel::clamp(compress_algo, compress_level),
-        ))
+        )))
     } else {
         None
     };
 
+    // ── Work pool for CPU-bound compression ────────────────────
+    // Created even when compression is disabled (harmless, unused)
+    // to keep the code path uniform.  Size = available parallelism.
+    let num_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let pool = WorkPool::new(num_workers);
+    // ─────────────────────────────────────────────────────────────
+
     // ── Parallel send via thread::scope ─────────────────────────
     // Each data stream runs on its own OS thread.  `stream` and
     // `chunk_hashes` are moved into the closure; shared read-only data
-    // (`src_data`, `hash_to_chunk`, `compressor`) is borrowed via
-    // references (which are `Copy` in the `move` closure).
+    // (`src_data`, `hash_to_chunk`) is borrowed via references (Copy).
     let num_data = data_streams.len();
-    let src = &src_data[..]; // `&[u8]` — Copy
+    let src = &src_data[..];    // `&[u8]` — Copy
     let hash_map = &hash_to_chunk;
-    let comp = &compressor;
+    let pool_ref = &pool;       // `&WorkPool` — Copy
     let results: Vec<Result<u64>> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(num_data);
         for (mut stream, chunk_hashes) in data_streams.into_iter().zip(chunk_slices) {
+            let comp_clone = compressor.clone(); // Option<Arc<...>>
             let handle = s.spawn(move || {
                 let mut bytes = 0u64;
                 for hash in chunk_hashes {
@@ -364,8 +375,15 @@ pub fn send_file_parallel(
                     let end = start + info.length as usize;
                     let data = &src[start..end];
 
-                    if let Some(ref c) = *comp {
-                        let compressed = c.compress(data);
+                    if let Some(ref comp_arc) = comp_clone {
+                        // Offload compression to the shared work pool.
+                        // Copy chunk data to owned Vec for 'static lifetime.
+                        let chunk_owned = data.to_vec();
+                        let c = Arc::clone(comp_arc); // Arc<dyn Compressor + Sync>
+                        let rx = pool_ref
+                            .execute(move || c.compress(&chunk_owned))
+                            .context("compress pool submit failed")?;
+                        let compressed = rx.recv().context("compress pool result failed")?;
                         let frame_len = 1 + 8 + 4 + 16 + compressed.len();
                         bytes += compressed.len() as u64;
 
