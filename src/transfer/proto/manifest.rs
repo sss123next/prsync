@@ -47,19 +47,20 @@ pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
     let mode = mode_from_metadata(&metadata);
 
     let chunker = Chunker::new(file_size, target_size);
-    let raw_chunks = chunker.chunk_all(data);
+    let mut raw_chunks = chunker.chunk_all(data);
 
-    let mut chunks: Vec<ChunkInfo> = Vec::with_capacity(raw_chunks.len());
-    for c in raw_chunks {
-        let start = c.offset as usize;
-        let end = start + c.length as usize;
-        let hash = hash::hash_default(&data[start..end]);
-        chunks.push(ChunkInfo {
+    // Hash all chunks in parallel using rayon — embarrassingly parallel.
+    hash::hash_chunks_parallel(&mut raw_chunks, data);
+
+    // Convert scanner Chunks to protocol ChunkInfos (same fields).
+    let chunks: Vec<ChunkInfo> = raw_chunks
+        .into_iter()
+        .map(|c| ChunkInfo {
             offset: c.offset,
             length: c.length,
-            hash,
-        });
-    }
+            hash: c.hash,
+        })
+        .collect();
 
     Ok(FileInfo {
         path: path.to_string_lossy().to_string(),
