@@ -1,0 +1,3409 @@
+{
+  "date": "2026-12-01 04:59:01",
+  "commit": "74f4f0d",
+  "system": "sss-desktop — 7.3.5 x86_64 — AMD Ryzen 9 5950X 16-Core Processor (6 CPUs)",
+  "results": [
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 307.26181173576214,
+      "throughput_gbps": 2.458094493886097,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 208291423
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 3775.0359350979306,
+      "throughput_gbps": 30.200287480783444,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 16953481
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 281.2265033059406,
+      "throughput_gbps": 2.2498120264475245,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 227574568
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 303.00022824912503,
+      "throughput_gbps": 2.4240018259930003,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 211220963
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 3944.099537733046,
+      "throughput_gbps": 31.55279630186437,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 16226771
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 279.6971130245239,
+      "throughput_gbps": 2.237576904196191,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 228818951
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 311.3760025686963,
+      "throughput_gbps": 2.4910080205495704,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 205539282
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 3808.723524164268,
+      "throughput_gbps": 30.469788193314145,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 16803530
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 240.06604997249408,
+      "throughput_gbps": 1.9205283997799527,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 266593298
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 212.52567484489595,
+      "throughput_gbps": 1.7002053987591677,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 301140086
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 4003.1472243084104,
+      "throughput_gbps": 32.02517779446728,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 15987421
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 247.97432197998788,
+      "throughput_gbps": 1.983794575839903,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 258091239
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 205.51984097054535,
+      "throughput_gbps": 1.6441587277643628,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 311405457
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 3241.2560029074066,
+      "throughput_gbps": 25.930048023259253,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 19745432
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 259.53769394075834,
+      "throughput_gbps": 2.0763015515260665,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 246592312
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 203.81057368874153,
+      "throughput_gbps": 1.6304845895099322,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 314017074
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 3536.7549521753363,
+      "throughput_gbps": 28.29403961740269,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 18095684
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 254.8777416984617,
+      "throughput_gbps": 2.039021933587694,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 251100781
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 225.532397229845,
+      "throughput_gbps": 1.80425917783876,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 284902351
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.6778363665343063,
+      "throughput_gbps": 0.005422690932274451,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 381066573
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 188.64252557566587,
+      "throughput_gbps": 1.509140204605327,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 340616354
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 302.1740096526008,
+      "throughput_gbps": 2.417392077220806,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 212641419
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7770206457792136,
+      "throughput_gbps": 0.006216165166233709,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 332424605
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 189.93132899282594,
+      "throughput_gbps": 1.5194506319426075,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 338305058
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 262.62335985320954,
+      "throughput_gbps": 2.1009868788256765,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 244664870
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7568932230136618,
+      "throughput_gbps": 0.0060551457841092945,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 341264492
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 188.64252557566587,
+      "throughput_gbps": 1.509140204605327,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 340616354
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 195.38476866049794,
+      "throughput_gbps": 1.5630781492839836,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 328862432
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7862878188875656,
+      "throughput_gbps": 0.006290302551100525,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 328506655
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 271.15142593329097,
+      "throughput_gbps": 2.1692114074663276,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 236969911
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 208.5657392419444,
+      "throughput_gbps": 1.6685259139355553,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 308078932
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.8091176971902122,
+      "throughput_gbps": 0.006472941577521697,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 319237587
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 269.3984301249644,
+      "throughput_gbps": 2.155187440999715,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 238511892
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 303.72385942856505,
+      "throughput_gbps": 2.4297908754285205,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 211556347
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.814235411004791,
+      "throughput_gbps": 0.006513883288038328,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 317231083
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 277.17507764293106,
+      "throughput_gbps": 2.2174006211434483,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 231820010
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 296.67060639701896,
+      "throughput_gbps": 2.373364851176152,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 215751572
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.22263240671689855,
+      "throughput_gbps": 0.0017810592537351884,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 48250781
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 269.34266354566296,
+      "throughput_gbps": 2.1547413083653035,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 237642214
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 294.4871573444376,
+      "throughput_gbps": 2.3558972587555007,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 217351243
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.22565307854264263,
+      "throughput_gbps": 0.001805224628341141,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 47604879
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 271.5310008921483,
+      "throughput_gbps": 2.1722480071371866,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 235726995
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 293.6119892363689,
+      "throughput_gbps": 2.348895913890951,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 217999101
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.1510464253797211,
+      "throughput_gbps": 0.0012083714030377687,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 71118449
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 189.34843340298494,
+      "throughput_gbps": 1.5147874672238795,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 338039168
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 212.21340542965825,
+      "throughput_gbps": 1.697707243437266,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 301616901
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.20833812940333774,
+      "throughput_gbps": 0.0016667050352267019,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 51561313
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 200.81204256846607,
+      "throughput_gbps": 1.6064963405477286,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 318741775
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 219.70936095361262,
+      "throughput_gbps": 1.757674887628901,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 291326457
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.1884113683983068,
+      "throughput_gbps": 0.0015072909471864544,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 57014540
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 213.59156326649904,
+      "throughput_gbps": 1.7087325061319922,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 299670951
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 289.1250052927685,
+      "throughput_gbps": 2.3130000423421477,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 221382269
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.2220859139102765,
+      "throughput_gbps": 0.001776687311282212,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 48369513
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tcp",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 214.8632648228833,
+      "throughput_gbps": 1.7189061185830665,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 297897302
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 195.0423667981622,
+      "throughput_gbps": 1.5603389343852976,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 328133836
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 1281.3212728701583,
+      "throughput_gbps": 10.250570182961265,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 49948441
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 237.2530014145061,
+      "throughput_gbps": 1.8980240113160487,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 269754227
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 191.8131613212045,
+      "throughput_gbps": 1.534505290569636,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 333658022
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 1137.70201188024,
+      "throughput_gbps": 9.10161609504192,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 56253746
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 205.48864010636092,
+      "throughput_gbps": 1.6439091208508874,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 311452740
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 219.90012273862789,
+      "throughput_gbps": 1.759200981909023,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 291041220
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 1349.7228491755154,
+      "throughput_gbps": 10.797782793404123,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 47417142
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 236.86155771337258,
+      "throughput_gbps": 1.8948924617069807,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 270200030
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 256.6675810850286,
+      "throughput_gbps": 2.0533406486802286,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 249349761
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 1308.7457630889608,
+      "throughput_gbps": 10.469966104711686,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 48901782
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 203.65099845995616,
+      "throughput_gbps": 1.6292079876796492,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 314263129
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 251.6150204951836,
+      "throughput_gbps": 2.0129201639614687,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 254356834
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 1364.3284017764665,
+      "throughput_gbps": 10.914627214211732,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 46909527
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 224.20866506304458,
+      "throughput_gbps": 1.7936693205043566,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 285448379
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 267.30286530628666,
+      "throughput_gbps": 2.1384229224502933,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 239428784
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 1422.8814273777327,
+      "throughput_gbps": 11.383051419021863,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 44979152
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 242.63281381869396,
+      "throughput_gbps": 1.9410625105495516,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 263773061
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 265.9726372733327,
+      "throughput_gbps": 2.1277810981866616,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 241583912
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7581926177735,
+      "throughput_gbps": 0.006065540942188,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 340679631
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 242.5054618435874,
+      "throughput_gbps": 1.9400436947486992,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 264961988
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 246.19561949386255,
+      "throughput_gbps": 1.9695649559509003,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 260990469
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.5844020273100672,
+      "throughput_gbps": 0.004675216218480538,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 441991590
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 198.850731916552,
+      "throughput_gbps": 1.590805855332416,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 323130464
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 217.57436619882654,
+      "throughput_gbps": 1.7405949295906122,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 295322980
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7109517588377237,
+      "throughput_gbps": 0.00568761407070179,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 363316889
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 214.5283077427469,
+      "throughput_gbps": 1.7162264619419751,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 299516320
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 221.22739653821864,
+      "throughput_gbps": 1.769819172305749,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 290446442
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.6795005900167591,
+      "throughput_gbps": 0.0054360047201340725,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 380133270
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 235.367405437601,
+      "throughput_gbps": 1.882939243500808,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 272997568
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 259.19305059151577,
+      "throughput_gbps": 2.073544404732126,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 247902905
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7542237622012261,
+      "throughput_gbps": 0.006033790097609809,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 342472346
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 244.87194157566395,
+      "throughput_gbps": 1.9589755326053115,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 262401355
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 267.69965326394936,
+      "throughput_gbps": 2.1415972261115948,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 240025377
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7494063772171866,
+      "throughput_gbps": 0.005995251017737493,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 344673850
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 242.34448360619714,
+      "throughput_gbps": 1.9387558688495772,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 265137990
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 250.19712724066164,
+      "throughput_gbps": 2.001577017925293,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 255826877
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.1914038932960629,
+      "throughput_gbps": 0.0015312311463685031,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 56123140
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 194.86928392391386,
+      "throughput_gbps": 1.558954271391311,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 328462165
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 198.8727137116461,
+      "throughput_gbps": 1.5909817096931689,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 321849833
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.19162328148339017,
+      "throughput_gbps": 0.0015329862518671214,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 56058885
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 228.73096900303088,
+      "throughput_gbps": 1.829847752024247,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 279836120
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 252.21544825622308,
+      "throughput_gbps": 2.017723586049785,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 253779656
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.15768250947495047,
+      "throughput_gbps": 0.0012614600757996036,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 68125422
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 210.79656389084485,
+      "throughput_gbps": 1.686372511126759,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 303644356
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 240.40683476587756,
+      "throughput_gbps": 1.9232546781270206,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 266245133
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.18815046365703925,
+      "throughput_gbps": 0.001505203709256314,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 57093601
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 177.88670991570964,
+      "throughput_gbps": 1.4230936793256772,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 359819949
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 184.7747527256005,
+      "throughput_gbps": 1.478198021804804,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 346406361
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.1511842075356173,
+      "throughput_gbps": 0.0012094736602849382,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 71053635
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 231.3339300993591,
+      "throughput_gbps": 1.8506714407948728,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 276687414
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 214.1441840769362,
+      "throughput_gbps": 1.7131534726154896,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 298897446
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.19346209486003849,
+      "throughput_gbps": 0.0015476967588803079,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 55526058
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Tls",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 168.15661054736762,
+      "throughput_gbps": 1.3452528843789409,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 380640325
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 86.72524119268623,
+      "throughput_gbps": 0.6938019295414898,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 737962779
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 84.04091516196989,
+      "throughput_gbps": 0.6723273212957591,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 761533830
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 70.19614184016686,
+      "throughput_gbps": 0.5615691347213349,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 911731020
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 88.31631422990417,
+      "throughput_gbps": 0.7065305138392334,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 724667923
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 71.73390125511294,
+      "throughput_gbps": 0.5738712100409035,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 892186245
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 80.28070378886801,
+      "throughput_gbps": 0.6422456303109441,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 797202777
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 75.9412000150824,
+      "throughput_gbps": 0.6075296001206593,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 842757291
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 87.83432304613945,
+      "throughput_gbps": 0.7026745843691156,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 728644541
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 91.53906653577553,
+      "throughput_gbps": 0.7323125322862043,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 699155043
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 80.29118481375741,
+      "throughput_gbps": 0.6423294785100593,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 797098712
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 93.51629820456131,
+      "throughput_gbps": 0.7481303856364905,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 684372684
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 93.39710719359506,
+      "throughput_gbps": 0.7471768575487605,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 685246063
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 93.32423651449399,
+      "throughput_gbps": 0.746593892115952,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 685781126
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 91.27587419311628,
+      "throughput_gbps": 0.7302069935449302,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 701171044
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 93.66841321131439,
+      "throughput_gbps": 0.7493473056905151,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 683261281
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 66.17904218081634,
+      "throughput_gbps": 0.5294323374465307,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 967073531
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 71.91080908641209,
+      "throughput_gbps": 0.5752864726912967,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 889991377
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": null,
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 78.6618254770589,
+      "throughput_gbps": 0.6292946038164712,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 813609392
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67108864,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 69.97061711668422,
+      "throughput_gbps": 0.5597649369334738,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 918309897
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.6633401416959083,
+      "throughput_gbps": 0.005306721133567266,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 389394166
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 83.08289189763012,
+      "throughput_gbps": 0.6646631351810409,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 773380991
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 76.79349527949879,
+      "throughput_gbps": 0.6143479622359903,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 836720740
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7986064765701055,
+      "throughput_gbps": 0.006388851812560844,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 323439377
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 84.15914625256532,
+      "throughput_gbps": 0.6732731700205226,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 763490745
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 85.24697846284079,
+      "throughput_gbps": 0.6819758277027262,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 753747656
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7397237574275752,
+      "throughput_gbps": 0.005917790059420602,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 349185461
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 81.85923476484591,
+      "throughput_gbps": 0.6548738781187673,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 784941729
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 86.97972769138876,
+      "throughput_gbps": 0.6958378215311101,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 738732023
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.6908036602277685,
+      "throughput_gbps": 0.005526429281822148,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 373913452
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 82.83534095448461,
+      "throughput_gbps": 0.6626827276358769,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 775692217
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 80.40589146834863,
+      "throughput_gbps": 0.643247131746789,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 799129380
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7577935123131949,
+      "throughput_gbps": 0.006062348098505559,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 340859056
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 85.41031207835965,
+      "throughput_gbps": 0.6832824966268772,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 752306457
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 79.27337011260317,
+      "throughput_gbps": 0.6341869609008254,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 810545964
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67375947,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.7512452849067022,
+      "throughput_gbps": 0.006009962279253617,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 343830153
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 270848,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Lz4",
+          1
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 73.50468891244351,
+      "throughput_gbps": 0.5880375112995481,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 874158237
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67375967,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 90.04884786695871,
+      "throughput_gbps": 0.7203907829356697,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 710804760
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.1105243692000155,
+      "throughput_gbps": 0.000884194953600124,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 97192932
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 78.02751467102242,
+      "throughput_gbps": 0.6242201173681793,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 820315592
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 80.28494562395659,
+      "throughput_gbps": 0.6422795649916527,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 797249711
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.11002586935281879,
+      "throughput_gbps": 0.0008802069548225503,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 97633289
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 84.40894116054139,
+      "throughput_gbps": 0.6752715292843311,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 758298659
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 85.23542768708398,
+      "throughput_gbps": 0.6818834214966719,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 750945369
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.0950046343799586,
+      "throughput_gbps": 0.0007600370750396688,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 113070142
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Xxh128",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 72.6093913117134,
+      "throughput_gbps": 0.5808751304937072,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 881527661
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 83.27932300540398,
+      "throughput_gbps": 0.6662345840432319,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 768583934
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.10733906827577865,
+      "throughput_gbps": 0.0008587125462062292,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 100077145
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 1,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 91.89061059315438,
+      "throughput_gbps": 0.7351248847452351,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 696558511
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 94.64682368497147,
+      "throughput_gbps": 0.7571745894797717,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 676273616
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.128252821369551,
+      "throughput_gbps": 0.001026022570956408,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 83757904
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 2,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 94.30248367569861,
+      "throughput_gbps": 0.7544198694055889,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 678743384
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Deterministic"
+      },
+      "throughput_mbps": 92.6243236956191,
+      "throughput_gbps": 0.7409945895649528,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 691040400
+      },
+      "chunks_sent": 740,
+      "bytes_sent": 67116361,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Zeroes"
+      },
+      "throughput_mbps": 0.1292846268001174,
+      "throughput_gbps": 0.0010342770144009393,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 83089442
+      },
+      "chunks_sent": 512,
+      "bytes_sent": 11264,
+      "error": null
+    },
+    {
+      "config": {
+        "transport": "Quic",
+        "compression": [
+          "Zstd",
+          3
+        ],
+        "hash": "Blake3",
+        "parallel": 4,
+        "file_size": 67108864,
+        "data_pattern": "Random"
+      },
+      "throughput_mbps": 90.46824174013271,
+      "throughput_gbps": 0.7237459339210617,
+      "transfer_time": {
+        "secs": 0,
+        "nanos": 707510013
+      },
+      "chunks_sent": 745,
+      "bytes_sent": 67116400,
+      "error": null
+    }
+  ]
+}
