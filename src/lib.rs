@@ -25,6 +25,7 @@ pub mod transfer;
 pub mod bench;
 pub mod bench_suite;
 pub mod compress;
+pub mod tuner;
 pub mod net;
 pub mod utils;
 

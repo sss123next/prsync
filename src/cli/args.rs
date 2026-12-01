@@ -221,8 +221,14 @@ pub struct Args {
     /// Number of parallel connections (1 = single, 4 = quad, etc.)
     /// For QUIC each connection gets its own crypto context — useful for
     /// multi-core throughput scaling.
-    #[arg(long, default_value_t = 1)]
+    /// Set to 0 to auto-tune based on link speed and CPU cores.
+    #[arg(long, default_value_t = 0)]
     pub parallel: usize,
+
+    /// Target link speed in Mbps for auto-tuning (e.g. "10000" for 10GbE).
+    /// Only used when --parallel=0.  Default: detected from ethtool/sysfs.
+    #[arg(long)]
+    pub target_speed: Option<f64>,
 
     // ── Benchmark suite ────────────────────────────────────────────
 
