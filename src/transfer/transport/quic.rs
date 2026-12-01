@@ -209,11 +209,19 @@ fn tune_udp_socket(socket: &UdpSocket, cfg: &QuicConfig) {
     }
 }
 
+/// Size of the internal read buffer — batches small `read_exact` calls
+/// (e.g. 4-byte length prefixes) into a single `block_on` fill.
+const READ_BATCH: usize = 256 * 1024; // 256 KiB
+
 /// QUIC transport wrapping a quinn connection and bi-directional stream.
 ///
 /// **Performance note:** Writes are buffered internally to reduce
 /// expensive `block_on` calls into the tokio runtime.  The buffer is
 /// flushed on [`Write::flush`] or when it exceeds the flush threshold.
+///
+/// **Read buffering:** A 256 KiB read buffer batches small reads so
+/// that tiny `read_exact` calls (4-byte length prefixes) are served
+/// without an extra `block_on` into the tokio runtime.
 pub struct QuicTransport {
     /// The QUIC endpoint (must outlive connection/streams).
     endpoint: quinn::Endpoint,
@@ -230,6 +238,10 @@ pub struct QuicTransport {
     write_buf: Vec<u8>,
     /// Flush threshold: when `write_buf` exceeds this, auto-flush.
     flush_threshold: usize,
+    /// Read buffer — batches small reads to reduce `block_on` calls.
+    read_buf: Vec<u8>,
+    /// Current position in `read_buf`.
+    read_pos: usize,
     // ── Profiling counters ─────────────────────────────────────
     prof_write_us: u64,
     prof_write_calls: u64,
@@ -345,6 +357,8 @@ impl QuicTransport {
             peer,
             write_buf: Vec::with_capacity(8192), // small initial cap; flush_threshold controls auto-flush
             flush_threshold: cfg.flush_threshold,
+            read_buf: Vec::with_capacity(READ_BATCH),
+            read_pos: 0,
             prof_write_us: 0,
             prof_write_calls: 0,
             prof_write_bytes: 0,
@@ -357,19 +371,61 @@ impl QuicTransport {
 
 impl Read for QuicTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // 1. Serve from internal buffer first — avoids a block_on for
+        //    small reads (e.g. 4-byte length prefixes).
+        if self.read_pos < self.read_buf.len() {
+            let avail = self.read_buf.len() - self.read_pos;
+            let n = buf.len().min(avail);
+            buf[..n].copy_from_slice(&self.read_buf[self.read_pos..self.read_pos + n]);
+            self.read_pos += n;
+            return Ok(n);
+        }
+
+        // 2. Buffer empty. For large requests read directly from quinn
+        //    to avoid an extra copy through our buffer.
+        if buf.len() >= READ_BATCH {
+            let t0 = Instant::now();
+            let result = match quic_runtime()
+                .block_on(self.recv.read(buf))
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?
+            {
+                Some(n) => n as usize,
+                None => 0,
+            };
+            let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+            self.prof_read_us += us as u64;
+            self.prof_read_calls += 1;
+            self.prof_read_bytes += result as u64;
+            return Ok(result);
+        }
+
+        // 3. Small request: fill buffer from quinn, serve from it.
         let t0 = Instant::now();
-        let result = match quic_runtime()
-            .block_on(self.recv.read(buf))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?
-        {
-            Some(n) => n as usize,
-            None => 0, // graceful EOF
+        let n = {
+            let mut tmp = vec![0u8; READ_BATCH];
+            match quic_runtime()
+                .block_on(self.recv.read(&mut tmp))
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?
+            {
+                Some(n) => {
+                    tmp.truncate(n);
+                    self.read_buf = tmp;
+                    self.read_pos = 0;
+                    n
+                }
+                None => return Ok(0),
+            }
         };
         let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
         self.prof_read_us += us as u64;
         self.prof_read_calls += 1;
-        self.prof_read_bytes += result as u64;
-        Ok(result)
+        self.prof_read_bytes += n as u64;
+
+        let avail = self.read_buf.len();
+        let n2 = buf.len().min(avail);
+        buf[..n2].copy_from_slice(&self.read_buf[..n2]);
+        self.read_pos = n2;
+        Ok(n2)
     }
 }
 
@@ -561,6 +617,8 @@ pub fn accept_quic(
         peer,
         write_buf: Vec::with_capacity(8192),
         flush_threshold: cfg.flush_threshold,
+        read_buf: Vec::with_capacity(READ_BATCH),
+        read_pos: 0,
         prof_write_us: 0,
         prof_write_calls: 0,
         prof_write_bytes: 0,
