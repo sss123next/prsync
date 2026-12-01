@@ -68,6 +68,28 @@ impl PositionalWriter {
         Ok(())
     }
 
+    /// Write `data` at the given `offset` using `pwrite64` — thread-safe,
+    /// no seek race.  Each caller should use its own `PositionalWriter`
+    /// instance pointing to the same file (different file descriptors).
+    pub fn write_at_pwrite(&self, offset: u64, data: &[u8]) -> Result<()> {
+        use std::os::unix::io::AsRawFd;
+        let fd = self.file.as_raw_fd();
+        // SAFETY: fd is valid, offset and length are within bounds
+        let ret = unsafe {
+            libc::pwrite64(fd, data.as_ptr() as *const libc::c_void, data.len(), offset as i64)
+        };
+        if ret < 0 || ret as usize != data.len() {
+            anyhow::bail!(
+                "pwrite64 failed at offset {} in {}: wrote {} of {} bytes",
+                offset,
+                self.path,
+                ret.max(0),
+                data.len(),
+            );
+        }
+        Ok(())
+    }
+
     /// Finalise and close the file.
     ///
     /// Calls `sync_all` to flush OS buffers to disk.

@@ -117,8 +117,10 @@ pub fn send_file_with_manifest(
         None
     };
 
-    // Send requested chunks — encode directly into batch buffer to avoid
-    // repeated mmap+copy overhead from intermediate Vec allocations.
+    // Send requested chunks — encode each chunk and write to the transport.
+    // The transport (especially QUIC) may buffer internally and defer the
+    // actual send until the final `.flush()` to minimise expensive `block_on`
+    // calls into the async runtime.
     let mut bytes_sent: u64 = 0;
     let mut batch_buf = Vec::with_capacity(8 * 1024 * 1024); // 8 MiB pre-alloc — avoid realloc on large chunks
     let t_prep = t0.elapsed();
@@ -159,17 +161,15 @@ pub fn send_file_with_manifest(
             batch_buf.extend_from_slice(chunk_data);
         }
 
-        // Flush batch periodically
-        if batch_buf.len() >= 2 * 1024 * 1024 {
-            transport.write_all(&batch_buf)?;
-            batch_buf.clear();
-        }
+        // Send this chunk to the transport — the transport buffers
+        // internally and only flushes on explicit `.flush()` or when
+        // its internal buffer exceeds `flush_threshold`.
+        transport.write_all(&batch_buf)?;
+        batch_buf.clear();
     }
 
-    // Flush remaining batch
-    if !batch_buf.is_empty() {
-        transport.write_all(&batch_buf)?;
-    }
+    // Final flush — triggers the actual send for buffered transports
+    // (e.g. QUIC with flush_threshold=usize::MAX).
     transport.flush()?;
     let t_transfer = t0.elapsed();
 

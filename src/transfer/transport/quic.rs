@@ -54,9 +54,9 @@ fn quic_runtime() -> &'static tokio::runtime::Runtime {
 
 /// QUIC performance tuning parameters.
 ///
-/// Controls MTU, flow-control windows, and idle timeout.  Create from
-/// [`crate::cli::args::Args`] via [`QuicConfig::from_args`] or build
-/// manually for a preset.
+/// Controls MTU, flow-control windows, idle timeout, and write-buffer
+/// flushing behaviour.  Create from [`crate::cli::args::Args`] via
+/// [`QuicConfig::from_args`] or build manually for a preset.
 #[derive(Debug, Clone, Copy)]
 pub struct QuicConfig {
     /// Initial MTU (bytes).  65535 = jumbo frames on loopback/fast LAN;
@@ -69,6 +69,10 @@ pub struct QuicConfig {
     pub conn_window: u64,
     /// Connection idle timeout.  No timeout if `None`.
     pub idle_timeout: Option<Duration>,
+    /// Write-buffer flush threshold.  Accumulate this many bytes before
+    /// flushing to the quinn send stream (each flush = one `block_on`).
+    /// Set to `usize::MAX` to defer all flushing to explicit `.flush()`.
+    pub flush_threshold: usize,
 }
 
 impl Default for QuicConfig {
@@ -78,6 +82,7 @@ impl Default for QuicConfig {
             stream_window: 256 * 1024,   // 256 KiB (quinn default)
             conn_window: 1024 * 1024,    // 1 MiB (quinn default)
             idle_timeout: None,
+            flush_threshold: 65536,      // 64 KiB — balance latency vs block_on overhead
         }
     }
 }
@@ -89,11 +94,22 @@ impl QuicConfig {
             let t = args.quic_idle_timeout();
             if t.as_secs() == 0 { None } else { Some(t) }
         };
+        // Use large flush threshold for bulk-throughput workloads (file sync).
+        // Smaller values improve latency at the cost of more block_on calls.
+        // When QUIC is explicitly requested or the profile is lossy, defer
+        // all flushing to the final .flush() call — one block_on.
+        let is_quic = args.quic || args.profile_uses_quic();
+        let flush_threshold = if is_quic {
+            usize::MAX // defer all flushing — one block_on at the end
+        } else {
+            args.quic_mtu() as usize * 8 // ~MTU × 8 — fine-grained (non-QUIC fallback)
+        };
         Self {
             mtu: args.quic_mtu(),
             stream_window: args.quic_stream_window(),
             conn_window: args.quic_conn_window(),
             idle_timeout,
+            flush_threshold,
         }
     }
 
@@ -107,6 +123,7 @@ impl QuicConfig {
             stream_window: 8 * 1024 * 1024,
             conn_window: 32 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(15)),
+            flush_threshold: usize::MAX,
         }
     }
 
@@ -117,6 +134,7 @@ impl QuicConfig {
             stream_window: 2 * 1024 * 1024,
             conn_window: 8 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(30)),
+            flush_threshold: usize::MAX,
         }
     }
 
@@ -127,6 +145,7 @@ impl QuicConfig {
             stream_window: 512 * 1024,
             conn_window: 2 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(120)),
+            flush_threshold: 65536, // 64 KiB — better latency for WAN
         }
     }
 }
@@ -324,8 +343,8 @@ impl QuicTransport {
             send,
             recv,
             peer,
-            write_buf: Vec::with_capacity(65536),
-            flush_threshold: 65536, // 64 KiB — single block_on per threshold
+            write_buf: Vec::with_capacity(8192), // small initial cap; flush_threshold controls auto-flush
+            flush_threshold: cfg.flush_threshold,
             prof_write_us: 0,
             prof_write_calls: 0,
             prof_write_bytes: 0,
@@ -386,6 +405,16 @@ impl QuicTransport {
         self.prof_write_calls += 1;
         self.prof_write_bytes += data.len() as u64;
         result
+    }
+
+    /// Return a reference to the QUIC connection (for stream management).
+    pub fn connection(&self) -> &quinn::Connection {
+        &self.connection
+    }
+
+    /// Return a reference to the QUIC endpoint.
+    pub fn endpoint(&self) -> &quinn::Endpoint {
+        &self.endpoint
     }
 }
 
@@ -530,8 +559,8 @@ pub fn accept_quic(
         send,
         recv,
         peer,
-        write_buf: Vec::with_capacity(65536),
-        flush_threshold: 65536,
+        write_buf: Vec::with_capacity(8192),
+        flush_threshold: cfg.flush_threshold,
         prof_write_us: 0,
         prof_write_calls: 0,
         prof_write_bytes: 0,
