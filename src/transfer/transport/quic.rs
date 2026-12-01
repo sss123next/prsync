@@ -468,6 +468,35 @@ impl QuicTransport {
     pub fn endpoint(&self) -> &quinn::Endpoint {
         &self.endpoint
     }
+
+    /// Construct a `QuicTransport` from pre-existing parts.
+    ///
+    /// Used when accepting multiple connections from a shared endpoint.
+    pub fn from_parts(
+        endpoint: quinn::Endpoint,
+        connection: quinn::Connection,
+        send: quinn::SendStream,
+        recv: quinn::RecvStream,
+        peer: String,
+    ) -> Self {
+        Self {
+            endpoint,
+            connection,
+            send,
+            recv,
+            peer,
+            write_buf: Vec::with_capacity(8192),
+            flush_threshold: 65536, // safe default
+            read_buf: Vec::with_capacity(READ_BATCH),
+            read_pos: 0,
+            prof_write_us: 0,
+            prof_write_calls: 0,
+            prof_write_bytes: 0,
+            prof_read_us: 0,
+            prof_read_calls: 0,
+            prof_read_bytes: 0,
+        }
+    }
 }
 
 impl Transport for QuicTransport {

@@ -4,6 +4,7 @@
 //!
 //! - **TCP** — plain unencrypted TCP (fast, no security)
 //! - **TLS 1.3** — encrypted via rustls with TOFU fingerprint pinning
+//! - **QUIC** — encrypted UDP with per-stream crypto contexts
 //! - **SSH** — for `--rsync-compat` mode (future)
 
 use std::io::{Read, Write};
@@ -17,7 +18,7 @@ pub mod ssh;
 
 /// Abstract transport trait: a bidirectional byte stream.
 ///
-/// Implementations wrap TCP, TLS, or SSH connections and provide
+/// Implementations wrap TCP, TLS, or QUIC connections and provide
 /// read/write access for the frame codec.
 pub trait Transport: Read + Write + Send {
     /// Human-readable peer identifier (address or hostname).
@@ -27,6 +28,17 @@ pub trait Transport: Read + Write + Send {
     fn close(&mut self) -> Result<()>;
 }
 
+/// Connection type for parallel transfers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnType {
+    /// Plain TCP.
+    Tcp,
+    /// TLS over TCP.
+    Tls,
+    /// QUIC over UDP.
+    Quic,
+}
+
 /// Transport configuration.
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
@@ -34,14 +46,62 @@ pub struct TransportConfig {
     pub host: String,
     /// TCP port.
     pub port: u16,
-    /// TLS enabled.
-    pub tls: bool,
+    /// Connection type.
+    pub conn_type: ConnType,
     /// Peer fingerprint for TOFU (empty = trust-on-first-use).
     pub expected_fingerprint: Option<Vec<u8>>,
     /// Connection timeout in seconds.
     pub timeout_secs: u64,
     /// Socket send/receive buffer size in bytes (0 = OS default).
     pub socket_buffer_size: usize,
+    /// Number of parallel connections (1 = single).
+    pub num_connections: usize,
+    /// QUIC-specific tuning parameters (ignored for non-QUIC).
+    pub quic_config: Option<quic::QuicConfig>,
+}
+
+impl TransportConfig {
+    /// Create a config for a single TCP connection.
+    pub fn tcp(host: &str, port: u16) -> Self {
+        Self {
+            host: host.to_string(),
+            port,
+            conn_type: ConnType::Tcp,
+            expected_fingerprint: None,
+            timeout_secs: 30,
+            socket_buffer_size: 0,
+            num_connections: 1,
+            quic_config: None,
+        }
+    }
+
+    /// Create a config for a single TLS connection.
+    pub fn tls(host: &str, port: u16) -> Self {
+        Self {
+            host: host.to_string(),
+            port,
+            conn_type: ConnType::Tls,
+            expected_fingerprint: None,
+            timeout_secs: 30,
+            socket_buffer_size: 0,
+            num_connections: 1,
+            quic_config: None,
+        }
+    }
+
+    /// Create a config for QUIC connections.
+    pub fn quic(host: &str, port: u16, config: quic::QuicConfig, num: usize) -> Self {
+        Self {
+            host: host.to_string(),
+            port,
+            conn_type: ConnType::Quic,
+            expected_fingerprint: None,
+            timeout_secs: 30,
+            socket_buffer_size: 0,
+            num_connections: num.max(1),
+            quic_config: Some(config),
+        }
+    }
 }
 
 impl Default for TransportConfig {
@@ -49,10 +109,12 @@ impl Default for TransportConfig {
         Self {
             host: String::new(),
             port: 8731,
-            tls: false,        // TLS off by default — max throughput on LAN
+            conn_type: ConnType::Tcp,
             expected_fingerprint: None,
             timeout_secs: 30,
             socket_buffer_size: 0,
+            num_connections: 1,
+            quic_config: None,
         }
     }
 }

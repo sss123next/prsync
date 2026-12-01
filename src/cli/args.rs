@@ -215,6 +215,14 @@ pub struct Args {
     /// Hash algorithm for benchmark: xxh128, blake3 (default: xxh128)
     #[arg(long, default_value = "xxh128")]
     pub bench_hash: String,
+
+    // ── Parallelism ────────────────────────────────────────────────
+
+    /// Number of parallel connections (1 = single, 4 = quad, etc.)
+    /// For QUIC each connection gets its own crypto context — useful for
+    /// multi-core throughput scaling.
+    #[arg(long, default_value_t = 1)]
+    pub parallel: usize,
 }
 
 /// Network performance profile — presets for LAN / Internet / Lossy links.

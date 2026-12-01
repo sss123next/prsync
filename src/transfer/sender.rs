@@ -11,7 +11,7 @@ use crate::io::mmap_io::MappedFile;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
 use crate::transfer::proto::frame::{ChunkInfo, Frame};
 use crate::transfer::proto::manifest::build_file_manifest;
-use crate::transfer::transport::{Transport, TransportConfig};
+use crate::transfer::transport::{ConnType, Transport, TransportConfig};
 
 use super::pipeline::SyncStats;
 
@@ -217,6 +217,9 @@ pub fn send_file_with_manifest(
 ///   request, and completion frames.
 /// - All streams carry `ChunkData` (or `CompressedChunkData`) frames.
 ///   Each stream gets an approximately equal share of the missing chunks.
+/// - Each data stream runs on its own OS thread (`std::thread::scope`)
+///   for true parallelism — essential for QUIC (separate crypto contexts)
+///   and for overlapping compression with I/O.
 /// - The receiver must support parallel streams (capability `parallel`).
 pub fn send_file_parallel(
     config: &TransportConfig,
@@ -250,7 +253,7 @@ pub fn send_file_parallel(
     let mut control = streams.remove(0);
     let mut data_streams = streams;
 
-    // Send Hello on each stream
+    // Send Hello on each data stream
     for stream in &mut data_streams {
         let hello = Frame::Hello {
             version: 1,
@@ -274,7 +277,7 @@ pub fn send_file_parallel(
     let requested_hashes = match resp_frame {
         Frame::ChunkRequest { chunk_hashes } => chunk_hashes,
         Frame::Complete { .. } => {
-            // All chunks matched
+            // All chunks matched — nothing to transfer
             return Ok(SyncStats {
                 total_chunks,
                 missing_chunks: 0,
@@ -301,7 +304,7 @@ pub fn send_file_parallel(
         });
     }
 
-    // Build hash → ChunkInfo map
+    // Build hash → ChunkInfo map (borrowed by all threads)
     let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> = manifest
         .chunks
         .iter()
@@ -324,6 +327,7 @@ pub fn send_file_parallel(
     };
 
     // Create shared compressor if compression is enabled
+    // `+ Sync` so multiple threads can call `compress(&self)` concurrently.
     let compressor: Option<Box<dyn Compressor + Sync>> = if compress {
         Some(compress::create_compressor(
             compress_algo,
@@ -333,58 +337,70 @@ pub fn send_file_parallel(
         None
     };
 
-    // Send chunks via each data stream — encode directly into a per-stream buffer
-    let src_data_ref: &[u8] = &src_data;
-    let results: Vec<Result<u64>> = data_streams
-        .into_iter()
-        .zip(chunk_slices)
-        .map(|(mut stream, chunk_hashes)| {
-            let mut bytes = 0u64;
-            let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024);
-            for hash in chunk_hashes {
-                let info = hash_to_chunk
-                    .get(hash)
-                    .ok_or_else(|| anyhow::anyhow!("unknown chunk hash"))?;
+    // ── Parallel send via thread::scope ─────────────────────────
+    // Each data stream runs on its own OS thread.  `stream` and
+    // `chunk_hashes` are moved into the closure; shared read-only data
+    // (`src_data`, `hash_to_chunk`, `compressor`) is borrowed via
+    // references (which are `Copy` in the `move` closure).
+    let num_data = data_streams.len();
+    let src = &src_data[..]; // `&[u8]` — Copy
+    let hash_map = &hash_to_chunk;
+    let comp = &compressor;
+    let results: Vec<Result<u64>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(num_data);
+        for (mut stream, chunk_hashes) in data_streams.into_iter().zip(chunk_slices) {
+            let handle = s.spawn(move || {
+                let mut bytes = 0u64;
+                let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024);
+                for hash in chunk_hashes {
+                    let info = hash_map
+                        .get(hash)
+                        .ok_or_else(|| anyhow::anyhow!("unknown chunk hash"))?;
 
-                let start = info.offset as usize;
-                let end = start + info.length as usize;
-                let data = &src_data_ref[start..end];
+                    let start = info.offset as usize;
+                    let end = start + info.length as usize;
+                    let data = &src[start..end];
 
-                if let Some(ref comp) = compressor {
-                    let compressed = comp.compress(data);
-                    let frame_len = 1 + 8 + 4 + 16 + compressed.len();
-                    bytes += compressed.len() as u64;
+                    if let Some(ref c) = *comp {
+                        let compressed = c.compress(data);
+                        let frame_len = 1 + 8 + 4 + 16 + compressed.len();
+                        bytes += compressed.len() as u64;
 
-                    stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-                    stream_buf.push(0x12);
-                    stream_buf.extend_from_slice(&info.offset.to_le_bytes());
-                    stream_buf.extend_from_slice(&info.length.to_le_bytes());
-                    stream_buf.extend_from_slice(&info.hash);
-                    stream_buf.extend_from_slice(&compressed);
-                } else {
-                    let frame_len = 1 + 8 + 4 + 16 + info.length;
-                    bytes += info.length as u64;
+                        stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+                        stream_buf.push(0x12);
+                        stream_buf.extend_from_slice(&info.offset.to_le_bytes());
+                        stream_buf.extend_from_slice(&info.length.to_le_bytes());
+                        stream_buf.extend_from_slice(&info.hash);
+                        stream_buf.extend_from_slice(&compressed);
+                    } else {
+                        let frame_len = 1 + 8 + 4 + 16 + info.length;
+                        bytes += info.length as u64;
 
-                    stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-                    stream_buf.push(0x04);
-                    stream_buf.extend_from_slice(&info.offset.to_le_bytes());
-                    stream_buf.extend_from_slice(&info.length.to_le_bytes());
-                    stream_buf.extend_from_slice(&info.hash);
-                    stream_buf.extend_from_slice(data);
+                        stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+                        stream_buf.push(0x04);
+                        stream_buf.extend_from_slice(&info.offset.to_le_bytes());
+                        stream_buf.extend_from_slice(&info.length.to_le_bytes());
+                        stream_buf.extend_from_slice(&info.hash);
+                        stream_buf.extend_from_slice(data);
+                    }
+
+                    stream.write_all(&stream_buf)?;
+                    stream_buf.clear();
                 }
+                stream.flush()?;
+                stream.close().ok();
+                Ok::<_, anyhow::Error>(bytes)
+            });
+            handles.push(handle);
+        }
+        // Collect results, joining threads
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
 
-                stream.write_all(&stream_buf)?;
-                stream_buf.clear();
-            }
-            stream.flush()?;
-            stream.close().ok();
-            Ok(bytes)
-        })
-        .collect();
-
+    // Aggregate bytes from all threads
     let mut bytes_sent: u64 = 0;
-    for r in results {
-        bytes_sent += r?;
+    for r in &results {
+        bytes_sent += r.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
     // Receive Complete on control stream
@@ -413,20 +429,34 @@ pub fn send_file_parallel(
 
 /// Open a transport connection based on configuration.
 fn open_transport(config: &TransportConfig) -> Result<Box<dyn Transport>> {
-    if config.tls {
-        let transport = crate::transfer::transport::tls::TlsTransport::connect(
-            &config.host,
-            config.port,
-            config.expected_fingerprint.as_deref(),
-        )?;
-        Ok(Box::new(transport))
-    } else {
-        let transport = crate::transfer::transport::tcp::TcpTransport::connect(
-            &config.host,
-            config.port,
-            config.socket_buffer_size,
-        )?;
-        Ok(Box::new(transport))
+    match config.conn_type {
+        ConnType::Quic => {
+            let quic_cfg = config.quic_config
+                .context("QUIC config required for ConnType::Quic")?;
+            let transport = crate::transfer::transport::quic::QuicTransport::connect(
+                &config.host,
+                config.port,
+                config.expected_fingerprint.as_deref(),
+                &quic_cfg,
+            )?;
+            Ok(Box::new(transport))
+        }
+        ConnType::Tls => {
+            let transport = crate::transfer::transport::tls::TlsTransport::connect(
+                &config.host,
+                config.port,
+                config.expected_fingerprint.as_deref(),
+            )?;
+            Ok(Box::new(transport))
+        }
+        ConnType::Tcp => {
+            let transport = crate::transfer::transport::tcp::TcpTransport::connect(
+                &config.host,
+                config.port,
+                config.socket_buffer_size,
+            )?;
+            Ok(Box::new(transport))
+        }
     }
 }
 
@@ -449,6 +479,9 @@ fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     #[test]
     fn test_send_file_parallel_zero_streams() {
@@ -463,6 +496,126 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("num_streams must be > 0"));
+    }
+
+    /// Integration test: parallel TCP loopback with 2 connections.
+    ///
+    /// Protocol:
+    /// 1. Server starts listening on a thread.
+    /// 2. Client calls `send_file_parallel` which opens N connections
+    ///    via `open_transport` (calls `TcpTransport::connect` internally).
+    /// 3. Server accepts all N connections, reads Hello + manifest,
+    ///    then calls `receive_file_parallel`.
+    /// 4. After transfer completes, verify file integrity.
+    #[test]
+    fn test_parallel_tcp_loopback() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        // Create a temporary source file
+        let dir = std::env::temp_dir().join("prsync-parallel-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("src.bin");
+        let dst = dir.join("dst.bin");
+        let data = vec![42u8; 512 * 1024]; // 512 KiB
+        std::fs::write(&src, &data).unwrap();
+
+        let port: u16 = 18900;
+        let addr = format!("127.0.0.1:{port}");
+
+        // Channel to signal server is ready
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+
+        // Start server thread
+        let dst_clone = dst.clone();
+        let server = std::thread::spawn(move || {
+            let listener = TcpListener::bind(&addr).unwrap();
+            listener.set_nonblocking(false).unwrap();
+            // Signal that we're listening
+            ready_tx.send(()).unwrap();
+
+            // Accept 2 connections as they arrive
+            let (s1, _) = listener.accept().unwrap();
+            let (s2, _) = listener.accept().unwrap();
+            s1.set_nodelay(true).ok();
+            s2.set_nodelay(true).ok();
+            let t1 = crate::transfer::transport::tcp::TcpTransport::from_stream(s1);
+            let t2 = crate::transfer::transport::tcp::TcpTransport::from_stream(s2);
+            let mut transports: Vec<Box<dyn Transport>> = vec![
+                Box::new(t1) as Box<dyn Transport>,
+                Box::new(t2) as Box<dyn Transport>,
+            ];
+
+            // Receive manifest on control (first transport)
+            let manifest_buf = read_frame(&mut *transports[0]).unwrap();
+            let (frame, _) = decode_frame(&manifest_buf).unwrap();
+            let manifest = match frame {
+                Frame::FileManifest(info) => info,
+                _ => panic!("expected FileManifest"),
+            };
+
+            // Read Hello frames from data transports
+            for t in &mut transports[1..] {
+                let hbuf = read_frame(&mut **t).unwrap();
+                let (hf, _) = decode_frame(&hbuf).unwrap();
+                match hf {
+                    Frame::Hello { .. } => {}
+                    _ => panic!("expected Hello on data stream"),
+                }
+            }
+
+            // Receive file in parallel
+            let stats = crate::transfer::receiver::receive_file_parallel(
+                transports,
+                &dst_clone,
+                &manifest,
+                false, // no compression
+                CompressionAlgo::Lz4,
+                1,
+            ).unwrap();
+
+            assert_eq!(stats.total_chunks, stats.missing_chunks);
+        });
+
+        // Wait for server to be ready
+        ready_rx.recv().unwrap();
+        // Small delay to ensure listener is fully in accept()
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Build TransportConfig for 2 streams
+        // send_file_parallel will open connections via open_transport
+        let config = TransportConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            conn_type: ConnType::Tcp,
+            expected_fingerprint: None,
+            timeout_secs: 30,
+            socket_buffer_size: 0,
+            num_connections: 2,
+            quic_config: None,
+        };
+
+        let target_size = 64 * 1024; // 64 KiB chunks
+        let stats = send_file_parallel(
+            &config,
+            &src,
+            target_size,
+            2,
+            false,
+            CompressionAlgo::Lz4,
+            1,
+        ).unwrap();
+
+        assert!(stats.bytes_sent > 0);
+        assert_eq!(stats.total_chunks, stats.missing_chunks);
+
+        server.join().unwrap();
+
+        // Verify destination file matches source
+        let received = std::fs::read(&dst).unwrap();
+        assert_eq!(received, data, "received file does not match source");
+
+        // Cleanup
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -2,6 +2,8 @@
 //! files, requests missing chunks, and reconstructs files.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -324,6 +326,235 @@ pub fn receive_file_from_manifest(
         total_chunks: manifest.chunks.len(),
         missing_chunks: missing_hashes.len(),
         bytes_sent,
+        total_bytes: manifest.size,
+    })
+}
+
+/// Receive a file using multiple parallel transport streams.
+///
+/// `transports[0]` is the **control** stream (manifest, request,
+/// completion).  The remaining transports receive chunk data in
+/// parallel on separate OS threads.
+///
+/// Each data thread reads chunk frames from its transport and writes
+/// them to the destination file via `write_at_pwrite` (thread-safe,
+/// no seek race).  Decompression (if `compress` is enabled) happens
+/// in the respective thread.
+///
+/// After all data threads finish, the control stream sends `Complete`.
+pub fn receive_file_parallel(
+    mut transports: Vec<Box<dyn Transport>>,
+    dest: &Path,
+    manifest: &FileInfo,
+    compress: bool,
+    compress_algo: CompressionAlgo,
+    compress_level: u8,
+) -> Result<SyncStats> {
+    if transports.is_empty() {
+        anyhow::bail!("at least one transport required");
+    }
+
+    let t0 = Instant::now();
+    let full_dest = dest.to_path_buf();
+    let total_chunks = manifest.chunks.len();
+
+    // Split into control (index 0) and data (rest)
+    let mut control = transports.remove(0);
+    let data_transports = transports;
+
+    // We need the missing hashes from the receiver logic, but here we're
+    // on the receiving side already — the manifest tells us all chunks.
+    // The sender already filtered via ChunkRequest, so all chunks sent
+    // on data streams are meant to be written.
+    // We expect exactly `manifest.chunks.len()` chunks across all streams.
+
+    // Send Hello on control if needed (parallel protocol)
+    // The control stream already has Hello handled by the caller
+    // (receive_file calls receive_file_from_manifest which skips Hello).
+
+    // Create parent directories
+    if let Some(parent) = full_dest.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create dir: {}", parent.display()))?;
+    }
+
+    // Open (or create) the destination file
+    let mut writer = if full_dest.exists() {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&full_dest)
+            .with_context(|| format!("failed to open: {}", full_dest.display()))?;
+        file.set_len(manifest.size)
+            .with_context(|| format!("failed to set length: {}", full_dest.display()))?;
+        PositionalWriter::from_file(file, full_dest.display().to_string())?
+    } else {
+        PositionalWriter::new(&full_dest, manifest.size)?
+    };
+
+    // Create shared decompressor if compression is enabled
+    let compressor: Option<Box<dyn Compressor + Sync>> = if compress {
+        Some(compress::create_compressor(
+            compress_algo,
+            CompressionLevel::clamp(compress_algo, compress_level),
+        ))
+    } else {
+        None
+    };
+
+    // Shared byte counter (atomically updated by all data threads)
+    let bytes_sent = Arc::new(AtomicU64::new(0));
+
+    // ── Parallel receive via thread::scope ──────────────────────
+    // Each data transport runs on its own OS thread.  Shared resources
+    // (`writer`, `compressor`, `dest_path`) are borrowed via references
+    // which are `Copy` in the `move` closure.  `write_at_pwrite` on
+    // `&PositionalWriter` is thread-safe (uses `pwrite64`).
+    let num_data = data_transports.len();
+    let writer_ref = &writer;
+    let comp_ref = &compressor;
+    let dest_str = full_dest.display().to_string();
+    let dest_ref = &dest_str; // &String — Copy in move closure
+    let results: Vec<Result<usize>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(num_data);
+        for mut transport in data_transports {
+            let bytes_ref = Arc::clone(&bytes_sent);
+            let handle = s.spawn(move || {
+                let mut count = 0usize;
+                let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
+                // Read frames until EOF
+                loop {
+                    // Read 4-byte length prefix
+                    let mut len_buf = [0u8; 4];
+                    let read_result = transport.read_exact(&mut len_buf);
+                    match read_result {
+                        Ok(()) => {}
+                        Err(ref e)
+                            if e.kind() == std::io::ErrorKind::UnexpectedEof
+                                || e.kind() == std::io::ErrorKind::ConnectionReset =>
+                        {
+                            break;
+                        }
+                        Err(e) => {
+                            return Err(anyhow::anyhow!("failed to read frame length: {e}"));
+                        }
+                    }
+                    let frame_len = u32::from_le_bytes(len_buf) as usize;
+
+                    // Read frame payload
+                    recv_buf.clear();
+                    recv_buf.reserve(frame_len);
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        recv_buf.set_len(frame_len);
+                    }
+                    transport
+                        .read_exact(&mut recv_buf)
+                        .with_context(|| "failed to read frame payload")?;
+
+                    let tag = recv_buf[0];
+                    match tag {
+                        0x04 => {
+                            let offset = u64::from_le_bytes(
+                                recv_buf[1..9].try_into().unwrap(),
+                            );
+                            let data = &recv_buf[29..];
+                            writer_ref
+                                .write_at_pwrite(offset, data)
+                                .with_context(|| {
+                                    format!("pwrite failed at offset {offset} in {dest_ref}")
+                                })?;
+                            bytes_ref.fetch_add(data.len() as u64, Ordering::Relaxed);
+                            count += 1;
+                        }
+                        0x12 => {
+                            let offset = u64::from_le_bytes(
+                                recv_buf[1..9].try_into().unwrap(),
+                            );
+                            let uncompressed_length = u32::from_le_bytes(
+                                recv_buf[9..13].try_into().unwrap(),
+                            );
+                            let compressed = &recv_buf[29..];
+                            if let Some(ref c) = *comp_ref {
+                                let decompressed = c
+                                    .decompress(compressed)
+                                    .with_context(|| {
+                                        format!(
+                                            "decompression failed at offset {offset} in {dest_ref}"
+                                        )
+                                    })?;
+                                if decompressed.len() != uncompressed_length as usize {
+                                    anyhow::bail!(
+                                        "decompressed size mismatch at offset {offset}: \
+                                         expected {uncompressed_length}, got {}",
+                                        decompressed.len(),
+                                    );
+                                }
+                                writer_ref
+                                    .write_at_pwrite(offset, &decompressed)
+                                    .with_context(|| {
+                                        format!(
+                                            "pwrite failed at offset {offset} in {dest_ref}"
+                                        )
+                                    })?;
+                                bytes_ref.fetch_add(compressed.len() as u64, Ordering::Relaxed);
+                                count += 1;
+                            } else {
+                                anyhow::bail!(
+                                    "received compressed data but compressor not configured"
+                                );
+                            }
+                        }
+                        _ => {
+                            anyhow::bail!("unexpected frame tag: 0x{tag:02x}");
+                        }
+                    }
+                }
+                Ok::<_, anyhow::Error>(count)
+            });
+            handles.push(handle);
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    // Check for errors
+    let mut total_chunks_received = 0usize;
+    for r in &results {
+        let count = r.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+        total_chunks_received += count;
+    }
+
+    if total_chunks_received != total_chunks {
+        anyhow::bail!(
+            "received {} of {} chunks — some chunks missing",
+            total_chunks_received,
+            total_chunks,
+        );
+    }
+
+    writer
+        .finalize()
+        .with_context(|| format!("failed to fsync: {}", full_dest.display()))?;
+
+    // Send Complete on control stream
+    let complete = Frame::Complete { status: 0 };
+    let encoded = encode_frame(&complete)?;
+    control.write_all(&encoded)?;
+    control.flush()?;
+
+    let total_bytes = bytes_sent.load(Ordering::Relaxed);
+    let t_recv = t0.elapsed();
+    eprintln!(
+        "  recv parallel timing: {:.3}ms  ({} chunks across {} threads, {:.1} MiB)",
+        t_recv.as_secs_f64() * 1000.0,
+        total_chunks_received,
+        num_data,
+        total_bytes as f64 / 1_048_576.0,
+    );
+
+    Ok(SyncStats {
+        total_chunks,
+        missing_chunks: total_chunks,
+        bytes_sent: total_bytes,
         total_bytes: manifest.size,
     })
 }
