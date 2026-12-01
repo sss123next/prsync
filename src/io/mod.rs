@@ -10,4 +10,5 @@
 pub mod mmap_io;
 pub mod positional;
 pub mod prealloc;
+pub mod profiler;
 pub mod uring;
