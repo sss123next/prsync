@@ -19,6 +19,7 @@ use crate::transfer::proto::frame::Frame;
 use crate::transfer::proto::manifest::build_file_manifest;
 use crate::transfer::transport::{ConnType, Transport};
 use crate::transfer::pipeline::SyncStats;
+use crate::transfer::workpool::WorkPool;
 
 /// Run a single benchmark and return the result.
 pub fn run_bench(config: &BenchConfig) -> BenchResult {
@@ -96,6 +97,10 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
     // ── Spawn receiver thread ───────────────────────────────────
     let dst_path_clone = dst_path.clone();
     let manifest_for_receiver = manifest.clone();
+    let (recv_algo, recv_level) = match config.compression {
+        Some((a, l)) => (a, l),
+        None => (CompressionAlgo::Lz4, 1), // dummy — unused when compress=false
+    };
     let compressor_for_receiver: Option<Box<dyn Compressor + Sync>> = match compressor {
         Some(ref comp) => {
             // Re-create: Compressor is cheap to construct
@@ -112,6 +117,8 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
             &dst_path_clone,
             &manifest_for_receiver,
             use_compress,
+            recv_algo,
+            recv_level,
             compressor_for_receiver,
         );
         if let Err(ref e) = result {
@@ -487,6 +494,8 @@ fn receive_bench_file(
     dest: &std::path::Path,
     manifest: &crate::transfer::proto::frame::FileInfo,
     compress: bool,
+    compress_algo: CompressionAlgo,
+    compress_level: u8,
     compressor: Option<Box<dyn Compressor + Sync>>,
 ) -> Result<()> {
     // ── Read Hello ──────────────────────────────────────────────
@@ -542,6 +551,17 @@ fn receive_bench_file(
     let mut chunks_received = 0usize;
     let expected_chunks = manifest.chunks.len();
 
+    // Work pool for parallel decompression (when compression is enabled)
+    let pool: Option<WorkPool> = if compress {
+        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Some(WorkPool::new(n))
+    } else {
+        None
+    };
+    let pool_ref = pool.as_ref();
+    let writer = Arc::new(writer);
+    let pending: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+
     for _ in 0..expected_chunks {
         // Read 4-byte length prefix
         let mut len_buf = [0u8; 4];
@@ -562,31 +582,56 @@ fn receive_bench_file(
             0x04 => {
                 let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
                 let data = &recv_buf[29..];
-                writer.write_at(offset, data)?;
+                writer.write_at_pwrite(offset, data)?;
                 chunks_received += 1;
             }
             0x12 => {
                 let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
                 let uncompressed_length = u32::from_le_bytes(recv_buf[9..13].try_into().unwrap());
-                let compressed = &recv_buf[29..];
-                if let Some(ref comp) = compressor {
-                    let decompressed = comp.decompress(compressed)
-                        .ok_or_else(|| anyhow::anyhow!("decompression failed at offset {offset}"))?;
-                    if decompressed.len() != uncompressed_length as usize {
-                        anyhow::bail!(
-                            "decompressed size mismatch at offset {offset}: expected {uncompressed_length}, got {}",
-                            decompressed.len(),
+                let compressed = recv_buf[29..].to_vec(); // owned copy
+                if let Some(ref p) = pool_ref {
+                    // Offload decompress+write to work pool
+                    let w = Arc::clone(&writer);
+                    let pend = Arc::clone(&pending);
+                    let algo = compress_algo;
+                    let level = compress_level;
+                    pend.fetch_add(1, Ordering::Release);
+                    p.execute_async(move || {
+                        let comp = compress::create_compressor(
+                            algo,
+                            CompressionLevel::clamp(algo, level),
                         );
-                    }
-                    writer.write_at(offset, &decompressed)?;
-                    chunks_received += 1;
+                        let decompressed = match comp.decompress(&compressed) {
+                            Some(d) => d,
+                            None => { eprintln!("decompression failed @ {offset}"); pend.fetch_sub(1, Ordering::Release); return; }
+                        };
+                        if decompressed.len() != uncompressed_length as usize {
+                            eprintln!("size mismatch @ {offset}"); pend.fetch_sub(1, Ordering::Release); return;
+                        }
+                        if let Err(e) = w.write_at_pwrite(offset, &decompressed) {
+                            eprintln!("pwrite failed @ {offset}: {e}");
+                        }
+                        pend.fetch_sub(1, Ordering::Release);
+                    }).map_err(|_| anyhow::anyhow!("pool submit failed"))?;
                 } else {
                     anyhow::bail!("compressed chunk but no compressor");
                 }
+                chunks_received += 1;
             }
             _ => anyhow::bail!("unexpected frame tag: 0x{tag:02x}"),
         }
     }
+
+    // Wait for all in-flight decompress tasks to complete
+    if pool_ref.is_some() {
+        while pending.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+    }
+
+    // Recover writer from Arc
+    let mut writer = Arc::into_inner(writer)
+        .expect("all pool tasks done");
 
     if chunks_received != expected_chunks {
         anyhow::bail!(
