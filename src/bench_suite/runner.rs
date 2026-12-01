@@ -1,0 +1,542 @@
+//! Benchmark runner — creates a loopback connection, transfers a test
+//! file, and measures throughput for a single configuration.
+
+use std::future::IntoFuture;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+
+use crate::bench_suite::{BenchConfig, BenchResult, DataPattern, generate_bench_data};
+use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
+use crate::hash::HashAlgo;
+use crate::io::mmap_io::MappedFile;
+use crate::transfer::proto::codec::{decode_frame, encode_frame};
+use crate::transfer::proto::frame::Frame;
+use crate::transfer::proto::manifest::build_file_manifest;
+use crate::transfer::transport::{ConnType, Transport};
+use crate::transfer::pipeline::SyncStats;
+
+/// Run a single benchmark and return the result.
+pub fn run_bench(config: &BenchConfig) -> BenchResult {
+    let result = run_bench_inner(config);
+    match result {
+        Ok(stats) => {
+            let mbps = if stats.transfer_time.as_secs_f64() > 0.0 {
+                stats.bytes_sent as f64 / stats.transfer_time.as_secs_f64() / 1_048_576.0
+            } else {
+                0.0
+            };
+            let gbps = mbps * 8.0 / 1000.0;
+            BenchResult {
+                config: config.clone(),
+                throughput_mbps: mbps,
+                throughput_gbps: gbps,
+                transfer_time: stats.transfer_time,
+                chunks_sent: stats.chunks_sent,
+                bytes_sent: stats.bytes_sent,
+                error: None,
+            }
+        }
+        Err(e) => BenchResult {
+            config: config.clone(),
+            throughput_mbps: 0.0,
+            throughput_gbps: 0.0,
+            transfer_time: Default::default(),
+            chunks_sent: 0,
+            bytes_sent: 0,
+            error: Some(format!("{e:#}")),
+        },
+    }
+}
+
+struct BenchStats {
+    transfer_time: std::time::Duration,
+    bytes_sent: u64,
+    chunks_sent: usize,
+}
+
+fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
+    // ── Create temp file ─────────────────────────────────────────
+    let dir = tempfile::tempdir().context("failed to create temp dir")?;
+    let src_path = dir.path().join("src.dat");
+    let dst_path = dir.path().join("dst.dat");
+    let data = generate_bench_data(config.file_size, config.data_pattern);
+    std::fs::write(&src_path, &data)?;
+
+    // ── Determine chunk target size ──────────────────────────────
+    let target_size = adaptive_chunk_size(config.file_size);
+
+    // ── Build manifest (chunk + hash) ────────────────────────────
+    let manifest = build_file_manifest(&src_path, target_size)?;
+    let total_chunks = manifest.chunks.len();
+
+    // ── Create compressor if needed ──────────────────────────────
+    let compressor: Option<Box<dyn Compressor + Sync>> = match config.compression {
+        Some((algo, level)) => Some(compress::create_compressor(
+            algo,
+            CompressionLevel::clamp(algo, level),
+        )),
+        None => None,
+    };
+    let use_compress = compressor.is_some();
+
+    // ── Create transport pair ────────────────────────────────────
+    let t0 = Instant::now();
+
+    let (mut sender_transport, receiver_transport) = match config.transport {
+        ConnType::Tcp => create_tcp_pair()?,
+        ConnType::Tls => create_tls_pair()?,
+        ConnType::Quic => create_quic_pair()?,
+    };
+
+    // ── Spawn receiver thread ───────────────────────────────────
+    let dst_path_clone = dst_path.clone();
+    let manifest_for_receiver = manifest.clone();
+    let compressor_for_receiver: Option<Box<dyn Compressor + Sync>> = match compressor {
+        Some(ref comp) => {
+            // Re-create: Compressor is cheap to construct
+            Some(compress::create_compressor(
+                config.compression.unwrap().0,
+                CompressionLevel::clamp(config.compression.unwrap().0, config.compression.unwrap().1),
+            ))
+        }
+        None => None,
+    };
+    let receiver_handle = std::thread::spawn(move || {
+        receive_bench_file(
+            receiver_transport,
+            &dst_path_clone,
+            &manifest_for_receiver,
+            use_compress,
+            compressor_for_receiver,
+        )
+    });
+
+    // ── Send Hello ───────────────────────────────────────────────
+    let hello = Frame::Hello {
+        version: 1,
+        capabilities: vec!["bench-v1".to_string()],
+    };
+    let hello_enc = encode_frame(&hello)?;
+    sender_transport.write_all(&hello_enc)?;
+    sender_transport.flush()?;
+
+    // ── Send file manifest ──────────────────────────────────────
+    let manifest_frame = Frame::FileManifest(manifest.clone());
+    let manifest_enc = encode_frame(&manifest_frame)?;
+    sender_transport.write_all(&manifest_enc)?;
+    sender_transport.flush()?;
+
+    // ── Read ChunkRequest (receiver asks for all chunks since
+    //     destination doesn't exist) ─────────────────────────────
+    let mut len_buf = [0u8; 4];
+    sender_transport.read_exact(&mut len_buf)?;
+    let req_len = u32::from_le_bytes(len_buf) as usize;
+    let mut req_buf = vec![0u8; req_len + 4];
+    req_buf[..4].copy_from_slice(&len_buf);
+    sender_transport.read_exact(&mut req_buf[4..])?;
+    let (req_frame, _) = decode_frame(&req_buf)?;
+    let requested_hashes = match req_frame {
+        Frame::ChunkRequest { chunk_hashes } => chunk_hashes,
+        Frame::Complete { .. } => Vec::new(),
+        _ => anyhow::bail!("unexpected frame: {:?}", req_frame.name()),
+    };
+
+    if requested_hashes.is_empty() {
+        // No chunks to send — send Complete and finish
+        let complete = Frame::Complete { status: 0 };
+        let complete_enc = encode_frame(&complete)?;
+        sender_transport.write_all(&complete_enc)?;
+        sender_transport.flush()?;
+        return Ok(BenchStats {
+            transfer_time: t0.elapsed(),
+            bytes_sent: 0,
+            chunks_sent: 0,
+        });
+    }
+
+    // ── Send chunks ─────────────────────────────────────────────
+    // Memory-map source for zero-copy access
+    let src_file = MappedFile::open(&src_path)?;
+    let src_data = src_file.as_slice();
+
+    // Build hash → chunk info map
+    let hash_to_chunk: std::collections::HashMap<[u8; 16], &crate::transfer::proto::frame::ChunkInfo> = manifest
+        .chunks
+        .iter()
+        .map(|c| (c.hash, c))
+        .collect();
+
+    let mut bytes_sent: u64 = 0;
+    let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024);
+
+    for hash in &requested_hashes {
+        let info = hash_to_chunk.get(hash)
+            .ok_or_else(|| anyhow::anyhow!("unknown chunk hash"))?;
+
+        let start = info.offset as usize;
+        let end = start + info.length as usize;
+        let chunk_data = &src_data[start..end];
+
+        if let Some(ref comp) = compressor {
+            let compressed = comp.compress(chunk_data);
+            let frame_len = 1 + 8 + 4 + 16 + compressed.len();
+            bytes_sent += compressed.len() as u64;
+
+            stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+            stream_buf.push(0x12); // CompressedChunkData tag
+            stream_buf.extend_from_slice(&info.offset.to_le_bytes());
+            stream_buf.extend_from_slice(&info.length.to_le_bytes());
+            stream_buf.extend_from_slice(&info.hash);
+            stream_buf.extend_from_slice(&compressed);
+        } else {
+            let frame_len = 1 + 8 + 4 + 16 + info.length;
+            bytes_sent += info.length as u64;
+
+            stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+            stream_buf.push(0x04); // ChunkData tag
+            stream_buf.extend_from_slice(&info.offset.to_le_bytes());
+            stream_buf.extend_from_slice(&info.length.to_le_bytes());
+            stream_buf.extend_from_slice(&info.hash);
+            stream_buf.extend_from_slice(chunk_data);
+        }
+
+        sender_transport.write_all(&stream_buf)?;
+        stream_buf.clear();
+    }
+    sender_transport.flush()?;
+
+    // ── Read Complete from receiver ─────────────────────────────
+    let mut len_buf = [0u8; 4];
+    sender_transport.read_exact(&mut len_buf)?;
+    let resp_len = u32::from_le_bytes(len_buf) as usize;
+    let mut resp_buf = vec![0u8; resp_len + 4];
+    resp_buf[..4].copy_from_slice(&len_buf);
+    sender_transport.read_exact(&mut resp_buf[4..])?;
+    let (resp_frame, _) = decode_frame(&resp_buf)?;
+    match resp_frame {
+        Frame::Complete { status } => {
+            if status != 0 {
+                anyhow::bail!("receiver reported error status: {status}");
+            }
+        }
+        _ => anyhow::bail!("expected Complete, got {:?}", resp_frame.name()),
+    }
+
+    sender_transport.close().ok();
+
+    let elapsed = t0.elapsed();
+
+    // Wait for receiver
+    receiver_handle.join().expect("receiver thread panicked")?;
+
+    Ok(BenchStats {
+        transfer_time: elapsed,
+        bytes_sent,
+        chunks_sent: requested_hashes.len(),
+    })
+}
+
+// ── Transport creation helpers ──────────────────────────────────
+
+/// Create a pair of connected TCP transports (sender, receiver).
+fn create_tcp_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+
+    let receiver_handle: std::thread::JoinHandle<Result<Box<dyn Transport>>> =
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept()
+                .context("TCP accept failed")?;
+            stream.set_nodelay(true)?;
+            let transport = crate::transfer::transport::tcp::TcpTransport::from_stream(stream);
+            Ok(Box::new(transport) as Box<dyn Transport>)
+        });
+
+    // Sender connects
+    let stream = TcpStream::connect(addr)?;
+    stream.set_nodelay(true)?;
+    let sender = Box::new(crate::transfer::transport::tcp::TcpTransport::from_stream(stream))
+        as Box<dyn Transport>;
+
+    let receiver = receiver_handle.join().expect("TCP accept thread panicked")?;
+    Ok((sender, receiver))
+}
+
+/// Create a pair of connected TLS transports.
+fn create_tls_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+
+    // Generate self-signed cert (same as bench.rs)
+    let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()])
+        .map_err(|e| anyhow::anyhow!("failed to generate cert: {e}"))?;
+    let cert_pem = cert.cert.pem();
+    let key_pem = cert.key_pair.serialize_pem();
+
+    let receiver_handle: std::thread::JoinHandle<Result<Box<dyn Transport>>> =
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept()
+                .context("TLS accept failed")?;
+            stream.set_nodelay(true)?;
+            let tls = crate::transfer::transport::tls::accept_tls(
+                stream,
+                cert_pem.as_bytes(),
+                key_pem.as_bytes(),
+            ).context("TLS handshake failed")?;
+            Ok(Box::new(tls) as Box<dyn Transport>)
+        });
+
+    // Sender connects with TOFU (trust on first use)
+    let sender = Box::new(
+        crate::transfer::transport::tls::TlsTransport::connect(
+            &addr.ip().to_string(),
+            addr.port(),
+            None, // trust on first use
+        ).context("TLS connect failed")?,
+    ) as Box<dyn Transport>;
+
+    let receiver = receiver_handle.join().expect("TLS accept thread panicked")?;
+    Ok((sender, receiver))
+}
+
+/// Create a pair of connected QUIC transports.
+fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
+    // Generate self-signed cert
+    let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()])
+        .map_err(|e| anyhow::anyhow!("failed to generate cert: {e}"))?;
+    let cert_pem = cert.cert.pem();
+    let key_pem = cert.key_pair.serialize_pem();
+
+    // Use a default QUIC config
+    use crate::transfer::transport::quic::QuicConfig;
+
+    let quic_cfg = QuicConfig {
+        mtu: 9000,
+        stream_window: 8 * 1024 * 1024,
+        conn_window: 32 * 1024 * 1024,
+        idle_timeout: Some(std::time::Duration::from_secs(5)),
+        flush_threshold: 65536,
+    };
+
+    // Bind server endpoint
+    let server_addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let (server_endpoint, server_port) = {
+        let socket = std::net::UdpSocket::bind(server_addr)?;
+        let port = socket.local_addr()?.port();
+        (socket, port)
+    };
+
+    // We need to use quinn directly since accept_quic and connect
+    // both create their own endpoints.  For a paired local test,
+    // we create both endpoints and wire them together.
+    use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+    use std::sync::Arc;
+    use crate::transfer::transport::quic::QuicConfig as QC;
+
+    let rt = crate::transfer::transport::quic::quic_runtime();
+
+    // Parse certs for server config
+    let cert_der = rustls::pki_types::CertificateDer::from(
+        pem::parse(cert_pem.as_bytes())
+            .map_err(|e| anyhow::anyhow!("cert parse: {e}"))?
+            .contents().to_vec(),
+    );
+    let key_der = rustls::pki_types::PrivateKeyDer::from(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(
+            pem::parse(key_pem.as_bytes())
+                .map_err(|e| anyhow::anyhow!("key parse: {e}"))?
+                .contents().to_vec(),
+        ),
+    );
+
+    let tls_server = Arc::new(
+        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der.clone()], key_der.clone_key())
+            .context("TLS server config")?,
+    );
+    let quic_server = QuicServerConfig::try_from(tls_server)
+        .map_err(|e| anyhow::anyhow!("QUIC server config: {e}"))?;
+    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server));
+    let transport_cfg = crate::transfer::transport::quic::build_transport_config(&quic_cfg);
+    let transport_cfg_arc = Arc::new(transport_cfg);
+    let transport_cfg_for_server = transport_cfg_arc.clone();
+    server_config.transport_config(transport_cfg_for_server);
+
+    // Client TLS config (TOFU)
+    let tls_client = Arc::new(
+        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(
+                crate::transfer::transport::tls::TofuVerifier,
+            ))
+            .with_no_client_auth(),
+    );
+    let quic_client_config = QuicClientConfig::try_from(tls_client)
+        .map_err(|e| anyhow::anyhow!("QUIC client config: {e}"))?;
+    let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_config));
+    let transport_cfg_arc2 = transport_cfg_arc.clone();
+    client_config.transport_config(transport_cfg_arc2);
+
+    let (sender_transport, receiver_transport) = rt.block_on(async {
+        // Server endpoint
+        let server_socket = std::net::UdpSocket::bind("127.0.0.1:0")
+            .context("bind server UDP")?;
+        let server_port = server_socket.local_addr()?.port();
+
+        let server_endpoint = quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(server_config),
+            server_socket,
+            Arc::new(quinn::TokioRuntime),
+        ).context("create server endpoint")?;
+
+        // Client endpoint
+        let client_socket = std::net::UdpSocket::bind("127.0.0.1:0")
+            .context("bind client UDP")?;
+
+        let mut client_endpoint = quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            None, // no server config
+            client_socket,
+            Arc::new(quinn::TokioRuntime),
+        ).context("create client endpoint")?;
+
+        client_endpoint.set_default_client_config(client_config);
+
+        // Connect
+        let server_addr: std::net::SocketAddr = format!("127.0.0.1:{server_port}").parse()?;
+        let connecting = client_endpoint.connect(server_addr, "prsync")
+            .context("initiate QUIC connection")?;
+
+        // Accept on server
+        let incoming = server_endpoint.accept().await
+            .context("QUIC accept")?;
+        let server_conn = incoming.into_future().await
+            .context("QUIC handshake")?;
+
+        // Complete client connection
+        let client_conn = connecting.await
+            .context("QUIC connect finish")?;
+
+        // Open streams
+        let (mut client_send, client_recv) = client_conn.open_bi().await
+            .context("open client BI stream")?;
+        client_send.write(&[0u8]).await.ok(); // signal byte
+
+        let (server_send, mut server_recv) = server_conn.accept_bi().await
+            .context("accept server BI stream")?;
+        let mut signal = [0u8; 1];
+        let _ = server_recv.read(&mut signal).await; // read signal
+
+        let peer = server_conn.remote_address().to_string();
+
+        let sender = crate::transfer::transport::quic::QuicTransport::from_parts(
+            client_endpoint,
+            client_conn,
+            client_send,
+            client_recv,
+            format!("127.0.0.1:{server_port}"),
+        );
+
+        let receiver = crate::transfer::transport::quic::QuicTransport::from_parts(
+            server_endpoint,
+            server_conn,
+            server_send,
+            server_recv,
+            peer,
+        );
+
+        Ok::<_, anyhow::Error>((Box::new(sender) as Box<dyn Transport>, Box::new(receiver) as Box<dyn Transport>))
+    })?;
+
+    Ok((sender_transport, receiver_transport))
+}
+
+// ── Receiver logic ──────────────────────────────────────────────
+
+/// Receive a benchmark file from the sender.
+fn receive_bench_file(
+    mut transport: Box<dyn Transport>,
+    dest: &std::path::Path,
+    manifest: &crate::transfer::proto::frame::FileInfo,
+    compress: bool,
+    compressor: Option<Box<dyn Compressor + Sync>>,
+) -> Result<()> {
+    // Create destination
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut writer = crate::io::positional::PositionalWriter::new(dest, manifest.size)?;
+
+    // Read frames until done
+    let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
+    loop {
+        // Read 4-byte length prefix
+        match transport.read_exact(&mut [0u8; 4]) {
+            Ok(()) => {}
+            Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(anyhow::anyhow!("read frame length: {e}")),
+        }
+        // Actually read the length
+        let mut len_buf = [0u8; 4];
+        transport.read_exact(&mut len_buf)?;
+        let frame_len = u32::from_le_bytes(len_buf) as usize;
+
+        recv_buf.clear();
+        recv_buf.reserve(frame_len);
+        unsafe { recv_buf.set_len(frame_len); }
+        transport.read_exact(&mut recv_buf)?;
+
+        let tag = recv_buf[0];
+        match tag {
+            0x04 => {
+                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
+                let data = &recv_buf[29..];
+                writer.write_at(offset, data)?;
+            }
+            0x12 => {
+                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
+                let _uncompressed_length = u32::from_le_bytes(recv_buf[9..13].try_into().unwrap());
+                let compressed = &recv_buf[29..];
+                if let Some(ref comp) = compressor {
+                    let decompressed = comp.decompress(compressed)
+                        .ok_or_else(|| anyhow::anyhow!("decompression failed at offset {offset}"))?;
+                    writer.write_at(offset, &decompressed)?;
+                } else {
+                    anyhow::bail!("compressed chunk but no compressor");
+                }
+            }
+            _ => anyhow::bail!("unexpected frame tag: 0x{tag:02x}"),
+        }
+    }
+
+    writer.finalize()?;
+
+    // Send Complete
+    let complete = Frame::Complete { status: 0 };
+    let encoded = encode_frame(&complete)?;
+    transport.write_all(&encoded)?;
+    transport.flush()?;
+
+    transport.close().ok();
+    Ok(())
+}
+
+/// Adaptive chunk target size based on file size.
+fn adaptive_chunk_size(file_size: u64) -> u64 {
+    if file_size <= 16 * 1024 * 1024 {
+        16 * 1024 // 16 KiB
+    } else if file_size <= 256 * 1024 * 1024 {
+        64 * 1024 // 64 KiB
+    } else if file_size <= 1024 * 1024 * 1024 {
+        256 * 1024 // 256 KiB
+    } else {
+        1024 * 1024 // 1 MiB
+    }
+}

@@ -23,6 +23,7 @@ pub mod scan;
 pub mod transfer;
 
 pub mod bench;
+pub mod bench_suite;
 pub mod compress;
 pub mod net;
 pub mod utils;

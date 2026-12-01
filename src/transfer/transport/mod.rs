@@ -29,7 +29,7 @@ pub trait Transport: Read + Write + Send {
 }
 
 /// Connection type for parallel transfers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ConnType {
     /// Plain TCP.
     Tcp,

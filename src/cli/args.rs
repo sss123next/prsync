@@ -223,6 +223,19 @@ pub struct Args {
     /// multi-core throughput scaling.
     #[arg(long, default_value_t = 1)]
     pub parallel: usize,
+
+    // ── Benchmark suite ────────────────────────────────────────────
+
+    /// Run the full benchmark suite (all combinations of transport,
+    /// compression, hash, and parallelism).  Appends results to
+    /// `bench_report.md`.
+    #[arg(long)]
+    pub bench_suite: bool,
+
+    /// Run a specific benchmark profile: fast-lan, balanced, secure,
+    /// lossy, max-compress, local-nvme.  Implies --bench-suite.
+    #[arg(long)]
+    pub bench_profile: Option<String>,
 }
 
 /// Network performance profile — presets for LAN / Internet / Lossy links.

@@ -41,7 +41,7 @@ use super::Transport;
 const QUIC_DEFAULT_PORT: u16 = 8731;
 
 /// Global tokio multi-thread runtime shared by all QUIC operations.
-fn quic_runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn quic_runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Runtime::new()
@@ -147,7 +147,7 @@ impl QuicConfig {
 }
 
 /// Build a quinn `TransportConfig` from a `QuicConfig`.
-fn build_transport_config(cfg: &QuicConfig) -> quinn::TransportConfig {
+pub(crate) fn build_transport_config(cfg: &QuicConfig) -> quinn::TransportConfig {
     let mut tc = quinn::TransportConfig::default();
     tc.max_concurrent_bidi_streams(quinn::VarInt::from_u32(256));
     tc.stream_receive_window(quinn::VarInt::from_u64(cfg.stream_window).unwrap_or(quinn::VarInt::MAX));

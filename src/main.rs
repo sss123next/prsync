@@ -55,6 +55,49 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // ── Benchmark suite (Phase 1) ──────────────────────────────────
+    if args.bench_suite || args.bench_profile.is_some() {
+        if let Some(ref profile_name) = args.bench_profile {
+            // Run a specific profile
+            let profiles = prsync::bench_suite::profile::all_profiles();
+            let profile = profiles.iter().find(|p| p.name == profile_name);
+            match profile {
+                Some(p) => {
+                    eprintln!("Running profile: {} — {}", p.name, p.description);
+                    let reports = prsync::bench_suite::run_profiles(&[p.clone()]);
+                    eprintln!(
+                        "Profile '{}' complete — {} benchmarks",
+                        profile_name,
+                        reports[0].1.results.len(),
+                    );
+                }
+                None => {
+                    eprintln!("prsync: unknown profile '{profile_name}'");
+                    eprintln!("Available profiles:");
+                    for p in &profiles {
+                        eprintln!("  {} — {}", p.name, p.description);
+                    }
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            // Run comprehensive matrix
+            eprintln!("prsync: running comprehensive benchmark matrix...");
+            let report = prsync::bench_suite::run_comprehensive_matrix();
+            let best = report.best_configs();
+            eprintln!(
+                "Fastest: {:.1} MB/s ({:.2} Gbps) — {} | {} | p{}",
+                best.fastest.throughput_mbps,
+                best.fastest.throughput_gbps,
+                best.fastest.compression_label(),
+                best.fastest.hash_label(),
+                best.fastest.config.parallel,
+            );
+            eprintln!("Results appended to bench_report.md + bench_report.json");
+        }
+        return ExitCode::SUCCESS;
+    }
+
     // ── Determine mode from source/dest paths ───────────────────
     let source_is_remote = is_remote_path(&args.source);
     let dest_is_remote = is_remote_path(&args.dest);

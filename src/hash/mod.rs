@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use crate::scan::chunker::Chunk;
 
 /// Supported hash algorithms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum HashAlgo {
     /// xxh128 (XXH3-128) — default, fastest
     Xxh128,

@@ -17,7 +17,7 @@ pub mod zstd_compress;
 use std::fmt;
 
 /// Supported compression algorithms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum CompressionAlgo {
     /// Zstandard — best compression ratio, fast (default).
     Zstd,
