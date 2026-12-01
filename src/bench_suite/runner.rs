@@ -176,7 +176,6 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
         .collect();
 
     let mut bytes_sent: u64 = 0;
-    let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
 
     for hash in &requested_hashes {
         let info = hash_to_chunk.get(hash)
@@ -191,26 +190,29 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
             let frame_len = 1 + 8 + 4 + 16 + compressed.len();
             bytes_sent += compressed.len() as u64;
 
-            stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-            stream_buf.push(0x12); // CompressedChunkData tag
-            stream_buf.extend_from_slice(&info.offset.to_le_bytes());
-            stream_buf.extend_from_slice(&info.length.to_le_bytes());
-            stream_buf.extend_from_slice(&info.hash);
-            stream_buf.extend_from_slice(&compressed);
+            let mut hdr = [0u8; 33];
+            hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+            hdr[4] = 0x12;
+            hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
+            hdr[13..17].copy_from_slice(&info.length.to_le_bytes());
+            hdr[17..33].copy_from_slice(&info.hash);
+
+            sender_transport.write_all(&hdr)?;
+            sender_transport.write_all(&compressed)?;
         } else {
             let frame_len = 1 + 8 + 4 + 16 + info.length;
             bytes_sent += info.length as u64;
 
-            stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-            stream_buf.push(0x04); // ChunkData tag
-            stream_buf.extend_from_slice(&info.offset.to_le_bytes());
-            stream_buf.extend_from_slice(&info.length.to_le_bytes());
-            stream_buf.extend_from_slice(&info.hash);
-            stream_buf.extend_from_slice(chunk_data);
-        }
+            let mut hdr = [0u8; 33];
+            hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+            hdr[4] = 0x04;
+            hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
+            hdr[13..17].copy_from_slice(&info.length.to_le_bytes());
+            hdr[17..33].copy_from_slice(&info.hash);
 
-        sender_transport.write_all(&stream_buf)?;
-        stream_buf.clear();
+            sender_transport.write_all(&hdr)?;
+            sender_transport.write_all(chunk_data)?;
+        }
     }
     sender_transport.flush()?;
 
@@ -533,8 +535,9 @@ fn receive_bench_file(
     // (sender waits for Complete, receiver waits for EOF — never happens
     // because sender never half-closes the write side).
     //
-    // NOTE: benchmark mode — discard data on receive (no PositionalWriter)
-    // to measure pure protocol throughput without disk I/O overhead.
+    // Write received data to destination via PositionalWriter (uses
+    // pwrite64 — single syscall per chunk).
+    let mut writer = crate::io::positional::PositionalWriter::new(dest, manifest.size)?;
     let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
     let mut chunks_received = 0usize;
     let expected_chunks = manifest.chunks.len();
@@ -557,14 +560,25 @@ fn receive_bench_file(
         let tag = recv_buf[0];
         match tag {
             0x04 => {
-                // discard data — benchmark mode
+                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
+                let data = &recv_buf[29..];
+                writer.write_at(offset, data)?;
                 chunks_received += 1;
             }
             0x12 => {
+                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
+                let uncompressed_length = u32::from_le_bytes(recv_buf[9..13].try_into().unwrap());
+                let compressed = &recv_buf[29..];
                 if let Some(ref comp) = compressor {
-                    let compressed = &recv_buf[29..];
-                    let _ = comp.decompress(compressed)
-                        .ok_or_else(|| anyhow::anyhow!("decompression failed @ chunk {chunks_received}"))?;
+                    let decompressed = comp.decompress(compressed)
+                        .ok_or_else(|| anyhow::anyhow!("decompression failed at offset {offset}"))?;
+                    if decompressed.len() != uncompressed_length as usize {
+                        anyhow::bail!(
+                            "decompressed size mismatch at offset {offset}: expected {uncompressed_length}, got {}",
+                            decompressed.len(),
+                        );
+                    }
+                    writer.write_at(offset, &decompressed)?;
                     chunks_received += 1;
                 } else {
                     anyhow::bail!("compressed chunk but no compressor");
@@ -582,6 +596,8 @@ fn receive_bench_file(
             manifest.chunks.len(),
         );
     }
+
+    writer.finalize()?;
 
     // ── Send Complete ──────────────────────────────────────────
     let complete = Frame::Complete { status: 0 };

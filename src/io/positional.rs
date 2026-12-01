@@ -53,19 +53,11 @@ impl PositionalWriter {
         Ok(Self { file, path })
     }
 
-    /// Write `data` at the given `offset`.
-    ///
-    /// The file must have been pre-allocated to at least `offset + data.len()`.
+    /// Write `data` at the given `offset` using `pwrite64` — single
+    /// syscall, no seek race, thread-safe.  Replaces the old seek+write
+    /// pattern (2 syscalls).
     pub fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<()> {
-        self.file
-            .seek(SeekFrom::Start(offset))
-            .with_context(|| format!("seek failed at offset {} in {}", offset, self.path))?;
-
-        self.file
-            .write_all(data)
-            .with_context(|| format!("write failed at offset {} in {}", offset, self.path))?;
-
-        Ok(())
+        self.write_at_pwrite(offset, data)
     }
 
     /// Write `data` at the given `offset` using `pwrite64` — thread-safe,

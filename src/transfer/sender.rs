@@ -1,6 +1,7 @@
 //! Sending engine — orchestrates file scan, manifest exchange,
 //! and chunk transfer over one or more parallel transport streams.
 
+use std::io::{IoSlice, Write};
 use std::path::Path;
 use std::time::Instant;
 
@@ -121,8 +122,11 @@ pub fn send_file_with_manifest(
     // The transport (especially QUIC) may buffer internally and defer the
     // actual send until the final `.flush()` to minimise expensive `block_on`
     // calls into the async runtime.
+    //
+    // Uses write_vectored to avoid copying chunk_data into batch_buf:
+    // the header (33 bytes) is built on the stack, then sent alongside
+    // the data slice in a single writev syscall.
     let mut bytes_sent: u64 = 0;
-    let mut batch_buf = Vec::with_capacity(8 * 1024 * 1024); // 8 MiB pre-alloc — avoid realloc on large chunks
     let t_prep = t0.elapsed();
 
     for hash in requested_hashes.iter() {
@@ -139,33 +143,33 @@ pub fn send_file_with_manifest(
             let frame_len = 1 + 8 + 4 + 16 + compressed.len(); // tag+offset+len+hash+data
             bytes_sent += compressed.len() as u64;
 
-            // Encode CompressedChunkData directly into batch_buf
-            let len_bytes = (frame_len as u32).to_le_bytes();
-            batch_buf.extend_from_slice(&len_bytes);
-            batch_buf.push(0x12); // CompressedChunkData tag
-            batch_buf.extend_from_slice(&info.offset.to_le_bytes());
-            batch_buf.extend_from_slice(&info.length.to_le_bytes()); // uncompressed length
-            batch_buf.extend_from_slice(&info.hash);
-            batch_buf.extend_from_slice(&compressed);
+            // Build header on stack (33 bytes) and send via two write_all
+            // calls to avoid memcpy into a staging buffer.  write_vectored
+            // is not used because TcpTransport does not override the
+            // default (which may return short writes on the second buffer).
+            let mut hdr = [0u8; 33];
+            hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+            hdr[4] = 0x12; // CompressedChunkData tag
+            hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
+            hdr[13..17].copy_from_slice(&info.length.to_le_bytes()); // uncompressed
+            hdr[17..33].copy_from_slice(&info.hash);
+
+            transport.write_all(&hdr)?;
+            transport.write_all(&compressed)?;
         } else {
             let frame_len = 1 + 8 + 4 + 16 + info.length; // tag+offset+len+hash+data
             bytes_sent += info.length as u64;
 
-            // Encode ChunkData directly into batch_buf — zero extra copies
-            let len_bytes = (frame_len as u32).to_le_bytes();
-            batch_buf.extend_from_slice(&len_bytes);
-            batch_buf.push(0x04); // ChunkData tag
-            batch_buf.extend_from_slice(&info.offset.to_le_bytes());
-            batch_buf.extend_from_slice(&info.length.to_le_bytes());
-            batch_buf.extend_from_slice(&info.hash);
-            batch_buf.extend_from_slice(chunk_data);
-        }
+            let mut hdr = [0u8; 33];
+            hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+            hdr[4] = 0x04; // ChunkData tag
+            hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
+            hdr[13..17].copy_from_slice(&info.length.to_le_bytes());
+            hdr[17..33].copy_from_slice(&info.hash);
 
-        // Send this chunk to the transport — the transport buffers
-        // internally and only flushes on explicit `.flush()` or when
-        // its internal buffer exceeds `flush_threshold`.
-        transport.write_all(&batch_buf)?;
-        batch_buf.clear();
+            transport.write_all(&hdr)?;
+            transport.write_all(chunk_data)?;
+        }
     }
 
     // Final flush — triggers the actual send for buffered transports
@@ -351,7 +355,6 @@ pub fn send_file_parallel(
         for (mut stream, chunk_hashes) in data_streams.into_iter().zip(chunk_slices) {
             let handle = s.spawn(move || {
                 let mut bytes = 0u64;
-                let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024);
                 for hash in chunk_hashes {
                     let info = hash_map
                         .get(hash)
@@ -366,26 +369,29 @@ pub fn send_file_parallel(
                         let frame_len = 1 + 8 + 4 + 16 + compressed.len();
                         bytes += compressed.len() as u64;
 
-                        stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-                        stream_buf.push(0x12);
-                        stream_buf.extend_from_slice(&info.offset.to_le_bytes());
-                        stream_buf.extend_from_slice(&info.length.to_le_bytes());
-                        stream_buf.extend_from_slice(&info.hash);
-                        stream_buf.extend_from_slice(&compressed);
+                        let mut hdr = [0u8; 33];
+                        hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+                        hdr[4] = 0x12;
+                        hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
+                        hdr[13..17].copy_from_slice(&info.length.to_le_bytes());
+                        hdr[17..33].copy_from_slice(&info.hash);
+
+                        stream.write_all(&hdr)?;
+                        stream.write_all(&compressed)?;
                     } else {
                         let frame_len = 1 + 8 + 4 + 16 + info.length;
                         bytes += info.length as u64;
 
-                        stream_buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-                        stream_buf.push(0x04);
-                        stream_buf.extend_from_slice(&info.offset.to_le_bytes());
-                        stream_buf.extend_from_slice(&info.length.to_le_bytes());
-                        stream_buf.extend_from_slice(&info.hash);
-                        stream_buf.extend_from_slice(data);
-                    }
+                        let mut hdr = [0u8; 33];
+                        hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+                        hdr[4] = 0x04;
+                        hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
+                        hdr[13..17].copy_from_slice(&info.length.to_le_bytes());
+                        hdr[17..33].copy_from_slice(&info.hash);
 
-                    stream.write_all(&stream_buf)?;
-                    stream_buf.clear();
+                        stream.write_all(&hdr)?;
+                        stream.write_all(data)?;
+                    }
                 }
                 stream.flush()?;
                 stream.close().ok();
