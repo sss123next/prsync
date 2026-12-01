@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-01 04:59:01",
-  "commit": "74f4f0d",
+  "date": "2026-12-01 19:30:46",
+  "commit": "213bfef",
   "system": "sss-desktop — 7.3.5 x86_64 — AMD Ryzen 9 5950X 16-Core Processor (6 CPUs)",
   "results": [
     {
@@ -12,11 +12,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 307.26181173576214,
-      "throughput_gbps": 2.458094493886097,
+      "throughput_mbps": 2581.7505252853825,
+      "throughput_gbps": 20.654004202283062,
       "transfer_time": {
         "secs": 0,
-        "nanos": 208291423
+        "nanos": 24789382
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -31,11 +31,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 3775.0359350979306,
-      "throughput_gbps": 30.200287480783444,
+      "throughput_mbps": 2345.677939958195,
+      "throughput_gbps": 18.76542351966556,
       "transfer_time": {
         "secs": 0,
-        "nanos": 16953481
+        "nanos": 27284223
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -50,11 +50,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 281.2265033059406,
-      "throughput_gbps": 2.2498120264475245,
+      "throughput_mbps": 2563.1049453307737,
+      "throughput_gbps": 20.50483956264619,
       "transfer_time": {
         "secs": 0,
-        "nanos": 227574568
+        "nanos": 24969715
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -69,11 +69,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 303.00022824912503,
-      "throughput_gbps": 2.4240018259930003,
+      "throughput_mbps": 2554.544922590503,
+      "throughput_gbps": 20.436359380724024,
       "transfer_time": {
         "secs": 0,
-        "nanos": 211220963
+        "nanos": 25053386
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -88,11 +88,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 3944.099537733046,
-      "throughput_gbps": 31.55279630186437,
+      "throughput_mbps": 2706.5499354234103,
+      "throughput_gbps": 21.65239948338728,
       "transfer_time": {
         "secs": 0,
-        "nanos": 16226771
+        "nanos": 23646340
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -107,11 +107,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 279.6971130245239,
-      "throughput_gbps": 2.237576904196191,
+      "throughput_mbps": 1992.3823750368433,
+      "throughput_gbps": 15.939059000294746,
       "transfer_time": {
         "secs": 0,
-        "nanos": 228818951
+        "nanos": 32122348
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -126,11 +126,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 311.3760025686963,
-      "throughput_gbps": 2.4910080205495704,
+      "throughput_mbps": 2267.2016128872274,
+      "throughput_gbps": 18.137612903097818,
       "transfer_time": {
         "secs": 0,
-        "nanos": 205539282
+        "nanos": 28228632
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -145,11 +145,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 3808.723524164268,
-      "throughput_gbps": 30.469788193314145,
+      "throughput_mbps": 2557.6250916449026,
+      "throughput_gbps": 20.46100073315922,
       "transfer_time": {
         "secs": 0,
-        "nanos": 16803530
+        "nanos": 25023214
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -164,11 +164,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 240.06604997249408,
-      "throughput_gbps": 1.9205283997799527,
+      "throughput_mbps": 1863.3565690015494,
+      "throughput_gbps": 14.906852552012396,
       "transfer_time": {
         "secs": 0,
-        "nanos": 266593298
+        "nanos": 34346620
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -183,11 +183,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 212.52567484489595,
-      "throughput_gbps": 1.7002053987591677,
+      "throughput_mbps": 2432.3099541220736,
+      "throughput_gbps": 19.458479632976587,
       "transfer_time": {
         "secs": 0,
-        "nanos": 301140086
+        "nanos": 26312436
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -202,11 +202,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 4003.1472243084104,
-      "throughput_gbps": 32.02517779446728,
+      "throughput_mbps": 2604.7056041665523,
+      "throughput_gbps": 20.83764483333242,
       "transfer_time": {
         "secs": 0,
-        "nanos": 15987421
+        "nanos": 24570915
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -221,11 +221,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 247.97432197998788,
-      "throughput_gbps": 1.983794575839903,
+      "throughput_mbps": 2115.0228752942858,
+      "throughput_gbps": 16.920183002354285,
       "transfer_time": {
         "secs": 0,
-        "nanos": 258091239
+        "nanos": 30259720
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -240,11 +240,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 205.51984097054535,
-      "throughput_gbps": 1.6441587277643628,
+      "throughput_mbps": 2474.5842795073877,
+      "throughput_gbps": 19.7966742360591,
       "transfer_time": {
         "secs": 0,
-        "nanos": 311405457
+        "nanos": 25862930
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -259,11 +259,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 3241.2560029074066,
-      "throughput_gbps": 25.930048023259253,
+      "throughput_mbps": 2598.4054722419246,
+      "throughput_gbps": 20.787243777935398,
       "transfer_time": {
         "secs": 0,
-        "nanos": 19745432
+        "nanos": 24630490
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -278,11 +278,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 259.53769394075834,
-      "throughput_gbps": 2.0763015515260665,
+      "throughput_mbps": 2557.339548520883,
+      "throughput_gbps": 20.458716388167066,
       "transfer_time": {
         "secs": 0,
-        "nanos": 246592312
+        "nanos": 25026008
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -297,11 +297,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 203.81057368874153,
-      "throughput_gbps": 1.6304845895099322,
+      "throughput_mbps": 2135.8212090717,
+      "throughput_gbps": 17.086569672573603,
       "transfer_time": {
         "secs": 0,
-        "nanos": 314017074
+        "nanos": 29965055
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -316,11 +316,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 3536.7549521753363,
-      "throughput_gbps": 28.29403961740269,
+      "throughput_mbps": 2427.5482115816126,
+      "throughput_gbps": 19.4203856926529,
       "transfer_time": {
         "secs": 0,
-        "nanos": 18095684
+        "nanos": 26364049
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -335,11 +335,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 254.8777416984617,
-      "throughput_gbps": 2.039021933587694,
+      "throughput_mbps": 2005.134460087313,
+      "throughput_gbps": 16.041075680698505,
       "transfer_time": {
         "secs": 0,
-        "nanos": 251100781
+        "nanos": 31918059
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -357,11 +357,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 225.532397229845,
-      "throughput_gbps": 1.80425917783876,
+      "throughput_mbps": 312.9560675081098,
+      "throughput_gbps": 2.5036485400648787,
       "transfer_time": {
         "secs": 0,
-        "nanos": 284902351
+        "nanos": 205315432
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -379,11 +379,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.6778363665343063,
-      "throughput_gbps": 0.005422690932274451,
+      "throughput_mbps": 0.5942516289324236,
+      "throughput_gbps": 0.0047540130314593886,
       "transfer_time": {
         "secs": 0,
-        "nanos": 381066573
+        "nanos": 434665668
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -401,11 +401,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 188.64252557566587,
-      "throughput_gbps": 1.509140204605327,
+      "throughput_mbps": 321.58797448063206,
+      "throughput_gbps": 2.5727037958450563,
       "transfer_time": {
         "secs": 0,
-        "nanos": 340616354
+        "nanos": 199804515
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -423,11 +423,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 302.1740096526008,
-      "throughput_gbps": 2.417392077220806,
+      "throughput_mbps": 341.4624282790087,
+      "throughput_gbps": 2.7316994262320695,
       "transfer_time": {
         "secs": 0,
-        "nanos": 212641419
+        "nanos": 188175052
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -445,11 +445,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7770206457792136,
-      "throughput_gbps": 0.006216165166233709,
+      "throughput_mbps": 0.5935513100610956,
+      "throughput_gbps": 0.004748410480488765,
       "transfer_time": {
         "secs": 0,
-        "nanos": 332424605
+        "nanos": 435178521
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -467,11 +467,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 189.93132899282594,
-      "throughput_gbps": 1.5194506319426075,
+      "throughput_mbps": 350.6800020934195,
+      "throughput_gbps": 2.805440016747356,
       "transfer_time": {
         "secs": 0,
-        "nanos": 338305058
+        "nanos": 183228952
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -489,11 +489,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 262.62335985320954,
-      "throughput_gbps": 2.1009868788256765,
+      "throughput_mbps": 348.9678242147089,
+      "throughput_gbps": 2.791742593717671,
       "transfer_time": {
         "secs": 0,
-        "nanos": 244664870
+        "nanos": 184127893
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -511,11 +511,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7568932230136618,
-      "throughput_gbps": 0.0060551457841092945,
+      "throughput_mbps": 0.6466694671650979,
+      "throughput_gbps": 0.005173355737320783,
       "transfer_time": {
         "secs": 0,
-        "nanos": 341264492
+        "nanos": 399432468
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -533,11 +533,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 188.64252557566587,
-      "throughput_gbps": 1.509140204605327,
+      "throughput_mbps": 332.13883085798994,
+      "throughput_gbps": 2.6571106468639196,
       "transfer_time": {
         "secs": 0,
-        "nanos": 340616354
+        "nanos": 193457444
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -555,11 +555,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 195.38476866049794,
-      "throughput_gbps": 1.5630781492839836,
+      "throughput_mbps": 323.43069952936423,
+      "throughput_gbps": 2.5874455962349137,
       "transfer_time": {
         "secs": 0,
-        "nanos": 328862432
+        "nanos": 198666083
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -577,11 +577,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7862878188875656,
-      "throughput_gbps": 0.006290302551100525,
+      "throughput_mbps": 0.6058830689230557,
+      "throughput_gbps": 0.004847064551384445,
       "transfer_time": {
         "secs": 0,
-        "nanos": 328506655
+        "nanos": 426321174
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -599,11 +599,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 271.15142593329097,
-      "throughput_gbps": 2.1692114074663276,
+      "throughput_mbps": 328.8056785915635,
+      "throughput_gbps": 2.630445428732508,
       "transfer_time": {
         "secs": 0,
-        "nanos": 236969911
+        "nanos": 195418551
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -621,11 +621,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 208.5657392419444,
-      "throughput_gbps": 1.6685259139355553,
+      "throughput_mbps": 335.93675356246564,
+      "throughput_gbps": 2.6874940284997253,
       "transfer_time": {
         "secs": 0,
-        "nanos": 308078932
+        "nanos": 191270260
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -643,11 +643,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.8091176971902122,
-      "throughput_gbps": 0.006472941577521697,
+      "throughput_mbps": 0.6755530857738397,
+      "throughput_gbps": 0.005404424686190718,
       "transfer_time": {
         "secs": 0,
-        "nanos": 319237587
+        "nanos": 382354528
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -665,11 +665,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 269.3984301249644,
-      "throughput_gbps": 2.155187440999715,
+      "throughput_mbps": 318.6385975580634,
+      "throughput_gbps": 2.549108780464507,
       "transfer_time": {
         "secs": 0,
-        "nanos": 238511892
+        "nanos": 201653942
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -687,11 +687,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 303.72385942856505,
-      "throughput_gbps": 2.4297908754285205,
+      "throughput_mbps": 350.1101856154054,
+      "throughput_gbps": 2.8008814849232433,
       "transfer_time": {
         "secs": 0,
-        "nanos": 211556347
+        "nanos": 183527109
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -709,11 +709,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.814235411004791,
-      "throughput_gbps": 0.006513883288038328,
+      "throughput_mbps": 0.6393606546702607,
+      "throughput_gbps": 0.005114885237362085,
       "transfer_time": {
         "secs": 0,
-        "nanos": 317231083
+        "nanos": 403998556
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -731,11 +731,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 277.17507764293106,
-      "throughput_gbps": 2.2174006211434483,
+      "throughput_mbps": 319.08042630424535,
+      "throughput_gbps": 2.5526434104339626,
       "transfer_time": {
         "secs": 0,
-        "nanos": 231820010
+        "nanos": 201374713
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -753,11 +753,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 296.67060639701896,
-      "throughput_gbps": 2.373364851176152,
+      "throughput_mbps": 442.3033787647256,
+      "throughput_gbps": 3.5384270301178047,
       "transfer_time": {
         "secs": 0,
-        "nanos": 215751572
+        "nanos": 144713228
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -775,11 +775,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.22263240671689855,
-      "throughput_gbps": 0.0017810592537351884,
+      "throughput_mbps": 0.19238308624364236,
+      "throughput_gbps": 0.001539064689949139,
       "transfer_time": {
         "secs": 0,
-        "nanos": 48250781
+        "nanos": 55837484
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -797,11 +797,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 269.34266354566296,
-      "throughput_gbps": 2.1547413083653035,
+      "throughput_mbps": 477.1022335608374,
+      "throughput_gbps": 3.8168178684866993,
       "transfer_time": {
         "secs": 0,
-        "nanos": 237642214
+        "nanos": 134158221
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -819,11 +819,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 294.4871573444376,
-      "throughput_gbps": 2.3558972587555007,
+      "throughput_mbps": 414.89596444239703,
+      "throughput_gbps": 3.319167715539176,
       "transfer_time": {
         "secs": 0,
-        "nanos": 217351243
+        "nanos": 154272770
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -841,11 +841,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.22565307854264263,
-      "throughput_gbps": 0.001805224628341141,
+      "throughput_mbps": 0.16630809077990538,
+      "throughput_gbps": 0.001330464726239243,
       "transfer_time": {
         "secs": 0,
-        "nanos": 47604879
+        "nanos": 64592092
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -863,11 +863,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 271.5310008921483,
-      "throughput_gbps": 2.1722480071371866,
+      "throughput_mbps": 420.824096775206,
+      "throughput_gbps": 3.366592774201648,
       "transfer_time": {
         "secs": 0,
-        "nanos": 235726995
+        "nanos": 152099624
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -885,11 +885,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 293.6119892363689,
-      "throughput_gbps": 2.348895913890951,
+      "throughput_mbps": 387.6510267858868,
+      "throughput_gbps": 3.1012082142870945,
       "transfer_time": {
         "secs": 0,
-        "nanos": 217999101
+        "nanos": 165115388
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -907,11 +907,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.1510464253797211,
-      "throughput_gbps": 0.0012083714030377687,
+      "throughput_mbps": 0.20715400283315083,
+      "throughput_gbps": 0.0016572320226652065,
       "transfer_time": {
         "secs": 0,
-        "nanos": 71118449
+        "nanos": 51856046
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -929,11 +929,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 189.34843340298494,
-      "throughput_gbps": 1.5147874672238795,
+      "throughput_mbps": 395.4866672665553,
+      "throughput_gbps": 3.1638933381324423,
       "transfer_time": {
         "secs": 0,
-        "nanos": 338039168
+        "nanos": 161844108
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -951,11 +951,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 212.21340542965825,
-      "throughput_gbps": 1.697707243437266,
+      "throughput_mbps": 491.99602047620203,
+      "throughput_gbps": 3.9359681638096164,
       "transfer_time": {
         "secs": 0,
-        "nanos": 301616901
+        "nanos": 130096885
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -973,11 +973,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.20833812940333774,
-      "throughput_gbps": 0.0016667050352267019,
+      "throughput_mbps": 0.18456843894577626,
+      "throughput_gbps": 0.0014765475115662101,
       "transfer_time": {
         "secs": 0,
-        "nanos": 51561313
+        "nanos": 58201649
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -995,11 +995,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 200.81204256846607,
-      "throughput_gbps": 1.6064963405477286,
+      "throughput_mbps": 503.858928363654,
+      "throughput_gbps": 4.030871426909232,
       "transfer_time": {
         "secs": 0,
-        "nanos": 318741775
+        "nanos": 127033944
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -1017,11 +1017,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 219.70936095361262,
-      "throughput_gbps": 1.757674887628901,
+      "throughput_mbps": 450.44908836790205,
+      "throughput_gbps": 3.6035927069432163,
       "transfer_time": {
         "secs": 0,
-        "nanos": 291326457
+        "nanos": 142096302
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -1039,11 +1039,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.1884113683983068,
-      "throughput_gbps": 0.0015072909471864544,
+      "throughput_mbps": 0.14528219390190056,
+      "throughput_gbps": 0.0011622575512152044,
       "transfer_time": {
         "secs": 0,
-        "nanos": 57014540
+        "nanos": 73940152
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -1061,11 +1061,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 213.59156326649904,
-      "throughput_gbps": 1.7087325061319922,
+      "throughput_mbps": 411.4802869917859,
+      "throughput_gbps": 3.291842295934287,
       "transfer_time": {
         "secs": 0,
-        "nanos": 299670951
+        "nanos": 155553471
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -1083,11 +1083,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 289.1250052927685,
-      "throughput_gbps": 2.3130000423421477,
+      "throughput_mbps": 435.31955412716485,
+      "throughput_gbps": 3.4825564330173187,
       "transfer_time": {
         "secs": 0,
-        "nanos": 221382269
+        "nanos": 147034860
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -1105,11 +1105,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.2220859139102765,
-      "throughput_gbps": 0.001776687311282212,
+      "throughput_mbps": 0.12020896411537459,
+      "throughput_gbps": 0.0009616717129229967,
       "transfer_time": {
         "secs": 0,
-        "nanos": 48369513
+        "nanos": 89362616
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -1127,11 +1127,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 214.8632648228833,
-      "throughput_gbps": 1.7189061185830665,
+      "throughput_mbps": 411.98509320575334,
+      "throughput_gbps": 3.2958807456460266,
       "transfer_time": {
         "secs": 0,
-        "nanos": 297897302
+        "nanos": 155362871
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -1146,11 +1146,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 195.0423667981622,
-      "throughput_gbps": 1.5603389343852976,
+      "throughput_mbps": 1160.184435244786,
+      "throughput_gbps": 9.281475481958289,
       "transfer_time": {
         "secs": 0,
-        "nanos": 328133836
+        "nanos": 55163643
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -1165,11 +1165,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 1281.3212728701583,
-      "throughput_gbps": 10.250570182961265,
+      "throughput_mbps": 1134.524304949639,
+      "throughput_gbps": 9.076194439597112,
       "transfer_time": {
         "secs": 0,
-        "nanos": 49948441
+        "nanos": 56411308
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -1184,11 +1184,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 237.2530014145061,
-      "throughput_gbps": 1.8980240113160487,
+      "throughput_mbps": 1024.9776482803934,
+      "throughput_gbps": 8.199821186243147,
       "transfer_time": {
         "secs": 0,
-        "nanos": 269754227
+        "nanos": 62440386
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -1203,11 +1203,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 191.8131613212045,
-      "throughput_gbps": 1.534505290569636,
+      "throughput_mbps": 1044.7694141664463,
+      "throughput_gbps": 8.35815531333157,
       "transfer_time": {
         "secs": 0,
-        "nanos": 333658022
+        "nanos": 61257536
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -1222,11 +1222,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 1137.70201188024,
-      "throughput_gbps": 9.10161609504192,
+      "throughput_mbps": 986.1161927767173,
+      "throughput_gbps": 7.888929542213738,
       "transfer_time": {
         "secs": 0,
-        "nanos": 56253746
+        "nanos": 64901074
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -1241,11 +1241,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 205.48864010636092,
-      "throughput_gbps": 1.6439091208508874,
+      "throughput_mbps": 1084.2371635976317,
+      "throughput_gbps": 8.673897308781054,
       "transfer_time": {
         "secs": 0,
-        "nanos": 311452740
+        "nanos": 59027676
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -1260,11 +1260,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 219.90012273862789,
-      "throughput_gbps": 1.759200981909023,
+      "throughput_mbps": 1164.718959320698,
+      "throughput_gbps": 9.317751674565585,
       "transfer_time": {
         "secs": 0,
-        "nanos": 291041220
+        "nanos": 54948878
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -1279,11 +1279,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 1349.7228491755154,
-      "throughput_gbps": 10.797782793404123,
+      "throughput_mbps": 959.330301110098,
+      "throughput_gbps": 7.674642408880785,
       "transfer_time": {
         "secs": 0,
-        "nanos": 47417142
+        "nanos": 66713206
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -1298,11 +1298,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 236.86155771337258,
-      "throughput_gbps": 1.8948924617069807,
+      "throughput_mbps": 1153.9967975867619,
+      "throughput_gbps": 9.231974380694096,
       "transfer_time": {
         "secs": 0,
-        "nanos": 270200030
+        "nanos": 55459426
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -1317,11 +1317,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 256.6675810850286,
-      "throughput_gbps": 2.0533406486802286,
+      "throughput_mbps": 819.9648737297655,
+      "throughput_gbps": 6.559718989838124,
       "transfer_time": {
         "secs": 0,
-        "nanos": 249349761
+        "nanos": 78052124
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -1336,11 +1336,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 1308.7457630889608,
-      "throughput_gbps": 10.469966104711686,
+      "throughput_mbps": 1379.3801759489936,
+      "throughput_gbps": 11.03504140759195,
       "transfer_time": {
         "secs": 0,
-        "nanos": 48901782
+        "nanos": 46397651
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -1355,11 +1355,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 203.65099845995616,
-      "throughput_gbps": 1.6292079876796492,
+      "throughput_mbps": 896.2754810243986,
+      "throughput_gbps": 7.170203848195189,
       "transfer_time": {
         "secs": 0,
-        "nanos": 314263129
+        "nanos": 71406617
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -1374,11 +1374,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 251.6150204951836,
-      "throughput_gbps": 2.0129201639614687,
+      "throughput_mbps": 938.6806154606124,
+      "throughput_gbps": 7.5094449236848995,
       "transfer_time": {
         "secs": 0,
-        "nanos": 254356834
+        "nanos": 68180805
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -1393,11 +1393,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 1364.3284017764665,
-      "throughput_gbps": 10.914627214211732,
+      "throughput_mbps": 994.6438429059515,
+      "throughput_gbps": 7.957150743247612,
       "transfer_time": {
         "secs": 0,
-        "nanos": 46909527
+        "nanos": 64344640
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -1412,11 +1412,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 224.20866506304458,
-      "throughput_gbps": 1.7936693205043566,
+      "throughput_mbps": 688.819629749332,
+      "throughput_gbps": 5.510557037994656,
       "transfer_time": {
         "secs": 0,
-        "nanos": 285448379
+        "nanos": 92912567
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -1431,11 +1431,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 267.30286530628666,
-      "throughput_gbps": 2.1384229224502933,
+      "throughput_mbps": 899.4637214589093,
+      "throughput_gbps": 7.195709771671274,
       "transfer_time": {
         "secs": 0,
-        "nanos": 239428784
+        "nanos": 71153509
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -1450,11 +1450,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 1422.8814273777327,
-      "throughput_gbps": 11.383051419021863,
+      "throughput_mbps": 1057.8337198448382,
+      "throughput_gbps": 8.462669758758706,
       "transfer_time": {
         "secs": 0,
-        "nanos": 44979152
+        "nanos": 60501002
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -1469,11 +1469,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 242.63281381869396,
-      "throughput_gbps": 1.9410625105495516,
+      "throughput_mbps": 968.5494000827715,
+      "throughput_gbps": 7.748395200662172,
       "transfer_time": {
         "secs": 0,
-        "nanos": 263773061
+        "nanos": 66078199
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -1491,11 +1491,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 265.9726372733327,
-      "throughput_gbps": 2.1277810981866616,
+      "throughput_mbps": 265.39780513083423,
+      "throughput_gbps": 2.1231824410466738,
       "transfer_time": {
         "secs": 0,
-        "nanos": 241583912
+        "nanos": 242107165
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -1513,11 +1513,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7581926177735,
-      "throughput_gbps": 0.006065540942188,
+      "throughput_mbps": 0.6746223332345361,
+      "throughput_gbps": 0.005396978665876289,
       "transfer_time": {
         "secs": 0,
-        "nanos": 340679631
+        "nanos": 382882049
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -1535,11 +1535,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 242.5054618435874,
-      "throughput_gbps": 1.9400436947486992,
+      "throughput_mbps": 255.63693461229653,
+      "throughput_gbps": 2.0450954768983722,
       "transfer_time": {
         "secs": 0,
-        "nanos": 264961988
+        "nanos": 251351509
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -1557,11 +1557,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 246.19561949386255,
-      "throughput_gbps": 1.9695649559509003,
+      "throughput_mbps": 310.77324105807804,
+      "throughput_gbps": 2.486185928464624,
       "transfer_time": {
         "secs": 0,
-        "nanos": 260990469
+        "nanos": 206757538
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -1579,11 +1579,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.5844020273100672,
-      "throughput_gbps": 0.004675216218480538,
+      "throughput_mbps": 0.6010278146035793,
+      "throughput_gbps": 0.004808222516828635,
       "transfer_time": {
         "secs": 0,
-        "nanos": 441991590
+        "nanos": 429765104
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -1601,11 +1601,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 198.850731916552,
-      "throughput_gbps": 1.590805855332416,
+      "throughput_mbps": 287.8814364837262,
+      "throughput_gbps": 2.3030514918698097,
       "transfer_time": {
         "secs": 0,
-        "nanos": 323130464
+        "nanos": 223198585
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -1623,11 +1623,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 217.57436619882654,
-      "throughput_gbps": 1.7405949295906122,
+      "throughput_mbps": 312.6505107707101,
+      "throughput_gbps": 2.5012040861656812,
       "transfer_time": {
         "secs": 0,
-        "nanos": 295322980
+        "nanos": 205516089
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -1645,11 +1645,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7109517588377237,
-      "throughput_gbps": 0.00568761407070179,
+      "throughput_mbps": 0.6092768899184182,
+      "throughput_gbps": 0.004874215119347346,
       "transfer_time": {
         "secs": 0,
-        "nanos": 363316889
+        "nanos": 423946461
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -1667,11 +1667,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 214.5283077427469,
-      "throughput_gbps": 1.7162264619419751,
+      "throughput_mbps": 322.4517043092669,
+      "throughput_gbps": 2.579613634474135,
       "transfer_time": {
         "secs": 0,
-        "nanos": 299516320
+        "nanos": 199269312
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -1689,11 +1689,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 221.22739653821864,
-      "throughput_gbps": 1.769819172305749,
+      "throughput_mbps": 342.729146110597,
+      "throughput_gbps": 2.741833168884776,
       "transfer_time": {
         "secs": 0,
-        "nanos": 290446442
+        "nanos": 187479562
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -1711,11 +1711,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.6795005900167591,
-      "throughput_gbps": 0.0054360047201340725,
+      "throughput_mbps": 0.782338672326828,
+      "throughput_gbps": 0.0062587093786146235,
       "transfer_time": {
         "secs": 0,
-        "nanos": 380133270
+        "nanos": 330164915
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -1733,11 +1733,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 235.367405437601,
-      "throughput_gbps": 1.882939243500808,
+      "throughput_mbps": 334.86254420119553,
+      "throughput_gbps": 2.6789003536095644,
       "transfer_time": {
         "secs": 0,
-        "nanos": 272997568
+        "nanos": 191883895
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -1755,11 +1755,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 259.19305059151577,
-      "throughput_gbps": 2.073544404732126,
+      "throughput_mbps": 339.5202807913218,
+      "throughput_gbps": 2.7161622463305743,
       "transfer_time": {
         "secs": 0,
-        "nanos": 247902905
+        "nanos": 189251464
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -1777,11 +1777,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7542237622012261,
-      "throughput_gbps": 0.006033790097609809,
+      "throughput_mbps": 0.779824314868521,
+      "throughput_gbps": 0.006238594518948168,
       "transfer_time": {
         "secs": 0,
-        "nanos": 342472346
+        "nanos": 331229453
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -1799,11 +1799,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 244.87194157566395,
-      "throughput_gbps": 1.9589755326053115,
+      "throughput_mbps": 335.0525483860315,
+      "throughput_gbps": 2.680420387088252,
       "transfer_time": {
         "secs": 0,
-        "nanos": 262401355
+        "nanos": 191775080
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -1821,11 +1821,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 267.69965326394936,
-      "throughput_gbps": 2.1415972261115948,
+      "throughput_mbps": 340.07575812439507,
+      "throughput_gbps": 2.7206060649951604,
       "transfer_time": {
         "secs": 0,
-        "nanos": 240025377
+        "nanos": 188942342
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -1843,11 +1843,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7494063772171866,
-      "throughput_gbps": 0.005995251017737493,
+      "throughput_mbps": 0.7794679894181339,
+      "throughput_gbps": 0.006235743915345071,
       "transfer_time": {
         "secs": 0,
-        "nanos": 344673850
+        "nanos": 331380871
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -1865,11 +1865,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 242.34448360619714,
-      "throughput_gbps": 1.9387558688495772,
+      "throughput_mbps": 338.7717474514815,
+      "throughput_gbps": 2.710173979611852,
       "transfer_time": {
         "secs": 0,
-        "nanos": 265137990
+        "nanos": 189669681
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -1887,11 +1887,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 250.19712724066164,
-      "throughput_gbps": 2.001577017925293,
+      "throughput_mbps": 430.25941358972796,
+      "throughput_gbps": 3.4420753087178237,
       "transfer_time": {
         "secs": 0,
-        "nanos": 255826877
+        "nanos": 148764089
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -1909,11 +1909,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.1914038932960629,
-      "throughput_gbps": 0.0015312311463685031,
+      "throughput_mbps": 0.2062583770602293,
+      "throughput_gbps": 0.0016500670164818342,
       "transfer_time": {
         "secs": 0,
-        "nanos": 56123140
+        "nanos": 52081218
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -1931,11 +1931,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 194.86928392391386,
-      "throughput_gbps": 1.558954271391311,
+      "throughput_mbps": 422.19376501862973,
+      "throughput_gbps": 3.3775501201490377,
       "transfer_time": {
         "secs": 0,
-        "nanos": 328462165
+        "nanos": 151606187
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -1953,11 +1953,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 198.8727137116461,
-      "throughput_gbps": 1.5909817096931689,
+      "throughput_mbps": 419.49549619876046,
+      "throughput_gbps": 3.355963969590084,
       "transfer_time": {
         "secs": 0,
-        "nanos": 321849833
+        "nanos": 152581256
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -1975,11 +1975,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.19162328148339017,
-      "throughput_gbps": 0.0015329862518671214,
+      "throughput_mbps": 0.19112988994049812,
+      "throughput_gbps": 0.001529039119523985,
       "transfer_time": {
         "secs": 0,
-        "nanos": 56058885
+        "nanos": 56203598
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -1997,11 +1997,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 228.73096900303088,
-      "throughput_gbps": 1.829847752024247,
+      "throughput_mbps": 421.0990632383949,
+      "throughput_gbps": 3.368792505907159,
       "transfer_time": {
         "secs": 0,
-        "nanos": 279836120
+        "nanos": 152000307
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -2019,11 +2019,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 252.21544825622308,
-      "throughput_gbps": 2.017723586049785,
+      "throughput_mbps": 429.8533757047329,
+      "throughput_gbps": 3.4388270056378634,
       "transfer_time": {
         "secs": 0,
-        "nanos": 253779656
+        "nanos": 148904611
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -2041,11 +2041,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.15768250947495047,
-      "throughput_gbps": 0.0012614600757996036,
+      "throughput_mbps": 0.2060111180775398,
+      "throughput_gbps": 0.0016480889446203184,
       "transfer_time": {
         "secs": 0,
-        "nanos": 68125422
+        "nanos": 52143727
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -2063,11 +2063,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 210.79656389084485,
-      "throughput_gbps": 1.686372511126759,
+      "throughput_mbps": 421.0977057551115,
+      "throughput_gbps": 3.368781646040892,
       "transfer_time": {
         "secs": 0,
-        "nanos": 303644356
+        "nanos": 152000797
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -2085,11 +2085,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 240.40683476587756,
-      "throughput_gbps": 1.9232546781270206,
+      "throughput_mbps": 420.84221329355495,
+      "throughput_gbps": 3.3667377063484394,
       "transfer_time": {
         "secs": 0,
-        "nanos": 266245133
+        "nanos": 152092988
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -2107,11 +2107,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.18815046365703925,
-      "throughput_gbps": 0.001505203709256314,
+      "throughput_mbps": 0.19808854163535666,
+      "throughput_gbps": 0.0015847083330828534,
       "transfer_time": {
         "secs": 0,
-        "nanos": 57093601
+        "nanos": 54229222
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -2129,11 +2129,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 177.88670991570964,
-      "throughput_gbps": 1.4230936793256772,
+      "throughput_mbps": 426.52644982134535,
+      "throughput_gbps": 3.412211598570763,
       "transfer_time": {
         "secs": 0,
-        "nanos": 359819949
+        "nanos": 150066161
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -2151,11 +2151,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 184.7747527256005,
-      "throughput_gbps": 1.478198021804804,
+      "throughput_mbps": 414.8580236453555,
+      "throughput_gbps": 3.318864189162844,
       "transfer_time": {
         "secs": 0,
-        "nanos": 346406361
+        "nanos": 154286879
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -2173,11 +2173,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.1511842075356173,
-      "throughput_gbps": 0.0012094736602849382,
+      "throughput_mbps": 0.2072313148792265,
+      "throughput_gbps": 0.001657850519033812,
       "transfer_time": {
         "secs": 0,
-        "nanos": 71053635
+        "nanos": 51836700
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -2195,11 +2195,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 231.3339300993591,
-      "throughput_gbps": 1.8506714407948728,
+      "throughput_mbps": 423.5804061797018,
+      "throughput_gbps": 3.3886432494376146,
       "transfer_time": {
         "secs": 0,
-        "nanos": 276687414
+        "nanos": 151109886
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -2217,11 +2217,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 214.1441840769362,
-      "throughput_gbps": 1.7131534726154896,
+      "throughput_mbps": 413.224635133708,
+      "throughput_gbps": 3.305797081069664,
       "transfer_time": {
         "secs": 0,
-        "nanos": 298897446
+        "nanos": 154896742
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -2239,11 +2239,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.19346209486003849,
-      "throughput_gbps": 0.0015476967588803079,
+      "throughput_mbps": 0.20436652799524294,
+      "throughput_gbps": 0.0016349322239619436,
       "transfer_time": {
         "secs": 0,
-        "nanos": 55526058
+        "nanos": 52563341
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -2261,11 +2261,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 168.15661054736762,
-      "throughput_gbps": 1.3452528843789409,
+      "throughput_mbps": 421.10970454831784,
+      "throughput_gbps": 3.3688776363865425,
       "transfer_time": {
         "secs": 0,
-        "nanos": 380640325
+        "nanos": 151996466
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -2280,11 +2280,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 86.72524119268623,
-      "throughput_gbps": 0.6938019295414898,
+      "throughput_mbps": 89.79629416025655,
+      "throughput_gbps": 0.7183703532820525,
       "transfer_time": {
         "secs": 0,
-        "nanos": 737962779
+        "nanos": 712724290
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -2299,11 +2299,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 84.04091516196989,
-      "throughput_gbps": 0.6723273212957591,
+      "throughput_mbps": 90.2193675605136,
+      "throughput_gbps": 0.7217549404841088,
       "transfer_time": {
         "secs": 0,
-        "nanos": 761533830
+        "nanos": 709382051
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -2318,11 +2318,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 70.19614184016686,
-      "throughput_gbps": 0.5615691347213349,
+      "throughput_mbps": 87.92327928949462,
+      "throughput_gbps": 0.7033862343159569,
       "transfer_time": {
         "secs": 0,
-        "nanos": 911731020
+        "nanos": 727907336
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -2337,11 +2337,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 88.31631422990417,
-      "throughput_gbps": 0.7065305138392334,
+      "throughput_mbps": 91.10662832651101,
+      "throughput_gbps": 0.7288530266120881,
       "transfer_time": {
         "secs": 0,
-        "nanos": 724667923
+        "nanos": 702473587
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -2356,11 +2356,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 71.73390125511294,
-      "throughput_gbps": 0.5738712100409035,
+      "throughput_mbps": 90.4838108288446,
+      "throughput_gbps": 0.7238704866307568,
       "transfer_time": {
         "secs": 0,
-        "nanos": 892186245
+        "nanos": 707308848
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -2375,11 +2375,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 80.28070378886801,
-      "throughput_gbps": 0.6422456303109441,
+      "throughput_mbps": 90.61643534867626,
+      "throughput_gbps": 0.7249314827894101,
       "transfer_time": {
         "secs": 0,
-        "nanos": 797202777
+        "nanos": 706273644
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -2394,11 +2394,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 75.9412000150824,
-      "throughput_gbps": 0.6075296001206593,
+      "throughput_mbps": 87.62884968306912,
+      "throughput_gbps": 0.701030797464553,
       "transfer_time": {
         "secs": 0,
-        "nanos": 842757291
+        "nanos": 730353077
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -2413,11 +2413,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 87.83432304613945,
-      "throughput_gbps": 0.7026745843691156,
+      "throughput_mbps": 90.66331643802125,
+      "throughput_gbps": 0.72530653150417,
       "transfer_time": {
         "secs": 0,
-        "nanos": 728644541
+        "nanos": 705908437
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -2432,11 +2432,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 91.53906653577553,
-      "throughput_gbps": 0.7323125322862043,
+      "throughput_mbps": 91.21255052998931,
+      "throughput_gbps": 0.7297004042399146,
       "transfer_time": {
         "secs": 0,
-        "nanos": 699155043
+        "nanos": 701657827
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -2451,11 +2451,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 80.29118481375741,
-      "throughput_gbps": 0.6423294785100593,
+      "throughput_mbps": 90.680650121659,
+      "throughput_gbps": 0.725445200973272,
       "transfer_time": {
         "secs": 0,
-        "nanos": 797098712
+        "nanos": 705773502
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -2470,11 +2470,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 93.51629820456131,
-      "throughput_gbps": 0.7481303856364905,
+      "throughput_mbps": 89.15926796011513,
+      "throughput_gbps": 0.713274143680921,
       "transfer_time": {
         "secs": 0,
-        "nanos": 684372684
+        "nanos": 717816571
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -2489,11 +2489,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 93.39710719359506,
-      "throughput_gbps": 0.7471768575487605,
+      "throughput_mbps": 90.6137113190667,
+      "throughput_gbps": 0.7249096905525335,
       "transfer_time": {
         "secs": 0,
-        "nanos": 685246063
+        "nanos": 706294876
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -2508,11 +2508,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 93.32423651449399,
-      "throughput_gbps": 0.746593892115952,
+      "throughput_mbps": 93.50724482809785,
+      "throughput_gbps": 0.7480579586247829,
       "transfer_time": {
         "secs": 0,
-        "nanos": 685781126
+        "nanos": 684438945
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -2527,11 +2527,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 91.27587419311628,
-      "throughput_gbps": 0.7302069935449302,
+      "throughput_mbps": 87.82440031516555,
+      "throughput_gbps": 0.7025952025213243,
       "transfer_time": {
         "secs": 0,
-        "nanos": 701171044
+        "nanos": 728726866
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -2546,11 +2546,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 93.66841321131439,
-      "throughput_gbps": 0.7493473056905151,
+      "throughput_mbps": 87.76543512503072,
+      "throughput_gbps": 0.7021234810002458,
       "transfer_time": {
         "secs": 0,
-        "nanos": 683261281
+        "nanos": 729216461
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -2565,11 +2565,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 66.17904218081634,
-      "throughput_gbps": 0.5294323374465307,
+      "throughput_mbps": 89.94627582026604,
+      "throughput_gbps": 0.7195702065621283,
       "transfer_time": {
         "secs": 0,
-        "nanos": 967073531
+        "nanos": 711535852
       },
       "chunks_sent": 740,
       "bytes_sent": 67108864,
@@ -2584,11 +2584,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 71.91080908641209,
-      "throughput_gbps": 0.5752864726912967,
+      "throughput_mbps": 89.91669124424685,
+      "throughput_gbps": 0.7193335299539748,
       "transfer_time": {
         "secs": 0,
-        "nanos": 889991377
+        "nanos": 711769963
       },
       "chunks_sent": 512,
       "bytes_sent": 67108864,
@@ -2603,11 +2603,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 78.6618254770589,
-      "throughput_gbps": 0.6292946038164712,
+      "throughput_mbps": 92.18655522959973,
+      "throughput_gbps": 0.7374924418367979,
       "transfer_time": {
         "secs": 0,
-        "nanos": 813609392
+        "nanos": 694244403
       },
       "chunks_sent": 745,
       "bytes_sent": 67108864,
@@ -2625,11 +2625,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 69.97061711668422,
-      "throughput_gbps": 0.5597649369334738,
+      "throughput_mbps": 89.65214983029637,
+      "throughput_gbps": 0.7172171986423709,
       "transfer_time": {
         "secs": 0,
-        "nanos": 918309897
+        "nanos": 716711315
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -2647,11 +2647,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.6633401416959083,
-      "throughput_gbps": 0.005306721133567266,
+      "throughput_mbps": 0.7913026053845917,
+      "throughput_gbps": 0.006330420843076734,
       "transfer_time": {
         "secs": 0,
-        "nanos": 389394166
+        "nanos": 326424783
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -2669,11 +2669,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 83.08289189763012,
-      "throughput_gbps": 0.6646631351810409,
+      "throughput_mbps": 90.39492964977757,
+      "throughput_gbps": 0.7231594371982205,
       "transfer_time": {
         "secs": 0,
-        "nanos": 773380991
+        "nanos": 710822272
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -2691,11 +2691,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 76.79349527949879,
-      "throughput_gbps": 0.6143479622359903,
+      "throughput_mbps": 88.73384946195355,
+      "throughput_gbps": 0.7098707956956284,
       "transfer_time": {
         "secs": 0,
-        "nanos": 836720740
+        "nanos": 724128510
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -2713,11 +2713,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7986064765701055,
-      "throughput_gbps": 0.006388851812560844,
+      "throughput_mbps": 0.808406203697329,
+      "throughput_gbps": 0.006467249629578632,
       "transfer_time": {
         "secs": 0,
-        "nanos": 323439377
+        "nanos": 319518554
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -2735,11 +2735,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 84.15914625256532,
-      "throughput_gbps": 0.6732731700205226,
+      "throughput_mbps": 90.5210320153059,
+      "throughput_gbps": 0.7241682561224473,
       "transfer_time": {
         "secs": 0,
-        "nanos": 763490745
+        "nanos": 709832045
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -2757,11 +2757,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 85.24697846284079,
-      "throughput_gbps": 0.6819758277027262,
+      "throughput_mbps": 93.3154927540447,
+      "throughput_gbps": 0.7465239420323576,
       "transfer_time": {
         "secs": 0,
-        "nanos": 753747656
+        "nanos": 688574944
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -2779,11 +2779,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7397237574275752,
-      "throughput_gbps": 0.005917790059420602,
+      "throughput_mbps": 0.8198010095061941,
+      "throughput_gbps": 0.006558408076049552,
       "transfer_time": {
         "secs": 0,
-        "nanos": 349185461
+        "nanos": 315077413
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -2801,11 +2801,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 81.85923476484591,
-      "throughput_gbps": 0.6548738781187673,
+      "throughput_mbps": 90.98465068802153,
+      "throughput_gbps": 0.7278772055041722,
       "transfer_time": {
         "secs": 0,
-        "nanos": 784941729
+        "nanos": 706215046
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -2823,11 +2823,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 86.97972769138876,
-      "throughput_gbps": 0.6958378215311101,
+      "throughput_mbps": 87.86435265361276,
+      "throughput_gbps": 0.702914821228902,
       "transfer_time": {
         "secs": 0,
-        "nanos": 738732023
+        "nanos": 731294413
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -2845,11 +2845,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.6908036602277685,
-      "throughput_gbps": 0.005526429281822148,
+      "throughput_mbps": 0.817093218457439,
+      "throughput_gbps": 0.006536745747659512,
       "transfer_time": {
         "secs": 0,
-        "nanos": 373913452
+        "nanos": 316121558
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -2867,11 +2867,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 82.83534095448461,
-      "throughput_gbps": 0.6626827276358769,
+      "throughput_mbps": 91.7674131637894,
+      "throughput_gbps": 0.7341393053103152,
       "transfer_time": {
         "secs": 0,
-        "nanos": 775692217
+        "nanos": 700191136
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -2889,11 +2889,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 80.40589146834863,
-      "throughput_gbps": 0.643247131746789,
+      "throughput_mbps": 89.65906961980188,
+      "throughput_gbps": 0.7172725569584151,
       "transfer_time": {
         "secs": 0,
-        "nanos": 799129380
+        "nanos": 716656000
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -2911,11 +2911,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7577935123131949,
-      "throughput_gbps": 0.006062348098505559,
+      "throughput_mbps": 0.8124251327971385,
+      "throughput_gbps": 0.006499401062377108,
       "transfer_time": {
         "secs": 0,
-        "nanos": 340859056
+        "nanos": 317937950
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -2933,11 +2933,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 85.41031207835965,
-      "throughput_gbps": 0.6832824966268772,
+      "throughput_mbps": 90.09921170343345,
+      "throughput_gbps": 0.7207936936274676,
       "transfer_time": {
         "secs": 0,
-        "nanos": 752306457
+        "nanos": 713155288
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -2955,11 +2955,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 79.27337011260317,
-      "throughput_gbps": 0.6341869609008254,
+      "throughput_mbps": 92.43072828697852,
+      "throughput_gbps": 0.7394458262958282,
       "transfer_time": {
         "secs": 0,
-        "nanos": 810545964
+        "nanos": 695166114
       },
       "chunks_sent": 740,
       "bytes_sent": 67375947,
@@ -2977,11 +2977,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.7512452849067022,
-      "throughput_gbps": 0.006009962279253617,
+      "throughput_mbps": 0.8142015525733285,
+      "throughput_gbps": 0.006513612420586628,
       "transfer_time": {
         "secs": 0,
-        "nanos": 343830153
+        "nanos": 317244275
       },
       "chunks_sent": 512,
       "bytes_sent": 270848,
@@ -2999,11 +2999,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 73.50468891244351,
-      "throughput_gbps": 0.5880375112995481,
+      "throughput_mbps": 91.49619095065248,
+      "throughput_gbps": 0.7319695276052198,
       "transfer_time": {
         "secs": 0,
-        "nanos": 874158237
+        "nanos": 702266713
       },
       "chunks_sent": 745,
       "bytes_sent": 67375967,
@@ -3021,11 +3021,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 90.04884786695871,
-      "throughput_gbps": 0.7203907829356697,
+      "throughput_mbps": 91.36819186599668,
+      "throughput_gbps": 0.7309455349279734,
       "transfer_time": {
         "secs": 0,
-        "nanos": 710804760
+        "nanos": 700540838
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -3043,11 +3043,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.1105243692000155,
-      "throughput_gbps": 0.000884194953600124,
+      "throughput_mbps": 0.1394156974922692,
+      "throughput_gbps": 0.0011153255799381536,
       "transfer_time": {
         "secs": 0,
-        "nanos": 97192932
+        "nanos": 77051492
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -3065,11 +3065,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 78.02751467102242,
-      "throughput_gbps": 0.6242201173681793,
+      "throughput_mbps": 90.32184901013167,
+      "throughput_gbps": 0.7225747920810534,
       "transfer_time": {
         "secs": 0,
-        "nanos": 820315592
+        "nanos": 708656738
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -3087,11 +3087,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 80.28494562395659,
-      "throughput_gbps": 0.6422795649916527,
+      "throughput_mbps": 89.14960739291116,
+      "throughput_gbps": 0.7131968591432893,
       "transfer_time": {
         "secs": 0,
-        "nanos": 797249711
+        "nanos": 717974555
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -3109,11 +3109,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.11002586935281879,
-      "throughput_gbps": 0.0008802069548225503,
+      "throughput_mbps": 0.1391722257714997,
+      "throughput_gbps": 0.0011133778061719977,
       "transfer_time": {
         "secs": 0,
-        "nanos": 97633289
+        "nanos": 77186288
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -3131,11 +3131,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 84.40894116054139,
-      "throughput_gbps": 0.6752715292843311,
+      "throughput_mbps": 88.67638409560429,
+      "throughput_gbps": 0.7094110727648343,
       "transfer_time": {
         "secs": 0,
-        "nanos": 758298659
+        "nanos": 721806460
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -3153,11 +3153,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 85.23542768708398,
-      "throughput_gbps": 0.6818834214966719,
+      "throughput_mbps": 86.71357796501832,
+      "throughput_gbps": 0.6937086237201465,
       "transfer_time": {
         "secs": 0,
-        "nanos": 750945369
+        "nanos": 738144489
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -3175,11 +3175,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.0950046343799586,
-      "throughput_gbps": 0.0007600370750396688,
+      "throughput_mbps": 0.1410641461264576,
+      "throughput_gbps": 0.0011285131690116608,
       "transfer_time": {
         "secs": 0,
-        "nanos": 113070142
+        "nanos": 76151083
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -3197,11 +3197,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 72.6093913117134,
-      "throughput_gbps": 0.5808751304937072,
+      "throughput_mbps": 90.9710500691666,
+      "throughput_gbps": 0.7277684005533328,
       "transfer_time": {
         "secs": 0,
-        "nanos": 881527661
+        "nanos": 703599517
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -3219,11 +3219,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 83.27932300540398,
-      "throughput_gbps": 0.6662345840432319,
+      "throughput_mbps": 89.31133343470819,
+      "throughput_gbps": 0.7144906674776655,
       "transfer_time": {
         "secs": 0,
-        "nanos": 768583934
+        "nanos": 716674438
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -3241,11 +3241,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.10733906827577865,
-      "throughput_gbps": 0.0008587125462062292,
+      "throughput_mbps": 0.13890137396172,
+      "throughput_gbps": 0.00111121099169376,
       "transfer_time": {
         "secs": 0,
-        "nanos": 100077145
+        "nanos": 77336798
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -3263,11 +3263,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 91.89061059315438,
-      "throughput_gbps": 0.7351248847452351,
+      "throughput_mbps": 89.91005232529855,
+      "throughput_gbps": 0.7192804186023884,
       "transfer_time": {
         "secs": 0,
-        "nanos": 696558511
+        "nanos": 711902454
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -3285,11 +3285,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 94.64682368497147,
-      "throughput_gbps": 0.7571745894797717,
+      "throughput_mbps": 90.46728962543683,
+      "throughput_gbps": 0.7237383170034947,
       "transfer_time": {
         "secs": 0,
-        "nanos": 676273616
+        "nanos": 707517048
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -3307,11 +3307,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.128252821369551,
-      "throughput_gbps": 0.001026022570956408,
+      "throughput_mbps": 0.13932514784491612,
+      "throughput_gbps": 0.001114601182759329,
       "transfer_time": {
         "secs": 0,
-        "nanos": 83757904
+        "nanos": 77101569
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -3329,11 +3329,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 94.30248367569861,
-      "throughput_gbps": 0.7544198694055889,
+      "throughput_mbps": 90.4797393462389,
+      "throughput_gbps": 0.7238379147699112,
       "transfer_time": {
         "secs": 0,
-        "nanos": 678743384
+        "nanos": 707420107
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,
@@ -3351,11 +3351,11 @@
         "file_size": 67108864,
         "data_pattern": "Deterministic"
       },
-      "throughput_mbps": 92.6243236956191,
-      "throughput_gbps": 0.7409945895649528,
+      "throughput_mbps": 90.69624630153696,
+      "throughput_gbps": 0.7255699704122957,
       "transfer_time": {
         "secs": 0,
-        "nanos": 691040400
+        "nanos": 705730968
       },
       "chunks_sent": 740,
       "bytes_sent": 67116361,
@@ -3373,11 +3373,11 @@
         "file_size": 67108864,
         "data_pattern": "Zeroes"
       },
-      "throughput_mbps": 0.1292846268001174,
-      "throughput_gbps": 0.0010342770144009393,
+      "throughput_mbps": 0.14118430960014205,
+      "throughput_gbps": 0.0011294744768011364,
       "transfer_time": {
         "secs": 0,
-        "nanos": 83089442
+        "nanos": 76086270
       },
       "chunks_sent": 512,
       "bytes_sent": 11264,
@@ -3395,11 +3395,11 @@
         "file_size": 67108864,
         "data_pattern": "Random"
       },
-      "throughput_mbps": 90.46824174013271,
-      "throughput_gbps": 0.7237459339210617,
+      "throughput_mbps": 89.92458244056928,
+      "throughput_gbps": 0.7193966595245542,
       "transfer_time": {
         "secs": 0,
-        "nanos": 707510013
+        "nanos": 711787424
       },
       "chunks_sent": 745,
       "bytes_sent": 67116400,

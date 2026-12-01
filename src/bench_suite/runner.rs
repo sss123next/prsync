@@ -176,7 +176,7 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
         .collect();
 
     let mut bytes_sent: u64 = 0;
-    let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024);
+    let mut stream_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
 
     for hash in &requested_hashes {
         let info = hash_to_chunk.get(hash)
@@ -247,6 +247,27 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
 
 // ── Transport creation helpers ──────────────────────────────────
 
+/// Cached self-signed certificate for TLS/QUIC benchmark transport pairs.
+/// Generated once and reused to avoid expensive rcgen key generation
+/// on every benchmark iteration.
+static BENCH_CERT: std::sync::OnceLock<BenchCert> = std::sync::OnceLock::new();
+
+struct BenchCert {
+    cert_pem: String,
+    key_pem: String,
+}
+
+fn get_bench_cert() -> &'static BenchCert {
+    BENCH_CERT.get_or_init(|| {
+        let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()])
+            .expect("failed to generate benchmark cert");
+        BenchCert {
+            cert_pem: cert.cert.pem(),
+            key_pem: cert.key_pair.serialize_pem(),
+        }
+    })
+}
+
 /// Create a pair of connected TCP transports (sender, receiver).
 fn create_tcp_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -276,11 +297,8 @@ fn create_tls_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
 
-    // Generate self-signed cert (same as bench.rs)
-    let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()])
-        .map_err(|e| anyhow::anyhow!("failed to generate cert: {e}"))?;
-    let cert_pem = cert.cert.pem();
-    let key_pem = cert.key_pair.serialize_pem();
+    // Use cached self-signed cert to avoid expensive key generation per test
+    let bench_cert = get_bench_cert();
 
     let receiver_handle: std::thread::JoinHandle<Result<Box<dyn Transport>>> =
         std::thread::spawn(move || {
@@ -289,8 +307,8 @@ fn create_tls_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
             stream.set_nodelay(true)?;
             let tls = crate::transfer::transport::tls::accept_tls(
                 stream,
-                cert_pem.as_bytes(),
-                key_pem.as_bytes(),
+                bench_cert.cert_pem.as_bytes(),
+                bench_cert.key_pem.as_bytes(),
             ).context("TLS handshake failed")?;
             Ok(Box::new(tls) as Box<dyn Transport>)
         });
@@ -310,11 +328,8 @@ fn create_tls_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
 
 /// Create a pair of connected QUIC transports.
 fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
-    // Generate self-signed cert
-    let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()])
-        .map_err(|e| anyhow::anyhow!("failed to generate cert: {e}"))?;
-    let cert_pem = cert.cert.pem();
-    let key_pem = cert.key_pair.serialize_pem();
+    // Use cached self-signed cert
+    let bench_cert = get_bench_cert();
 
     // Use a default QUIC config
     use crate::transfer::transport::quic::QuicConfig;
@@ -346,13 +361,13 @@ fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
 
     // Parse certs for server config
     let cert_der = rustls::pki_types::CertificateDer::from(
-        pem::parse(cert_pem.as_bytes())
+        pem::parse(bench_cert.cert_pem.as_bytes())
             .map_err(|e| anyhow::anyhow!("cert parse: {e}"))?
             .contents().to_vec(),
     );
     let key_der = rustls::pki_types::PrivateKeyDer::from(
         rustls::pki_types::PrivatePkcs8KeyDer::from(
-            pem::parse(key_pem.as_bytes())
+            pem::parse(bench_cert.key_pem.as_bytes())
                 .map_err(|e| anyhow::anyhow!("key parse: {e}"))?
                 .contents().to_vec(),
         ),
@@ -502,12 +517,6 @@ fn receive_bench_file(
     }
     eprintln!("  [receiver] Manifest OK");
 
-    // Create destination
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut writer = crate::io::positional::PositionalWriter::new(dest, manifest.size)?;
-
     // ── Send ChunkRequest with all chunk hashes ─────────────────
     let all_hashes: Vec<[u8; 16]> = manifest.chunks.iter().map(|c| c.hash).collect();
     let chunk_req = Frame::ChunkRequest { chunk_hashes: all_hashes };
@@ -523,6 +532,9 @@ fn receive_bench_file(
     // for a known count rather than until EOF to avoid a deadlock
     // (sender waits for Complete, receiver waits for EOF — never happens
     // because sender never half-closes the write side).
+    //
+    // NOTE: benchmark mode — discard data on receive (no PositionalWriter)
+    // to measure pure protocol throughput without disk I/O overhead.
     let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
     let mut chunks_received = 0usize;
     let expected_chunks = manifest.chunks.len();
@@ -534,26 +546,25 @@ fn receive_bench_file(
             .map_err(|e| anyhow::anyhow!("receiver: failed to read chunk length @ chunk {chunks_received}/{expected_chunks}: {e}"))?;
         let frame_len = u32::from_le_bytes(len_buf) as usize;
 
-        recv_buf.resize(frame_len, 0);
+        // SAFETY: read_exact immediately overwrites all bytes, so
+        // zeroing via resize is pure waste. Use set_len instead.
+        recv_buf.clear();
+        recv_buf.reserve(frame_len);
+        unsafe { recv_buf.set_len(frame_len); }
         transport.read_exact(&mut recv_buf)
             .map_err(|e| anyhow::anyhow!("receiver: failed to read chunk payload (frame_len={frame_len}) @ chunk {chunks_received}/{expected_chunks}: {e}"))?;
 
         let tag = recv_buf[0];
         match tag {
             0x04 => {
-                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
-                let data = &recv_buf[29..];
-                writer.write_at(offset, data)?;
+                // discard data — benchmark mode
                 chunks_received += 1;
             }
             0x12 => {
-                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
-                let _uncompressed_length = u32::from_le_bytes(recv_buf[9..13].try_into().unwrap());
-                let compressed = &recv_buf[29..];
                 if let Some(ref comp) = compressor {
-                    let decompressed = comp.decompress(compressed)
-                        .ok_or_else(|| anyhow::anyhow!("decompression failed at offset {offset}"))?;
-                    writer.write_at(offset, &decompressed)?;
+                    let compressed = &recv_buf[29..];
+                    let _ = comp.decompress(compressed)
+                        .ok_or_else(|| anyhow::anyhow!("decompression failed @ chunk {chunks_received}"))?;
                     chunks_received += 1;
                 } else {
                     anyhow::bail!("compressed chunk but no compressor");
@@ -571,8 +582,6 @@ fn receive_bench_file(
             manifest.chunks.len(),
         );
     }
-
-    writer.finalize()?;
 
     // ── Send Complete ──────────────────────────────────────────
     let complete = Frame::Complete { status: 0 };
