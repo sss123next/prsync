@@ -61,7 +61,7 @@ struct BenchStats {
 
 fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
     // ── Create temp file ─────────────────────────────────────────
-    let dir = tempfile::tempdir().context("failed to create temp dir")?;
+    let dir = select_temp_dir()?;
     let src_path = dir.path().join("src.dat");
     let dst_path = dir.path().join("dst.dat");
     let data = generate_bench_data(config.file_size, config.data_pattern);
@@ -107,13 +107,17 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
         None => None,
     };
     let receiver_handle = std::thread::spawn(move || {
-        receive_bench_file(
+        let result = receive_bench_file(
             receiver_transport,
             &dst_path_clone,
             &manifest_for_receiver,
             use_compress,
             compressor_for_receiver,
-        )
+        );
+        if let Err(ref e) = result {
+            eprintln!("  [receiver error] {e:#}");
+        }
+        result
     });
 
     // ── Send Hello ───────────────────────────────────────────────
@@ -468,30 +472,71 @@ fn receive_bench_file(
     compress: bool,
     compressor: Option<Box<dyn Compressor + Sync>>,
 ) -> Result<()> {
+    // ── Read Hello ──────────────────────────────────────────────
+    let mut len_buf = [0u8; 4];
+    transport.read_exact(&mut len_buf)
+        .map_err(|e| anyhow::anyhow!("receiver: failed to read Hello length: {e}"))?;
+    let hello_len = u32::from_le_bytes(len_buf) as usize;
+    let mut hello_buf = vec![0u8; hello_len + 4];
+    hello_buf[..4].copy_from_slice(&len_buf);
+    transport.read_exact(&mut hello_buf[4..])
+        .map_err(|e| anyhow::anyhow!("receiver: failed to read Hello payload: {e}"))?;
+    let (_hello_frame, _) = decode_frame(&hello_buf)
+        .map_err(|e| anyhow::anyhow!("receiver: failed to decode Hello: {e}"))?;
+    eprintln!("  [receiver] Hello OK");
+
+    // ── Read FileManifest ──────────────────────────────────────
+    let mut len_buf = [0u8; 4];
+    transport.read_exact(&mut len_buf)
+        .map_err(|e| anyhow::anyhow!("receiver: failed to read manifest length: {e}"))?;
+    let man_len = u32::from_le_bytes(len_buf) as usize;
+    let mut man_buf = vec![0u8; man_len + 4];
+    man_buf[..4].copy_from_slice(&len_buf);
+    transport.read_exact(&mut man_buf[4..])
+        .map_err(|e| anyhow::anyhow!("receiver: failed to read manifest payload: {e}"))?;
+    let (man_frame, _) = decode_frame(&man_buf)
+        .map_err(|e| anyhow::anyhow!("receiver: failed to decode manifest: {e}"))?;
+    match man_frame {
+        Frame::FileManifest(_) => { /* OK, we already have the manifest */ }
+        other => anyhow::bail!("expected FileManifest, got: {:?}", other.name()),
+    }
+    eprintln!("  [receiver] Manifest OK");
+
     // Create destination
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut writer = crate::io::positional::PositionalWriter::new(dest, manifest.size)?;
 
-    // Read frames until done
+    // ── Send ChunkRequest with all chunk hashes ─────────────────
+    let all_hashes: Vec<[u8; 16]> = manifest.chunks.iter().map(|c| c.hash).collect();
+    let chunk_req = Frame::ChunkRequest { chunk_hashes: all_hashes };
+    let req_encoded = encode_frame(&chunk_req)?;
+    transport.write_all(&req_encoded)
+        .map_err(|e| anyhow::anyhow!("receiver: failed to send ChunkRequest: {e}"))?;
+    transport.flush()?;
+    eprintln!("  [receiver] Sent ChunkRequest ({} hashes)", manifest.chunks.len());
+
+    // ── Read chunk frames ──────────────────────────────────────
+    // We know exactly how many chunks to expect: the receiver requested
+    // all chunk hashes and the sender sends exactly that many.  Loop
+    // for a known count rather than until EOF to avoid a deadlock
+    // (sender waits for Complete, receiver waits for EOF — never happens
+    // because sender never half-closes the write side).
     let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
-    loop {
+    let mut chunks_received = 0usize;
+    let expected_chunks = manifest.chunks.len();
+
+    for _ in 0..expected_chunks {
         // Read 4-byte length prefix
-        match transport.read_exact(&mut [0u8; 4]) {
-            Ok(()) => {}
-            Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(anyhow::anyhow!("read frame length: {e}")),
-        }
-        // Actually read the length
         let mut len_buf = [0u8; 4];
-        transport.read_exact(&mut len_buf)?;
+        transport.read_exact(&mut len_buf)
+            .map_err(|e| anyhow::anyhow!("receiver: failed to read chunk length @ chunk {chunks_received}/{expected_chunks}: {e}"))?;
         let frame_len = u32::from_le_bytes(len_buf) as usize;
 
-        recv_buf.clear();
-        recv_buf.reserve(frame_len);
-        unsafe { recv_buf.set_len(frame_len); }
-        transport.read_exact(&mut recv_buf)?;
+        recv_buf.resize(frame_len, 0);
+        transport.read_exact(&mut recv_buf)
+            .map_err(|e| anyhow::anyhow!("receiver: failed to read chunk payload (frame_len={frame_len}) @ chunk {chunks_received}/{expected_chunks}: {e}"))?;
 
         let tag = recv_buf[0];
         match tag {
@@ -499,6 +544,7 @@ fn receive_bench_file(
                 let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
                 let data = &recv_buf[29..];
                 writer.write_at(offset, data)?;
+                chunks_received += 1;
             }
             0x12 => {
                 let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
@@ -508,6 +554,7 @@ fn receive_bench_file(
                     let decompressed = comp.decompress(compressed)
                         .ok_or_else(|| anyhow::anyhow!("decompression failed at offset {offset}"))?;
                     writer.write_at(offset, &decompressed)?;
+                    chunks_received += 1;
                 } else {
                     anyhow::bail!("compressed chunk but no compressor");
                 }
@@ -516,15 +563,25 @@ fn receive_bench_file(
         }
     }
 
+    if chunks_received != expected_chunks {
+        anyhow::bail!(
+            "received {} of {} chunks (expected {})",
+            chunks_received,
+            expected_chunks,
+            manifest.chunks.len(),
+        );
+    }
+
     writer.finalize()?;
 
-    // Send Complete
+    // ── Send Complete ──────────────────────────────────────────
     let complete = Frame::Complete { status: 0 };
     let encoded = encode_frame(&complete)?;
     transport.write_all(&encoded)?;
     transport.flush()?;
 
     transport.close().ok();
+    eprintln!("  [receiver] Done ({} chunks)", chunks_received);
     Ok(())
 }
 
@@ -539,4 +596,30 @@ fn adaptive_chunk_size(file_size: u64) -> u64 {
     } else {
         1024 * 1024 // 1 MiB
     }
+}
+
+/// Select a temp directory with sufficient space.
+///
+/// Tries /dev/shm (tmpfs, usually large), then /var/tmp, then default.
+fn select_temp_dir() -> Result<tempfile::TempDir> {
+    // Try /dev/shm first (usually 50% of RAM, exec-enabled)
+    let shm_path = std::path::Path::new("/dev/shm");
+    if shm_path.exists() {
+        match tempfile::tempdir_in(shm_path) {
+            Ok(dir) => return Ok(dir),
+            Err(_) => { /* fall through */ }
+        }
+    }
+
+    // Try /var/tmp (larger, usually more space than /tmp)
+    let var_tmp = std::path::Path::new("/var/tmp");
+    if var_tmp.exists() {
+        match tempfile::tempdir_in(var_tmp) {
+            Ok(dir) => return Ok(dir),
+            Err(_) => { /* fall through */ }
+        }
+    }
+
+    // Fallback to default (TMPDIR, /tmp)
+    tempfile::tempdir().context("failed to create temp dir")
 }

@@ -269,7 +269,7 @@ fn handle_prsync_files(
     args: &Args,
 ) -> Result<()> {
     // Create destination root directory
-    let dest_root = PathBuf::from(&args.dest);
+    let dest_root = PathBuf::from(args.dest());
     if !dest_root.exists() {
         std::fs::create_dir_all(&dest_root)
             .with_context(|| format!("failed to create dest root: {}", dest_root.display()))?;

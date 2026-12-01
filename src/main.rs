@@ -109,8 +109,8 @@ fn main() -> ExitCode {
     }
 
     // ── Determine mode from source/dest paths ───────────────────
-    let source_is_remote = is_remote_path(&args.source);
-    let dest_is_remote = is_remote_path(&args.dest);
+    let source_is_remote = is_remote_path(args.source());
+    let dest_is_remote = is_remote_path(args.dest());
 
     match (source_is_remote, dest_is_remote) {
         (true, true) => {
@@ -136,8 +136,8 @@ fn main() -> ExitCode {
 
 /// Run local file or directory sync.
 fn run_local(args: &Args) -> ExitCode {
-    let source = PathBuf::from(&args.source);
-    let dest = PathBuf::from(&args.dest);
+    let source = PathBuf::from(args.source());
+    let dest = PathBuf::from(args.dest());
 
     if !source.exists() {
         eprintln!("prsync: source does not exist: {}", source.display());
@@ -254,15 +254,15 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
 
 /// Run sender: push local source to remote dest.
 fn run_sender(args: &Args) -> ExitCode {
-    let (_host, _remote_path) = match parse_remote_path(&args.dest) {
+    let (_host, _remote_path) = match parse_remote_path(args.dest()) {
         Some(p) => p,
         None => {
-            eprintln!("prsync: invalid remote destination: {}", args.dest);
+            eprintln!("prsync: invalid remote destination: {}", args.dest());
             return ExitCode::FAILURE;
         }
     };
 
-    let local_source = PathBuf::from(&args.source);
+    let local_source = PathBuf::from(args.source());
     if !local_source.exists() {
         eprintln!("prsync: source does not exist: {}", local_source.display());
         return ExitCode::FAILURE;
@@ -435,15 +435,15 @@ fn run_sender(args: &Args) -> ExitCode {
 
 /// Run receiver: pull remote source to local dest.
 fn run_receiver(args: &Args) -> ExitCode {
-    let (_host, _remote_path) = match parse_remote_path(&args.source) {
+    let (_host, _remote_path) = match parse_remote_path(args.source()) {
         Some(p) => p,
         None => {
-            eprintln!("prsync: invalid remote source: {}", args.source);
+            eprintln!("prsync: invalid remote source: {}", args.source());
             return ExitCode::FAILURE;
         }
     };
 
-    let local_dest = PathBuf::from(&args.dest);
+    let local_dest = PathBuf::from(args.dest());
 
     // Build transport
     let port = args.port;
@@ -737,8 +737,8 @@ fn run_rsync_compat(raw_args: &[String]) -> ExitCode {
     }
 
     // Dispatch to the same native modes
-    let source_is_remote = prsync::cli::args::is_remote_path(&native_args.source);
-    let dest_is_remote = prsync::cli::args::is_remote_path(&native_args.dest);
+    let source_is_remote = prsync::cli::args::is_remote_path(native_args.source());
+    let dest_is_remote = prsync::cli::args::is_remote_path(native_args.dest());
 
     match (source_is_remote, dest_is_remote) {
         (true, true) => {

@@ -16,12 +16,12 @@ pub struct Args {
     // ── Positional arguments ────────────────────────────────────────
 
     /// Source path (file or directory); use `host:path` for remote source
-    #[arg(value_name = "SOURCE")]
-    pub source: String,
+    #[arg(value_name = "SOURCE", required_unless_present_any = &["bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
+    pub source: Option<String>,
 
     /// Destination path (file or directory); use `host:path` for remote dest
-    #[arg(value_name = "DEST")]
-    pub dest: String,
+    #[arg(value_name = "DEST", required_unless_present_any = &["bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
+    pub dest: Option<String>,
 
     // ── Behaviour flags ─────────────────────────────────────────────
 
@@ -497,34 +497,44 @@ impl Args {
         }
     }
 
+    /// Get source path string (may be empty for bench modes).
+    pub fn source(&self) -> &str {
+        self.source.as_deref().unwrap_or("")
+    }
+
+    /// Get dest path string (may be empty for bench modes).
+    pub fn dest(&self) -> &str {
+        self.dest.as_deref().unwrap_or("")
+    }
+
     /// Check if the source string looks like a remote path (`host:path`).
     pub fn is_remote_source(&self) -> bool {
-        is_remote_path(&self.source)
+        self.source.as_ref().map_or(false, |s| is_remote_path(s))
     }
 
     /// Check if the dest string looks like a remote path (`host:path`).
     pub fn is_remote_dest(&self) -> bool {
-        is_remote_path(&self.dest)
+        self.dest.as_ref().map_or(false, |s| is_remote_path(s))
     }
 
     /// Parse remote source into `(host, path)`.
     pub fn remote_source(&self) -> Option<(&str, &str)> {
-        parse_remote_path(&self.source)
+        self.source.as_deref().and_then(|s| parse_remote_path(s))
     }
 
     /// Parse remote dest into `(host, path)`.
     pub fn remote_dest(&self) -> Option<(&str, &str)> {
-        parse_remote_path(&self.dest)
+        self.dest.as_deref().and_then(|s| parse_remote_path(s))
     }
 
     /// Get source as `PathBuf` (for local paths only).
     pub fn source_path(&self) -> Option<PathBuf> {
-        if self.is_remote_source() { None } else { Some(PathBuf::from(&self.source)) }
+        if self.is_remote_source() { None } else { self.source.as_ref().map(|s| PathBuf::from(s)) }
     }
 
     /// Get dest as `PathBuf` (for local paths only).
     pub fn dest_path(&self) -> Option<PathBuf> {
-        if self.is_remote_dest() { None } else { Some(PathBuf::from(&self.dest)) }
+        if self.is_remote_dest() { None } else { self.dest.as_ref().map(|s| PathBuf::from(s)) }
     }
 
     /// Resolve a remote path into a hostname and path.
