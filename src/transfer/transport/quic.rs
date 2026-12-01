@@ -29,7 +29,6 @@
 use std::future::IntoFuture;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -94,16 +93,12 @@ impl QuicConfig {
             let t = args.quic_idle_timeout();
             if t.as_secs() == 0 { None } else { Some(t) }
         };
-        // Use large flush threshold for bulk-throughput workloads (file sync).
-        // Smaller values improve latency at the cost of more block_on calls.
-        // When QUIC is explicitly requested or the profile is lossy, defer
-        // all flushing to the final .flush() call — one block_on.
-        let is_quic = args.quic || args.profile_uses_quic();
-        let flush_threshold = if is_quic {
-            usize::MAX // defer all flushing — one block_on at the end
-        } else {
-            args.quic_mtu() as usize * 8 // ~MTU × 8 — fine-grained (non-QUIC fallback)
-        };
+        // 64 KiB flush threshold — small enough for pipelining (quinn
+        // gets data incrementally while encoding continues), large enough
+        // to amortise block_on overhead.  The sender writes per-chunk
+        // (~6 MiB), so each chunk triggers exactly one auto-flush.
+        // `usize::MAX` would defeat pipelining and *reduce* throughput.
+        let flush_threshold = args.quic_mtu() as usize * 8; // ~MTU × 8
         Self {
             mtu: args.quic_mtu(),
             stream_window: args.quic_stream_window(),
@@ -116,14 +111,15 @@ impl QuicConfig {
     /// Fast / loopback / 10GbE+ preset.
     ///
     /// Uses 9000 MTU (standard jumbo frame, safe everywhere),
-    /// 8 MiB stream / 32 MiB connection windows, 15s idle timeout.
+    /// 8 MiB stream / 32 MiB connection windows, 15s idle timeout,
+    /// 256 KiB flush threshold (bigger batches for jumbo frames).
     pub fn fast() -> Self {
         Self {
             mtu: 9000,
             stream_window: 8 * 1024 * 1024,
             conn_window: 32 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(15)),
-            flush_threshold: usize::MAX,
+            flush_threshold: 256 * 1024, // 256 KiB — jumbo MTU × ~28
         }
     }
 
@@ -134,7 +130,7 @@ impl QuicConfig {
             stream_window: 2 * 1024 * 1024,
             conn_window: 8 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(30)),
-            flush_threshold: usize::MAX,
+            flush_threshold: 256 * 1024, // 256 KiB
         }
     }
 
@@ -145,7 +141,7 @@ impl QuicConfig {
             stream_window: 512 * 1024,
             conn_window: 2 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(120)),
-            flush_threshold: 65536, // 64 KiB — better latency for WAN
+            flush_threshold: 65536, // 64 KiB — fine-grained for WAN latency
         }
     }
 }
