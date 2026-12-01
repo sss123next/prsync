@@ -29,6 +29,8 @@ pub fn all_profiles() -> Vec<BenchProfile> {
         lossy(),
         max_compress(),
         local_nvme(),
+        tls_quic_multi(),
+        p8_debug(),
     ]
 }
 
@@ -176,6 +178,76 @@ fn local_nvme() -> BenchProfile {
     BenchProfile {
         name: "local-nvme",
         description: "TCP + no compression + xxh128 — maximum local throughput (NVMe→NVMe)",
+        configs,
+    }
+}
+
+/// TLS & QUIC multi-connection profile: measures crypto scaling.
+fn tls_quic_multi() -> BenchProfile {
+    let file_size = 64 * 1024 * 1024; // 64 MiB
+    let mut configs = Vec::new();
+
+    // TLS: no compression, xxh128, scaling p=1,2,4
+    for &parallel in &[1, 2, 4] {
+        configs.push(BenchConfig {
+            transport: ConnType::Tls,
+            compression: None,
+            hash: HashAlgo::Xxh128,
+            parallel,
+            file_size,
+            data_pattern: DataPattern::Deterministic,
+        });
+    }
+
+    // QUIC: no compression, xxh128, scaling p=1,2,4
+    for &parallel in &[1, 2, 4] {
+        configs.push(BenchConfig {
+            transport: ConnType::Quic,
+            compression: None,
+            hash: HashAlgo::Xxh128,
+            parallel,
+            file_size,
+            data_pattern: DataPattern::Deterministic,
+        });
+    }
+
+    BenchProfile {
+        name: "tls-quic-multi",
+        description: "TLS & QUIC no-compression, p=1..4 — measures crypto parallelism scaling",
+        configs,
+    }
+}
+
+/// Isolated p=8 tests for failure debugging.
+fn p8_debug() -> BenchProfile {
+    let file_size = 64 * 1024 * 1024;
+    let mut configs = Vec::new();
+    // TLS progressive p — find exact failure threshold
+    // TLS p=6,7,8
+    for &p in &[6, 7, 8] {
+        configs.push(BenchConfig {
+            transport: ConnType::Tls,
+            compression: None,
+            hash: HashAlgo::Xxh128,
+            parallel: p,
+            file_size,
+            data_pattern: DataPattern::Deterministic,
+        });
+    }
+    // QUIC p=6,7,8
+    for &p in &[6, 7, 8] {
+        configs.push(BenchConfig {
+            transport: ConnType::Quic,
+            compression: None,
+            hash: HashAlgo::Xxh128,
+            parallel: p,
+            file_size,
+            data_pattern: DataPattern::Deterministic,
+        });
+    }
+    BenchProfile {
+        name: "p8-debug",
+        description: "TLS & QUIC p=6,7,8 — multi-connection stress test",
         configs,
     }
 }

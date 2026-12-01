@@ -106,4 +106,11 @@ impl Transport for TcpTransport {
             .context("TCP shutdown")?;
         Ok(())
     }
+
+    fn close_write(&mut self) -> Result<()> {
+        self.stream
+            .shutdown(std::net::Shutdown::Write)
+            .context("TCP shutdown write")?;
+        Ok(())
+    }
 }

@@ -123,6 +123,14 @@ impl Transport for TlsTransport {
             .context("TLS shutdown")?;
         Ok(())
     }
+
+    fn close_write(&mut self) -> Result<()> {
+        self.stream
+            .sock
+            .shutdown(std::net::Shutdown::Write)
+            .context("TLS shutdown write")?;
+        Ok(())
+    }
 }
 
 // ── Custom certificate verifiers ─────────────────────────────────
@@ -198,6 +206,14 @@ impl Transport for TlsTransportServer {
             .sock
             .shutdown(std::net::Shutdown::Both)
             .context("TLS shutdown")?;
+        Ok(())
+    }
+
+    fn close_write(&mut self) -> Result<()> {
+        self.stream
+            .sock
+            .shutdown(std::net::Shutdown::Write)
+            .context("TLS shutdown write")?;
         Ok(())
     }
 }

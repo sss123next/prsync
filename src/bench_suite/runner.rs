@@ -15,7 +15,7 @@ use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
 use crate::hash::HashAlgo;
 use crate::io::mmap_io::MappedFile;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
-use crate::transfer::proto::frame::Frame;
+use crate::transfer::proto::frame::{ChunkInfo, FileInfo, Frame};
 use crate::transfer::proto::manifest::build_file_manifest;
 use crate::transfer::transport::{ConnType, Transport};
 use crate::transfer::pipeline::SyncStats;
@@ -23,7 +23,11 @@ use crate::transfer::workpool::WorkPool;
 
 /// Run a single benchmark and return the result.
 pub fn run_bench(config: &BenchConfig) -> BenchResult {
-    let result = run_bench_inner(config);
+    let result = if config.parallel > 1 {
+        run_bench_inner_parallel(config)
+    } else {
+        run_bench_inner(config)
+    };
     match result {
         Ok(stats) => {
             let mbps = if stats.transfer_time.as_secs_f64() > 0.0 {
@@ -692,4 +696,357 @@ fn select_temp_dir() -> Result<tempfile::TempDir> {
 
     // Fallback to default (TMPDIR, /tmp)
     tempfile::tempdir().context("failed to create temp dir")
+}
+
+// ── Multi-connection benchmark ──────────────────────────────────
+
+/// Creates N transport pairs for multi-connection benchmarks.
+fn create_transport_pairs(conn_type: ConnType, count: usize) -> Result<Vec<(Box<dyn Transport>, Box<dyn Transport>)>> {
+    let mut pairs = Vec::with_capacity(count);
+    for _ in 0..count {
+        pairs.push(match conn_type {
+            ConnType::Tcp => create_tcp_pair()?,
+            ConnType::Tls => create_tls_pair()?,
+            ConnType::Quic => create_quic_pair()?,
+        });
+    }
+    Ok(pairs)
+}
+
+/// Multi-connection benchmark: creates `parallel` transport pairs,
+/// uses first as control, rest as data.  Chunks are distributed
+/// round-robin across data connections and transferred in parallel.
+///
+/// Architecture:
+///   Control pair  → Hello + Manifest + ChunkRequest + Complete
+///   Data pairs    → Hello + [chunk batch] + close
+///   Receiver threads write to shared file via pwrite64 (thread-safe).
+fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
+    // ── Setup (not timed) ────────────────────────────────────────
+    let dir = select_temp_dir()?;
+    let src_path = dir.path().join("src.dat");
+    let dst_path = dir.path().join("dst.dat");
+    let file_data = generate_bench_data(config.file_size, config.data_pattern);
+    std::fs::write(&src_path, &file_data)?;
+    let target_size = adaptive_chunk_size(config.file_size);
+    let manifest = build_file_manifest(&src_path, target_size)?;
+    let file_size = manifest.size;
+
+    let use_compress = config.compression.is_some();
+    let (compress_algo, compress_level) = match config.compression {
+        Some((a, l)) => (a, l),
+        None => (CompressionAlgo::Lz4, 1),
+    };
+
+    // Share source data via Arc<Vec<u8>> for sender threads
+    let src_data: Arc<Vec<u8>> = Arc::new(file_data.clone());
+
+    let t0 = Instant::now();
+
+    // ── Create N transport pairs ─────────────────────────────────
+    // First pair = control, rest = data.  config.parallel = data connections.
+    let total_conns = config.parallel + 1; // +1 for control
+    let all_pairs = create_transport_pairs(config.transport, total_conns)?;
+    let mut iter = all_pairs.into_iter();
+    let (ctrl_tx, ctrl_rx) = iter.next().unwrap();
+    let mut data_txs: Vec<Box<dyn Transport>> = Vec::with_capacity(config.parallel);
+    let mut data_rxs: Vec<Box<dyn Transport>> = Vec::with_capacity(config.parallel);
+    for (tx, rx) in iter {
+        data_txs.push(tx);
+        data_rxs.push(rx);
+    }
+    let num_data = data_txs.len();
+
+    // ── Shared output file via pwrite64 ──────────────────────────
+    let file = std::fs::OpenOptions::new()
+        .write(true).create(true).open(&dst_path)?;
+    file.set_len(file_size)?;
+    let writer = Arc::new(
+        crate::io::positional::PositionalWriter::from_file(
+            file, dst_path.display().to_string()
+        )?
+    );
+
+    // Shared decompression pool (wrapped in Option<Arc<>> for thread safety)
+    let pool: Option<Arc<WorkPool>> = if use_compress {
+        let nw = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Some(Arc::new(WorkPool::new(nw)))
+    } else {
+        None
+    };
+    let pending = Arc::new(AtomicU64::new(0));
+
+    // ── Pre-encode Hello frame ───────────────────────────────────
+    let hello_frame = Frame::Hello { version: 1, capabilities: vec!["bench-v1".to_string()] };
+    let hello_enc = encode_frame(&hello_frame)?;
+
+    // ── Spawn data receiver threads ──────────────────────────────
+    // Each: read Hello, then read chunk frames until EOF, decompress+write
+    let mut rx_handles = Vec::with_capacity(num_data);
+    for rx in data_rxs {
+        let w = Arc::clone(&writer);
+        let p = Arc::clone(&pending);
+        let pool_clone = pool.clone(); // Option<Arc<WorkPool>>
+        rx_handles.push(std::thread::spawn(move || -> Result<()> {
+            let mut t: Box<dyn Transport> = rx;
+            // Read Hello
+            let mut lb = [0u8; 4];
+            t.read_exact(&mut lb)?;
+            let mut hb = vec![0u8; u32::from_le_bytes(lb) as usize + 4];
+            hb[..4].copy_from_slice(&lb);
+            t.read_exact(&mut hb[4..])?;
+
+            // Read chunk frames until EOF
+            let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
+            loop {
+                let mut lb = [0u8; 4];
+                let rr = t.read_exact(&mut lb);
+                match rr {
+                    Ok(()) => {}
+                    Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    Err(e) => return Err(anyhow::anyhow!("data rx len: {e}")),
+                }
+                let frame_len = u32::from_le_bytes(lb) as usize;
+                recv_buf.clear();
+                recv_buf.reserve(frame_len);
+                unsafe { recv_buf.set_len(frame_len); }
+                t.read_exact(&mut recv_buf)?;
+
+                match recv_buf[0] {
+                    0x04 => {
+                        let off = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
+                        w.write_at_pwrite(off, &recv_buf[29..])?;
+                    }
+                    0x12 if pool_clone.is_some() => {
+                        let off = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
+                        let ulen = u32::from_le_bytes(recv_buf[9..13].try_into().unwrap());
+                        let comp_data = recv_buf[29..].to_vec();
+                        let w2 = Arc::clone(&w);
+                        let p2 = Arc::clone(&p);
+                        let a = compress_algo;
+                        let l = compress_level;
+                        let pool_inner = Arc::clone(pool_clone.as_ref().unwrap());
+                        p2.fetch_add(1, Ordering::Release);
+                        pool_inner.execute_async(move || {
+                            let comp = compress::create_compressor(
+                                a, CompressionLevel::clamp(a, l));
+                            match comp.decompress(&comp_data) {
+                                Some(d) if d.len() == ulen as usize => {
+                                    let _ = w2.write_at_pwrite(off, &d);
+                                }
+                                _ => eprintln!("decompress fail @ {off}"),
+                            }
+                            p2.fetch_sub(1, Ordering::Release);
+                        }).ok();
+                    }
+                    0x12 => anyhow::bail!("compressed chunk no compressor"),
+                    _ => anyhow::bail!("bad tag 0x{:02x}", recv_buf[0]),
+                }
+            }
+            Ok(())
+        }));
+    }
+
+    // ── Send Hello on all data sender transports ─────────────────
+    for tx in &mut data_txs {
+        tx.write_all(&hello_enc)?;
+        tx.flush()?;
+    }
+
+    // ── Spawn control receiver thread ────────────────────────────
+    // Reads Hello + Manifest, sends ChunkRequest, then waits for Complete.
+    // Communicates the requested hashes back via a channel.
+    let (hashes_tx, hashes_rx) = std::sync::mpsc::channel::<Vec<[u8; 16]>>();
+    let manifest_for_ctrl = manifest.clone();
+    // Pre-build the hash list and chunk_index map (before moving manifest_for_ctrl into thread)
+    let all_hashes: Vec<[u8; 16]> = manifest_for_ctrl
+        .chunks.iter().map(|c| c.hash).collect();
+    let chunk_index: std::collections::HashMap<[u8; 16], (u64, u32)> = manifest_for_ctrl
+        .chunks.iter().map(|c| (c.hash, (c.offset, c.length))).collect();
+    let ctrl_rx_handle = std::thread::spawn(move || -> Result<()> {
+        let mut t: Box<dyn Transport> = ctrl_rx;
+
+        // Read Hello
+        let mut lb = [0u8; 4];
+        t.read_exact(&mut lb)?;
+        let mut hb = vec![0u8; u32::from_le_bytes(lb) as usize + 4];
+        hb[..4].copy_from_slice(&lb); t.read_exact(&mut hb[4..])?;
+        let _ = decode_frame(&hb)?;
+
+        // Read Manifest
+        let mut lb = [0u8; 4];
+        t.read_exact(&mut lb)?;
+        let mut mb = vec![0u8; u32::from_le_bytes(lb) as usize + 4];
+        mb[..4].copy_from_slice(&lb); t.read_exact(&mut mb[4..])?;
+        let _ = decode_frame(&mb)?;
+
+        // Send ChunkRequest (all hashes — fresh destination)
+        let req = Frame::ChunkRequest { chunk_hashes: all_hashes.clone() };
+        t.write_all(&encode_frame(&req)?)?;
+        t.flush()?;
+
+        // Send hashes to main thread
+        hashes_tx.send(all_hashes).map_err(|_| anyhow::anyhow!("ctrl rx channel closed"))?;
+
+        // Read Complete
+        let mut lb = [0u8; 4];
+        t.read_exact(&mut lb)?;
+        let mut cb = vec![0u8; u32::from_le_bytes(lb) as usize + 4];
+        cb[..4].copy_from_slice(&lb); t.read_exact(&mut cb[4..])?;
+        let (complete, _) = decode_frame(&cb)?;
+        match complete {
+            Frame::Complete { status: 0 } => {}
+            Frame::Complete { status } => anyhow::bail!("ctrl rx got Complete(status={status})"),
+            _ => anyhow::bail!("expected Complete"),
+        }
+        t.close().ok();
+        Ok(())
+    });
+
+    // ── Main thread: control send + manifest + get ChunkRequest ─
+    let mut ctrl_tx: Box<dyn Transport> = ctrl_tx;
+    ctrl_tx.write_all(&hello_enc)?;
+    let manifest_frame = Frame::FileManifest(manifest);
+    ctrl_tx.write_all(&encode_frame(&manifest_frame)?)?;
+    ctrl_tx.flush()?;
+
+    let requested_hashes = hashes_rx.recv()?;
+
+    if requested_hashes.is_empty() {
+        // No chunks to send — complete immediately
+        ctrl_tx.write_all(&encode_frame(&Frame::Complete { status: 0 })?)?;
+        ctrl_tx.flush()?;
+        ctrl_tx.close().ok();
+        drop(ctrl_tx);
+        if let Err(e) = ctrl_rx_handle.join().expect("ctrl rx panicked") {
+            anyhow::bail!("control receiver (early): {e:#}");
+        }
+        // Close data senders
+        for mut tx in data_txs { tx.close().ok(); }
+        // Drain empty receiver threads
+        for h in rx_handles { if let Err(e) = h.join().expect("data rx panicked") {
+            anyhow::bail!("data receiver (early): {e:#}");
+        }}
+        return Ok(BenchStats { transfer_time: t0.elapsed(), bytes_sent: 0, chunks_sent: 0 });
+    }
+
+    // ── Map requested hashes to (offset,length) and split into batches ─
+    let chunks_sent = requested_hashes.len();
+    let mut bytes_sent: u64 = 0;
+
+    let mut data_batches: Vec<Vec<([u8; 16], u64, u32)>> = vec![Vec::new(); num_data];
+    for (i, hash) in requested_hashes.iter().enumerate() {
+        if let Some(&(off, len)) = chunk_index.get(hash) {
+            data_batches[i % num_data].push((*hash, off, len));
+        }
+    }
+
+    // ── Spawn data sender threads ────────────────────────────────
+    let mut tx_handles = Vec::with_capacity(num_data);
+    for (i, tx) in data_txs.into_iter().enumerate() {
+        let batch = std::mem::take(&mut data_batches[i]);
+        let src = Arc::clone(&src_data);
+        // Each thread gets its own compressor instance (stateless)
+        let comp: Option<Box<dyn Compressor>> = if use_compress {
+            Some(compress::create_compressor(
+                compress_algo, CompressionLevel::clamp(compress_algo, compress_level)))
+        } else {
+            None
+        };
+
+        tx_handles.push(std::thread::spawn(move || -> Result<u64> {
+            let mut t: Box<dyn Transport> = tx;
+            let mut bytes: u64 = 0;
+            let data = src.as_slice();
+
+            for (hash, offset, length) in batch {
+                let start = offset as usize;
+                let end = start + length as usize;
+                let chunk_data = &data[start..end];
+
+                if let Some(ref c) = comp {
+                    let compressed = c.compress(chunk_data);
+                    let frame_len = 1 + 8 + 4 + 16 + compressed.len();
+                    bytes += compressed.len() as u64;
+                    let mut hdr = [0u8; 33];
+                    hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+                    hdr[4] = 0x12;
+                    hdr[5..13].copy_from_slice(&offset.to_le_bytes());
+                    hdr[13..17].copy_from_slice(&(length as u32).to_le_bytes());
+                    hdr[17..33].copy_from_slice(&hash);
+                    t.write_all(&hdr)?;
+                    t.write_all(&compressed)?;
+                } else {
+                    let frame_len = 1 + 8 + 4 + 16 + length as usize;
+                    bytes += length as u64;
+                    let mut hdr = [0u8; 33];
+                    hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
+                    hdr[4] = 0x04;
+                    hdr[5..13].copy_from_slice(&offset.to_le_bytes());
+                    hdr[13..17].copy_from_slice(&(length as u32).to_le_bytes());
+                    hdr[17..33].copy_from_slice(&hash);
+                    t.write_all(&hdr)?;
+                    t.write_all(chunk_data)?;
+                }
+            }
+            t.flush()?;
+            t.close_write()?;
+            // forget — skip Drop to avoid RST from close() on a
+            // socket that may have buffered TLS control data
+            std::mem::forget(t);
+            Ok(bytes)
+        }));
+    }
+
+    // ── Wait for all sender threads ──────────────────────────────
+    for (i, h) in tx_handles.into_iter().enumerate() {
+        let res = h.join().expect("sender panicked");
+        match res {
+            Ok(b) => bytes_sent += b,
+            Err(e) => anyhow::bail!("data sender {i} failed: {e:#}"),
+        }
+    }
+
+    // ── Send Complete on control connection ──────────────────────
+    ctrl_tx.write_all(&encode_frame(&Frame::Complete { status: 0 })?)?;
+    ctrl_tx.flush()?;
+    ctrl_tx.close().ok();
+    drop(ctrl_tx);
+
+    // ── Wait for decompression pool to drain ──────────────────────
+    if pool.is_some() {
+        while pending.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+    }
+
+    // ── Join control receiver ────────────────────────────────────
+    if let Err(e) = ctrl_rx_handle.join().expect("ctrl rx panicked") {
+        anyhow::bail!("control receiver failed: {e:#}");
+    }
+
+    // ── Join data receiver threads ────────────────────────────────
+    for (i, h) in rx_handles.into_iter().enumerate() {
+        if let Err(e) = h.join().expect("data rx panicked") {
+            anyhow::bail!("data receiver {i} failed: {e:#}");
+        }
+    }
+
+    let elapsed = t0.elapsed();
+
+    // ── Verify integrity ─────────────────────────────────────────
+    let dst_data = std::fs::read(&dst_path)?;
+    if dst_data.len() != file_size as usize {
+        anyhow::bail!("size mismatch: expected {file_size}, got {}", dst_data.len());
+    }
+    if dst_data != file_data {
+        anyhow::bail!("data mismatch");
+    }
+
+    Ok(BenchStats {
+        transfer_time: elapsed,
+        bytes_sent,
+        chunks_sent,
+    })
 }

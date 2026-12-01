@@ -522,7 +522,7 @@ impl Transport for QuicTransport {
         let r_us = self.prof_read_us;
         let r_calls = self.prof_read_calls;
         let r_bytes = self.prof_read_bytes;
-        if w_calls > 0 || r_calls > 0 {
+        if false && (w_calls > 0 || r_calls > 0) {
             eprintln!(
                 "  QUIC profile: write {} calls / {:.1} MiB / {:.1}ms avg {:.1}μs/call; \
                  read {} calls / {:.1} MiB / {:.1}ms avg {:.1}μs/call",

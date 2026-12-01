@@ -26,6 +26,13 @@ pub trait Transport: Read + Write + Send {
 
     /// Close the transport gracefully.
     fn close(&mut self) -> Result<()>;
+
+    /// Close only the write direction, signalling EOF to the peer.
+    /// The read direction remains open.  Default falls back to
+    /// full close for transports that don't support half-close.
+    fn close_write(&mut self) -> Result<()> {
+        self.close()
+    }
 }
 
 /// Connection type for parallel transfers.
