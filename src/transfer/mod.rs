@@ -10,3 +10,4 @@ pub mod sender;
 pub mod transport;
 
 pub mod checkpoint;
+pub mod workpool;
