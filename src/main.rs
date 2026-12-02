@@ -258,6 +258,8 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     // Hard link tracking: (ino, dev) → first destination path synced
     use std::collections::HashMap;
     let mut hard_link_map: HashMap<(u64, u64), std::path::PathBuf> = HashMap::new();
+    // Track expected destination paths for --delete
+    let mut expected_dest: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
 
     for entry in &files {
         if entry.is_dir || entry.is_symlink {
@@ -285,6 +287,9 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
         } else {
             entry.relative_path.clone()
         };
+
+        // Track expected destination path (relative to dest) for --delete
+        expected_dest.insert(entry.relative_path.clone());
 
         // -H: hard link detection — if we already synced this inode, hard-link instead
         let ino_key = (entry.dev, entry.ino);
@@ -344,6 +349,17 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
             Err(e) => {
                 eprintln!("prsync: error syncing {}: {e:#}", entry.path.display());
                 errors += 1;
+            }
+        }
+    }
+
+    // --delete: remove extraneous files from destination
+    if args.delete && !args.dry_run && !expected_dest.is_empty() {
+        let scan_root = dest.join(&path_prefix);
+        if scan_root.exists() {
+            let deleted = delete_extraneous(&scan_root, &expected_dest, args.verbose);
+            if args.verbose && deleted > 0 {
+                eprintln!("prsync: deleted {} extraneous files from {}", deleted, scan_root.display());
             }
         }
     }
@@ -951,6 +967,9 @@ fn run_receiver(args: &Args) -> ExitCode {
     let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
     let mut file_count = 0usize;
 
+    // Track received paths for --delete (relative to local_dest)
+    let mut received_paths: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+
     // Receive files until EndOfTree
     loop {
         let frame_buf = match read_frame_optional(&mut *transport) {
@@ -982,6 +1001,9 @@ fn run_receiver(args: &Args) -> ExitCode {
                 } else {
                     local_dest.join(&info.path)
                 };
+
+                // Track received path for --delete
+                received_paths.insert(info.path.trim_start_matches('/').into());
 
                 if args.verbose {
                     eprintln!(
@@ -1024,6 +1046,9 @@ fn run_receiver(args: &Args) -> ExitCode {
             prsync::transfer::proto::frame::Frame::HardLink { path, link_target } => {
                 file_count += 1;
 
+                // Track for --delete (relative path)
+                received_paths.insert(path.trim_start_matches('/').into());
+
                 let dest_path = if path.starts_with('/') {
                     let rel = path.trim_start_matches('/');
                     local_dest.join(rel)
@@ -1060,6 +1085,16 @@ fn run_receiver(args: &Args) -> ExitCode {
                 if args.verbose {
                     eprintln!("prsync: unexpected frame: {other}");
                 }
+            }
+        }
+    }
+
+    // --delete: remove extraneous files from destination
+    if args.delete && !args.dry_run && !received_paths.is_empty() {
+        if local_dest.exists() {
+            let deleted = delete_extraneous(&local_dest, &received_paths, args.verbose);
+            if args.verbose && deleted > 0 {
+                eprintln!("prsync: deleted {deleted} extraneous files from {}", local_dest.display());
             }
         }
     }
@@ -1174,6 +1209,46 @@ fn bytes_human(bytes: u64) -> String {
     } else {
         format!("{:.2} {}", size, UNITS[unit_idx])
     }
+}
+
+/// Delete files in `root` that are not in `keep`.
+///
+/// Walks `root` recursively and removes files (and empty directories)
+/// whose paths (relative to `root`) are absent from `keep`.
+/// Returns the number of deleted files.
+pub(crate) fn delete_extraneous(root: &std::path::Path, keep: &std::collections::HashSet<std::path::PathBuf>, verbose: bool) -> usize {
+    let mut count = 0usize;
+    if !root.exists() {
+        return 0;
+    }
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => return 0,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+
+        if path.is_dir() {
+            // Recurse, then try to remove empty dirs
+            count += delete_extraneous(&path, keep, verbose);
+            if path.read_dir().map_or(false, |mut d| d.next().is_none()) {
+                std::fs::remove_dir(&path).ok();
+                if verbose {
+                    eprintln!("  deleting   {}", rel.display());
+                }
+            }
+        } else if !keep.contains(&path) && !keep.contains(rel) {
+            // Try matching both full path and relative path
+            if std::fs::remove_file(&path).is_ok() {
+                count += 1;
+                if verbose {
+                    eprintln!("  deleting   {}", rel.display());
+                }
+            }
+        }
+    }
+    count
 }
 
 // ── Rsync-compat mode ──────────────────────────────────────────

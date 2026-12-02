@@ -397,6 +397,7 @@ fn handle_prsync_files(
 
     // Receive files until EndOfTree
     let mut file_count = 0usize;
+    let mut received_paths: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
     loop {
         let frame_buf = match read_frame_optional(transport) {
             Some(buf) => buf,
@@ -420,6 +421,9 @@ fn handle_prsync_files(
             }
             Frame::FileManifest(info) => {
                 file_count += 1;
+
+                // Track received path for --delete
+                received_paths.insert(info.path.trim_start_matches('/').into());
 
                 // Compute full destination path
                 let dest_path = if info.path.starts_with('/') {
@@ -459,6 +463,9 @@ fn handle_prsync_files(
                 )?;
             }
             Frame::HardLink { path, link_target } => {
+                // Track for --delete
+                received_paths.insert(path.trim_start_matches('/').into());
+
                 // Resolve destination path
                 let dest_path = if path.starts_with('/') {
                     let rel = path.trim_start_matches('/');
@@ -495,6 +502,16 @@ fn handle_prsync_files(
                 if args.verbose {
                     eprintln!("prsync: unexpected frame: {other} (ignored)");
                 }
+            }
+        }
+    }
+
+    // --delete: remove extraneous files from destination
+    if args.delete && !args.dry_run && !received_paths.is_empty() {
+        if dest_root.exists() {
+            let deleted = super::delete_extraneous(&dest_root, &received_paths, args.verbose);
+            if args.verbose && deleted > 0 {
+                eprintln!("prsync: deleted {deleted} extraneous files from {}", dest_root.display());
             }
         }
     }
