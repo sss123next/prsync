@@ -13,3 +13,4 @@ pub mod checkpoint;
 pub mod workpool;
 
 pub mod negotiate;
+pub mod ssh_orchestrate;

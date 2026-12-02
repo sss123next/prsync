@@ -11,9 +11,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use prsync::cli::args::{is_remote_path, parse_remote_path, Args};
+use prsync::cli::args::{is_remote_path, Args};
+use prsync::cli::url::{parse_target, RemoteScheme};
 use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
+use prsync::transfer::ssh_orchestrate::SshOrchestrator;
 
 mod daemon;
 
@@ -24,7 +26,7 @@ fn main() -> ExitCode {
     let args = Args::parse();
 
     // ── Rsync compat mode ───────────────────────────────────────
-    if args.rsync_compat {
+    if args.rsync_compat || args.is_rsync_url() {
         let raw_args: Vec<String> = std::env::args().collect();
         return run_rsync_compat(&raw_args);
     }
@@ -109,8 +111,10 @@ fn main() -> ExitCode {
     }
 
     // ── Determine mode from source/dest paths ───────────────────
-    let source_is_remote = is_remote_path(args.source());
-    let dest_is_remote = is_remote_path(args.dest());
+    let source_parsed = args.parsed_source();
+    let dest_parsed = args.parsed_dest();
+    let source_is_remote = source_parsed.is_some();
+    let dest_is_remote = dest_parsed.is_some();
 
     match (source_is_remote, dest_is_remote) {
         (true, true) => {
@@ -250,12 +254,155 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     }
 }
 
+// ── Transport resolution (native / SSH orchestration) ──────────
+
+/// Connect via native protocol (TCP/TLS/QUIC) to a known host:port.
+fn connect_native_transport(
+    host: &str,
+    port: u16,
+    args: &Args,
+) -> anyhow::Result<Box<dyn prsync::transfer::transport::Transport>> {
+    let fingerprint = args
+        .fingerprint
+        .as_ref()
+        .map(|s| hex::decode(s).unwrap_or_default());
+
+    let transport: Box<dyn prsync::transfer::transport::Transport> =
+        match args.effective_transport() {
+            Some(true) => {
+                let quic_cfg = prsync::transfer::transport::quic::QuicConfig::from_args(args);
+                Box::new(
+                    prsync::transfer::transport::quic::QuicTransport::connect(
+                        host, port,
+                        fingerprint.as_deref(),
+                        &quic_cfg,
+                    )
+                    .map_err(|e| anyhow::anyhow!("QUIC connect to {host}:{port}: {e}"))?,
+                )
+            }
+            Some(false) => Box::new(
+                prsync::transfer::transport::tls::TlsTransport::connect(
+                    host, port,
+                    fingerprint.as_deref(),
+                )
+                .map_err(|e| anyhow::anyhow!("TLS connect to {host}:{port}: {e}"))?,
+            ),
+            None => Box::new(
+                prsync::transfer::transport::tcp::TcpTransport::connect(
+                    host, port, args.socket_buffer_size(),
+                )
+                .map_err(|e| anyhow::anyhow!("TCP connect to {host}:{port}: {e}"))?,
+            ),
+        };
+
+    Ok(transport)
+}
+
+/// Connect via SSH tunnel transport (traditional rsync-over-SSH mode).
+///
+/// This is a compatibility fallback: runs `rsync` via SSH with equivalent
+/// source/destination arguments. Used when SSH orchestration fails or
+/// when `--ssh` is explicitly requested.
+fn connect_ssh_tunnel_transport(
+    target: &prsync::cli::url::ParsedUrl,
+    _args: &Args,
+) -> anyhow::Result<Box<dyn prsync::transfer::transport::Transport>> {
+    // Build the full host string (user@host) for SSH
+    let host_full = match &target.user {
+        Some(u) => format!("{u}@{}", target.host),
+        None => target.host.clone(),
+    };
+
+    // For now, use existing SshTransport with prsync in server mode.
+    // When `--server` mode is implemented, this will invoke `prsync --server`
+    // on the remote and carry the protocol over the SSH pipe.
+    let transport = prsync::transfer::transport::ssh::SshTransport::connect(
+        &host_full,
+        "prsync",
+        &["--server", "--daemon"],
+    )?;
+    Ok(Box::new(transport))
+}
+
+/// Resolve a remote connection for sending (push).
+///
+/// Returns a transport and an optional SSH orchestrator handle.
+/// The orchestrator must be kept alive for the duration of the transfer.
+fn resolve_sender_transport(
+    target: &prsync::cli::url::ParsedUrl,
+    args: &Args,
+) -> anyhow::Result<(
+    Box<dyn prsync::transfer::transport::Transport>,
+    Option<SshOrchestrator>,
+)> {
+    match target.scheme {
+        RemoteScheme::Prsync => {
+            // Direct native protocol — no SSH at all
+            let transport = connect_native_transport(&target.host, target.port, args)?;
+            Ok((transport, None))
+        }
+        RemoteScheme::Rsync => {
+            anyhow::bail!("rsync:// should be handled by compat mode");
+        }
+        RemoteScheme::SshOrchestrated => {
+            if args.ssh {
+                // Explicit --ssh flag: use SSH as transport tunnel
+                let transport = connect_ssh_tunnel_transport(target, args)?;
+                Ok((transport, None))
+            } else {
+                // Default: try SSH orchestration, fall back to SSH tunnel
+                let host_full = match &target.user {
+                    Some(u) => format!("{u}@{}", target.host),
+                    None => target.host.clone(),
+                };
+
+                match SshOrchestrator::start(&host_full, target.port) {
+                    Ok(orch) => {
+                        if args.verbose {
+                            eprintln!(
+                                "prsync: SSH orchestration — daemon on {}:{}",
+                                orch.host(),
+                                orch.port(),
+                            );
+                        }
+                        let use_tls = args.transport_for_host(&target.host);
+                        let transport = orch.connect_transport(use_tls, args.socket_buffer_size())?;
+                        Ok((transport, Some(orch)))
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "prsync: SSH orchestration failed ({}), falling back to SSH tunnel",
+                            e
+                        );
+                        let transport = connect_ssh_tunnel_transport(target, args)?;
+                        Ok((transport, None))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Resolve a remote connection for receiving (pull).
+///
+/// Same logic as `resolve_sender_transport` but for the receiver role.
+fn resolve_receiver_transport(
+    target: &prsync::cli::url::ParsedUrl,
+    args: &Args,
+) -> anyhow::Result<(
+    Box<dyn prsync::transfer::transport::Transport>,
+    Option<SshOrchestrator>,
+)> {
+    // For receiver, the remote side is the source — we connect the same way.
+    resolve_sender_transport(target, args)
+}
+
 // ── Sender mode (push to remote) ────────────────────────────────
 
 /// Run sender: push local source to remote dest.
 fn run_sender(args: &Args) -> ExitCode {
-    let (_host, _remote_path) = match parse_remote_path(args.dest()) {
-        Some(p) => p,
+    let target = match args.parsed_dest() {
+        Some(t) => t,
         None => {
             eprintln!("prsync: invalid remote destination: {}", args.dest());
             return ExitCode::FAILURE;
@@ -268,47 +415,19 @@ fn run_sender(args: &Args) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // Build transport
-    let port = args.port;
-    let fingerprint = args
-        .fingerprint
-        .as_ref()
-        .map(|s| hex::decode(s).unwrap_or_default());
-
-    let mut transport: Box<dyn prsync::transfer::transport::Transport> =
-        match args.effective_transport() {
-            Some(true) => {
-                let quic_cfg = prsync::transfer::transport::quic::QuicConfig::from_args(args);
-                Box::new(
-                    prsync::transfer::transport::quic::QuicTransport::connect(
-                        _host, port,
-                        fingerprint.as_deref(),
-                        &quic_cfg,
-                    )
-                    .expect("failed to connect QUIC"),
-                )
-            }
-            Some(false) => Box::new(
-                prsync::transfer::transport::tls::TlsTransport::connect(
-                    _host, port,
-                    fingerprint.as_deref(),
-                )
-                .expect("failed to connect TLS"),
-            ),
-            None => Box::new(
-                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port, args.socket_buffer_size())
-                    .expect("failed to connect"),
-            ),
-        };
-
-    if args.verbose {
-        eprintln!("prsync: connected to {}:{}", _host, port);
-    }
+    // Resolve transport with SSH orchestration or direct native
+    let (mut transport, _orch) = match resolve_sender_transport(&target, args) {
+        Ok((t, o)) => (t, o),
+        Err(e) => {
+            eprintln!("prsync: {e:#}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     // ── Auto-negotiation (when --parallel=0) ─────────────────────
     let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
     if args.parallel == 0 {
-        let connect_addr = format!("{_host}:{port}");
+        let connect_addr = format!("{}:{}", target.host, target.port);
         match prsync::transfer::negotiate::negotiate_initiate(
             &mut *transport,
             args,
@@ -358,7 +477,7 @@ fn run_sender(args: &Args) -> ExitCode {
         .map(|s| s.chunk_target)
         .unwrap_or(0u64); // 0 = use args.effective_chunk_size
 
-    let effective_checksum = negotiated
+    let _effective_checksum = negotiated
         .as_ref()
         .map(|s| s.hash_algo.clone())
         .unwrap_or_else(|| args.checksum.clone());
@@ -495,8 +614,8 @@ fn run_sender(args: &Args) -> ExitCode {
 
 /// Run receiver: pull remote source to local dest.
 fn run_receiver(args: &Args) -> ExitCode {
-    let (_host, _remote_path) = match parse_remote_path(args.source()) {
-        Some(p) => p,
+    let target = match args.parsed_source() {
+        Some(t) => t,
         None => {
             eprintln!("prsync: invalid remote source: {}", args.source());
             return ExitCode::FAILURE;
@@ -505,42 +624,14 @@ fn run_receiver(args: &Args) -> ExitCode {
 
     let local_dest = PathBuf::from(args.dest());
 
-    // Build transport
-    let port = args.port;
-    let fingerprint = args
-        .fingerprint
-        .as_ref()
-        .map(|s| hex::decode(s).unwrap_or_default());
-
-    let mut transport: Box<dyn prsync::transfer::transport::Transport> =
-        match args.effective_transport() {
-            Some(true) => {
-                let quic_cfg = prsync::transfer::transport::quic::QuicConfig::from_args(args);
-                Box::new(
-                    prsync::transfer::transport::quic::QuicTransport::connect(
-                        _host, port,
-                        fingerprint.as_deref(),
-                        &quic_cfg,
-                    )
-                    .expect("failed to connect QUIC"),
-                )
-            }
-            Some(false) => Box::new(
-                prsync::transfer::transport::tls::TlsTransport::connect(
-                    _host, port,
-                    fingerprint.as_deref(),
-                )
-                .expect("failed to connect TLS"),
-            ),
-            None => Box::new(
-                prsync::transfer::transport::tcp::TcpTransport::connect(_host, port, args.socket_buffer_size())
-                    .expect("failed to connect"),
-            ),
-        };
-
-    if args.verbose {
-        eprintln!("prsync: connected to {}:{}", _host, port);
-    }
+    // Resolve transport with SSH orchestration or direct native
+    let (mut transport, _orch) = match resolve_receiver_transport(&target, args) {
+        Ok((t, o)) => (t, o),
+        Err(e) => {
+            eprintln!("prsync: {e:#}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     // ── Read first frame: could be Negotiate or Hello ──────────
     let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
@@ -552,7 +643,7 @@ fn run_receiver(args: &Args) -> ExitCode {
     match &first_frame {
         prsync::transfer::proto::frame::Frame::Negotiate { .. } => {
             // Peer wants negotiation
-            let peer_addr = format!("{_host}:{port}");
+            let peer_addr = format!("{}:{}", target.host, target.port);
             match prsync::transfer::negotiate::negotiate_respond(
                 &mut *transport,
                 args,
@@ -652,12 +743,12 @@ fn run_receiver(args: &Args) -> ExitCode {
             }
             prsync::transfer::proto::frame::Frame::FileManifest(info) => {
                 let dest_path = if info.path.starts_with('/') {
-                    // Absolute path in manifest — use as-is relative to dest root
+                    // Absolute path in manifest — map under dest root
                     let rel = info.path.trim_start_matches('/');
-                    if _remote_path == "/" || _remote_path.is_empty() {
+                    if target.path == "/" || target.path.is_empty() {
                         local_dest.join(rel)
                     } else {
-                        local_dest.join(rel) // receiver-side joining
+                        local_dest.join(rel)
                     }
                 } else {
                     local_dest.join(&info.path)

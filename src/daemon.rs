@@ -33,7 +33,11 @@ fn run_tcp_daemon(addr: &str, args: &Args) -> Result<()> {
     let listener = std::net::TcpListener::bind(addr)
         .with_context(|| format!("failed to bind to {addr}"))?;
 
-    eprintln!("prsync: listening on tcp://{addr}");
+    let local_addr = listener.local_addr()?;
+    eprintln!("prsync: listening on tcp://{}", local_addr);
+
+    // Print machine-parseable port for SSH orchestration
+    println!("PRSYNC_PORT: {}", local_addr.port());
 
     for stream in listener.incoming() {
         let stream = match stream {
@@ -75,7 +79,11 @@ fn run_tls_daemon(addr: &str, args: &Args) -> Result<()> {
     let listener = std::net::TcpListener::bind(addr)
         .with_context(|| format!("failed to bind to {addr}"))?;
 
-    eprintln!("prsync: listening on tls://{addr}");
+    let local_addr = listener.local_addr()?;
+    eprintln!("prsync: listening on tls://{}", local_addr);
+
+    // Print machine-parseable port for SSH orchestration
+    println!("PRSYNC_PORT: {}", local_addr.port());
     eprintln!(
         "prsync: server fingerprint: {}",
         fingerprint_hex(&cert)

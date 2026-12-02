@@ -225,6 +225,19 @@ pub struct Args {
     #[arg(long, default_value_t = 0)]
     pub parallel: usize,
 
+    // ── Transport selection ────────────────────────────────────────
+
+    /// Use SSH as the data transport tunnel (default: SSH only starts a
+    /// remote daemon, then native TCP/TLS is used for data).
+    ///
+    /// When set, `[user@]host:path` targets use `ssh` as a pipe for the
+    /// entire protocol stream — like traditional rsync over SSH.
+    /// Without this flag, SSH is used only to orchestrate: it starts a
+    /// prsync daemon on the remote side, then the client connects
+    /// directly via native TCP (LAN) or TLS (WAN).
+    #[arg(long)]
+    pub ssh: bool,
+
     /// Target link speed in Mbps for auto-tuning (e.g. "10000" for 10GbE).
     /// Only used when --parallel=0.  Default: detected from ethtool/sysfs.
     #[arg(long)]
@@ -542,6 +555,83 @@ impl Args {
     #[must_use]
     pub fn parse_remote_path(s: &str) -> Option<(&str, &str)> {
         parse_remote_path(s)
+    }
+
+    // ── URL / scheme parsing ──────────────────────────────────────
+
+    /// Parse source as a structured URL target (supports `prsync://`,
+    /// `rsync://`, `[user@]host:path`, and local paths).
+    #[must_use]
+    pub fn parsed_source(&self) -> Option<crate::cli::url::ParsedUrl> {
+        self.source.as_deref()
+            .and_then(|s| crate::cli::url::parse_target(s, self.port))
+    }
+
+    /// Parse dest as a structured URL target.
+    #[must_use]
+    pub fn parsed_dest(&self) -> Option<crate::cli::url::ParsedUrl> {
+        self.dest.as_deref()
+            .and_then(|s| crate::cli::url::parse_target(s, self.port))
+    }
+
+    /// Resolve what kind of transport to use for a remote target.
+    ///
+    /// Returns one of:
+    /// - `"ssh-tunnel"` — use SSH as data transport (--ssh flag)
+    /// - `"native"` — connect directly via TCP/TLS (prsync:// or default)
+    /// - `"ssh-orch"` — SSH to start daemon, then native protocol (default for host:path)
+    /// - `"rsync-compat"` — rsync compatibility mode (rsync://)
+    #[must_use]
+    pub fn transport_mode_for(&self, parsed: &crate::cli::url::ParsedUrl) -> &'static str {
+        use crate::cli::url::RemoteScheme;
+        match parsed.scheme {
+            RemoteScheme::Prsync => "native",
+            RemoteScheme::Rsync => "rsync-compat",
+            RemoteScheme::SshOrchestrated => {
+                if self.ssh {
+                    "ssh-tunnel"
+                } else {
+                    "ssh-orch"
+                }
+            }
+        }
+    }
+
+    /// True if the target scheme implies rsync compatibility mode.
+    #[must_use]
+    pub fn is_rsync_url(&self) -> bool {
+        self.parsed_source().as_ref()
+            .map(|u| u.scheme == crate::cli::url::RemoteScheme::Rsync)
+            .unwrap_or(false)
+        || self.parsed_dest().as_ref()
+            .map(|u| u.scheme == crate::cli::url::RemoteScheme::Rsync)
+            .unwrap_or(false)
+    }
+
+    /// Determine whether we should connect to this host with TLS (WAN)
+    /// or TCP (LAN), given current settings.
+    ///
+    /// Returns `Some(true)` for QUIC, `Some(false)` for TLS, `None` for TCP.
+    /// For remote hosts on private networks, `None` (TCP) is used unless
+    /// `--tls` or `--quic` is explicitly set.
+    pub fn transport_for_host(&self, host: &str) -> Option<bool> {
+        // Explicit flags take precedence
+        if self.quic {
+            return Some(true);
+        }
+        if self.tls {
+            return Some(false);
+        }
+        if self.profile_uses_quic() {
+            return Some(true);
+        }
+
+        // Auto-detect: use TLS for WAN, TCP for LAN
+        if crate::cli::url::is_local_network(host) {
+            None // plain TCP
+        } else {
+            Some(false) // TLS for non-local
+        }
     }
 }
 
