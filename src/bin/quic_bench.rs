@@ -30,6 +30,7 @@ enum Mode {
     SharedRt,
     Duplex,       // writer + reader threads on SAME runtime (prsync-like)
     Qt,           // same as duplex but through QuicTransport wrapper
+    Dedicated,    // each connection gets its OWN server+client runtime
 }
 
 impl Mode {
@@ -40,6 +41,7 @@ impl Mode {
             "shared-rt" => Self::SharedRt,
             "duplex" => Self::Duplex,
             "qt" => Self::Qt,
+            "dedicated" => Self::Dedicated,
             _ => Self::Raw,
         }
     }
@@ -51,6 +53,7 @@ impl Mode {
             Self::SharedRt => "shared-rt",
             Self::Duplex => "duplex",
             Self::Qt => "qt",
+            Self::Dedicated => "dedicated",
         }
     }
 }
@@ -474,6 +477,113 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
     Ok(())
 }
 
+// ── Dedicated mode: each connection on its OWN runtime pair ──
+//
+// Eliminates I/O worker contention entirely: each connection creates
+// its own server endpoint (on its own rt) and client endpoint (on its
+// own rt).  No two connections share any tokio worker thread.
+
+fn run_dedicated(parallel: usize) -> Result<()> {
+    eprintln!("\n=== s2n-quic: mode=dedicated connections={} ===", parallel);
+
+    let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()]).unwrap();
+    let cert_pem = cert.cert.pem();
+    let key_pem = cert.key_pair.serialize_pem();
+
+    // Each worker thread owns its pair of (server_rt, client_rt) and
+    // handles the entire lifecycle: start server, start client, handshake,
+    // send data, measure.
+    let t0 = Instant::now();
+    let mut handles = Vec::with_capacity(parallel);
+
+    for i in 0..parallel {
+        let cp = cert_pem.clone();
+        let kp = key_pem.clone();
+
+        handles.push(std::thread::spawn(move || -> Result<u64> {
+            // Dedicated server runtime — 1 worker (minimum for background tasks)
+            let server_rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1).enable_all().build()?;
+            let server_addr = server_rt.block_on(async {
+                let mut server = s2n_quic::Server::builder()
+                    .with_tls((cp.as_str(), kp.as_str()))
+                    .context("server TLS")?
+                    .with_io("127.0.0.1:0")
+                    .context("server IO")?
+                    .start()
+                    .context("server start")?;
+                let addr = server.local_addr()?;
+
+                // Accept one connection and drain it
+                tokio::spawn(async move {
+                    if let Some(conn) = server.accept().await {
+                        let _ = server_drain(conn).await;
+                    }
+                });
+
+                Ok::<_, anyhow::Error>(addr)
+            })?;
+
+            // Dedicated client runtime — 1 worker
+            let client_rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1).enable_all().build()?;
+            client_rt.block_on(async {
+                let client = s2n_quic::Client::builder()
+                    .with_tls(cp.as_str())
+                    .context("client TLS")?
+                    .with_io("0.0.0.0:0")
+                    .context("client IO")?
+                    .start()
+                    .context("client start")?;
+
+                let connect = s2n_quic::client::Connect::new(server_addr)
+                    .with_server_name("prsync");
+                let mut connection = client.connect(connect).await
+                    .context("connect")?;
+
+                let mut stream = connection.open_bidirectional_stream().await
+                    .context("open stream")?;
+
+                let data = vec![0xABu8; DATA_SIZE as usize];
+                let t_write = Instant::now();
+                stream.write_all(&data).await?;
+                stream.finish()?;
+                let elapsed = t_write.elapsed();
+
+                let mbps = DATA_SIZE as f64 / elapsed.as_secs_f64() / 1_048_576.0;
+                eprintln!("  [conn {i}] {:.1} MB/s ({:.2} Gbps) [{:.3}s]",
+                    mbps, mbps * 8.0 / 1000.0, elapsed.as_secs_f64());
+
+                Ok::<u64, anyhow::Error>(DATA_SIZE)
+            })
+        }));
+    }
+
+    let mut total_bytes = 0u64;
+    let mut errors = 0usize;
+    for (i, h) in handles.into_iter().enumerate() {
+        match h.join() {
+            Ok(Ok(b)) => total_bytes += b,
+            Ok(Err(e)) => { eprintln!("  [conn {i}] error: {e:#}"); errors += 1; }
+            Err(_) => { eprintln!("  [conn {i}] panic"); errors += 1; }
+        }
+    }
+
+    let elapsed = t0.elapsed();
+    let total_mib = total_bytes as f64 / 1_048_576.0;
+    let avg_mbps = total_mib / elapsed.as_secs_f64();
+    let avg_gbps = avg_mbps * 8.0 / 1000.0;
+    eprintln!();
+    eprintln!("=== Results (dedicated) ===");
+    eprintln!("Parallel: {} (errors: {})", parallel, errors);
+    eprintln!("Total: {:.0} MiB in {:.3}s", total_mib, elapsed.as_secs_f64());
+    eprintln!("Aggregate: {:.1} MB/s ({:.2} Gbps)", avg_mbps, avg_gbps);
+    if parallel > 0 && errors == 0 {
+        eprintln!("Per-conn: {:.1} MB/s", avg_mbps / parallel as f64);
+    }
+    Ok(())
+}
+
 // ── Runner ──────────────────────────────────────────────────────
 
 fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
@@ -561,7 +671,7 @@ fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
                         match mode {
                             Mode::Raw | Mode::SharedRt => client_raw(&mut connection).await,
                             Mode::Chunked => client_chunked(&mut connection).await,
-                            Mode::BlockOnChunked | Mode::Duplex | Mode::Qt => unreachable!(),
+                            Mode::BlockOnChunked | Mode::Duplex | Mode::Qt | Mode::Dedicated => unreachable!(),
                         }
                     })
                 }));
@@ -571,7 +681,7 @@ fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
                     client_blockon_thread(cp, addr)
                 }));
             }
-            Mode::Duplex | Mode::Qt => {
+            Mode::Duplex | Mode::Qt | Mode::Dedicated => {
                 // handled in main()
                 unreachable!()
             }
@@ -611,6 +721,7 @@ fn main() -> Result<()> {
     match mode {
         Mode::Duplex => return run_duplex(parallel),
         Mode::Qt => return run_quictransport(parallel),
+        Mode::Dedicated => return run_dedicated(parallel),
         _ => {}
     }
     run_concurrent(mode, parallel)
