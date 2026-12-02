@@ -15,10 +15,9 @@ pub mod report;
 pub mod profile;
 pub mod validation;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::path::Path;
 
-use anyhow::Result;
 use serde::Serialize;
 use crate::compress::CompressionAlgo;
 use crate::hash::HashAlgo;

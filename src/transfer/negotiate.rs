@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
-use crate::compress::{self, Compressor, CompressionAlgo, CompressionLevel};
+use crate::compress::{self, CompressionAlgo, CompressionLevel};
 use crate::hash::{self, HashAlgo};
 use crate::cli::args::Args;
 use crate::transfer::proto::codec::{encode_frame, decode_frame, read_frame};

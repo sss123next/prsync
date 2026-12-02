@@ -499,7 +499,6 @@ fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::sync::mpsc;
     use std::time::Duration;
 
     #[test]

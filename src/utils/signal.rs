@@ -63,11 +63,12 @@ pub fn setup_signal_handlers() {
         use std::sync::atomic::AtomicUsize;
 
         // Track whether we've already been interrupted (debounce).
+        #[allow(dead_code)]
         static INTERRUPT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
         // SIGINT / SIGTERM → graceful abort
         let sigint_result = unsafe {
-            libc::signal(libc::SIGINT, handle_sigint as libc::sighandler_t)
+            libc::signal(libc::SIGINT, handle_sigint as *const () as libc::sighandler_t)
         };
         if sigint_result != libc::SIG_ERR {
             ORIGINAL_SIGINT.set(match sigint_result {
@@ -78,17 +79,17 @@ pub fn setup_signal_handlers() {
         }
 
         unsafe {
-            libc::signal(libc::SIGTERM, handle_sigint as libc::sighandler_t);
+            libc::signal(libc::SIGTERM, handle_sigint as *const () as libc::sighandler_t);
         }
 
         // SIGUSR1 → print progress
         unsafe {
-            libc::signal(libc::SIGUSR1, handle_sigusr1 as libc::sighandler_t);
+            libc::signal(libc::SIGUSR1, handle_sigusr1 as *const () as libc::sighandler_t);
         }
 
         // SIGUSR2 → print stats and exit
         unsafe {
-            libc::signal(libc::SIGUSR2, handle_sigusr2 as libc::sighandler_t);
+            libc::signal(libc::SIGUSR2, handle_sigusr2 as *const () as libc::sighandler_t);
         }
 
         // SIGPIPE → ignore (handled by I/O errors)
@@ -148,9 +149,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn test_signal_delivery_sigusr1() {
-        use std::process;
-        use std::time::Duration;
-
         // Fork a child to avoid affecting the test runner's signal state
         // We can't easily fork in Rust, so this is a best-effort test.
         // Instead, we verify the handler compiles and links correctly.

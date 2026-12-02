@@ -8,6 +8,7 @@ use super::{CompressionAlgo, Compressor};
 
 /// LZ4 compressor using `lz4_flex`.
 pub struct Lz4Compressor {
+    #[allow(dead_code)]
     level: u8,
 }
 

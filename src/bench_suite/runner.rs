@@ -1,7 +1,6 @@
 //! Benchmark runner — creates a loopback connection, transfers a test
 //! file, and measures throughput for a single configuration.
 
-use std::future::IntoFuture;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,15 +9,13 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
-use crate::bench_suite::{BenchConfig, BenchResult, DataPattern, generate_bench_data};
+use crate::bench_suite::{BenchConfig, BenchResult, generate_bench_data};
 use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
-use crate::hash::HashAlgo;
 use crate::io::mmap_io::MappedFile;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
-use crate::transfer::proto::frame::{ChunkInfo, FileInfo, Frame};
+use crate::transfer::proto::frame::Frame;
 use crate::transfer::proto::manifest::build_file_manifest;
 use crate::transfer::transport::{ConnType, Transport};
-use crate::transfer::pipeline::SyncStats;
 use crate::transfer::workpool::WorkPool;
 
 /// Run a single benchmark and return the result.
@@ -77,7 +74,7 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
 
     // ── Build manifest (chunk + hash) ────────────────────────────
     let manifest = build_file_manifest(&src_path, target_size)?;
-    let total_chunks = manifest.chunks.len();
+    let _total_chunks = manifest.chunks.len();
 
     // ── Create compressor if needed ──────────────────────────────
     let compressor: Option<Box<dyn Compressor + Sync>> = match config.compression {
@@ -106,7 +103,7 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
         None => (CompressionAlgo::Lz4, 1), // dummy — unused when compress=false
     };
     let compressor_for_receiver: Option<Box<dyn Compressor + Sync>> = match compressor {
-        Some(ref comp) => {
+        Some(ref _comp) => {
             // Re-create: Compressor is cheap to construct
             Some(compress::create_compressor(
                 config.compression.unwrap().0,
@@ -407,7 +404,7 @@ fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
         // Open client stream (with signal byte)
         let client_stream = client_connection.open_bidirectional_stream().await
             .context("client open stream")?;
-        let (mut client_recv, mut client_send) = client_stream.split();
+        let (client_recv, mut client_send) = client_stream.split();
         client_send.write_all(&[0u8]).await.ok(); // signal byte
 
         // Accept server stream (read signal byte)
@@ -455,7 +452,7 @@ fn receive_bench_file(
     compress: bool,
     compress_algo: CompressionAlgo,
     compress_level: u8,
-    compressor: Option<Box<dyn Compressor + Sync>>,
+    _compressor: Option<Box<dyn Compressor + Sync>>,
 ) -> Result<()> {
     // ── Read Hello ──────────────────────────────────────────────
     let mut len_buf = [0u8; 4];
@@ -505,7 +502,7 @@ fn receive_bench_file(
     //
     // Write received data to destination via PositionalWriter (uses
     // pwrite64 — single syscall per chunk).
-    let mut writer = crate::io::positional::PositionalWriter::new(dest, manifest.size)?;
+    let writer = crate::io::positional::PositionalWriter::new(dest, manifest.size)?;
     let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
     let mut chunks_received = 0usize;
     let expected_chunks = manifest.chunks.len();

@@ -303,7 +303,7 @@ impl QuicTransport {
                 .await
                 .context("failed to open bidirectional stream")?;
 
-            let (mut recv_stream, mut send_stream) = stream.split();
+            let (recv_stream, mut send_stream) = stream.split();
 
             // Send stream-open signal byte
             send_stream
@@ -592,7 +592,7 @@ pub fn accept_quic(
         .context("failed to accept bidirectional stream (peer {peer})")?
         .context("connection closed before stream was accepted")?;
 
-        let (mut recv_stream, mut send_stream) = stream.split();
+        let (mut recv_stream, send_stream) = stream.split();
 
         // Read the client's 1-byte stream-open signal
         let mut signal = [0u8; 1];
@@ -689,7 +689,7 @@ mod tests {
 
             let stream = connection.open_bidirectional_stream().await
                 .expect("open stream");
-            let (mut recv, mut send) = stream.split();
+            let (recv, mut send) = stream.split();
 
             // Signal byte
             send.write_all(&[0u8]).await.ok();
@@ -711,6 +711,105 @@ mod tests {
         buf.truncate(n);
         assert!(n >= 11, "QUIC client read only {} bytes", n);
         assert_eq!(&buf[..11], b"Hello QUIC!");
+
+        client.close().expect("QUIC client close");
+        server.join().expect("server thread panicked");
+    }
+
+    /// QUIC frame roundtrip: send an encoded Frame over QUIC transport,
+    /// server decodes it and replies with Complete.
+    #[test]
+    fn test_quic_frame_roundtrip() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()]).unwrap();
+        let cert_pem = cert.cert.pem().into_bytes();
+        let key_pem = cert.key_pair.serialize_pem().into_bytes();
+        let cert_str = std::str::from_utf8(&cert_pem).unwrap().to_string();
+
+        let port: u16 = 18732;
+        let cfg = QuicConfig::fast();
+
+        let server = std::thread::spawn(move || {
+            match accept_quic("127.0.0.1", port, &cert_pem, &key_pem, &cfg) {
+                Ok(mut t) => {
+                    // Read a frame
+                    use crate::transfer::proto::codec::{decode_frame, read_frame, encode_frame};
+                    use crate::transfer::proto::frame::Frame;
+
+                    let buf = read_frame(&mut t).expect("server read frame");
+                    let (frame, _) = decode_frame(&buf).expect("server decode frame");
+                    assert!(matches!(frame, Frame::Hello { version: 1, .. }));
+
+                    // Reply with Complete
+                    let reply = Frame::Complete { status: 0 };
+                    let encoded = encode_frame(&reply).expect("encode complete");
+                    t.write_all(&encoded).expect("server write complete");
+                    t.flush().expect("server flush");
+                    t.close().ok();
+                }
+                Err(e) => panic!("accept_quic: {e:?}"),
+            }
+        });
+
+        std::thread::sleep(Duration::from_millis(500));
+
+        let rt = quic_runtime();
+        let mut client = rt.block_on(async {
+            use tokio::io::AsyncWriteExt;
+
+            let client = s2n_quic::Client::builder()
+                .with_tls(cert_str.as_str())
+                .expect("client TLS")
+                .with_io("0.0.0.0:0")
+                .expect("client IO")
+                .with_limits(build_limits(&cfg).expect("limits"))
+                .expect("client limits")
+                .start()
+                .expect("client start");
+
+            let addr: std::net::SocketAddr =
+                format!("127.0.0.1:{port}").parse().unwrap();
+            let connect = s2n_quic::client::Connect::new(addr)
+                .with_server_name("prsync");
+            let mut connection = client.connect(connect).await
+                .expect("s2n-quic connect");
+
+            let stream = connection.open_bidirectional_stream().await
+                .expect("open stream");
+            let (recv, mut send) = stream.split();
+
+            send.write_all(&[0u8]).await.ok();
+
+            let handle = connection.handle();
+            crate::transfer::transport::quic::QuicTransport::from_parts(
+                crate::transfer::transport::quic::QuicEndpoint::Client(client),
+                handle,
+                send,
+                recv,
+                format!("127.0.0.1:{port}"),
+                cfg.flush_threshold,
+                None,
+            )
+        });
+
+        // Send Hello frame
+        use crate::transfer::proto::codec::encode_frame;
+        use crate::transfer::proto::frame::Frame;
+        let hello = Frame::Hello {
+            version: 1,
+            capabilities: vec!["test".into()],
+        };
+        let encoded = encode_frame(&hello).expect("encode hello");
+        client.write_all(&encoded).expect("client write hello");
+        client.flush().expect("client flush");
+
+        // Read Complete
+        let buf = crate::transfer::proto::codec::read_frame(&mut client)
+            .expect("client read complete");
+        let (reply, _) = crate::transfer::proto::codec::decode_frame(&buf)
+            .expect("client decode complete");
+        assert!(matches!(reply, Frame::Complete { status: 0 }));
 
         client.close().expect("QUIC client close");
         server.join().expect("server thread panicked");

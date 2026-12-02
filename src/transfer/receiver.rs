@@ -379,8 +379,9 @@ pub fn receive_file_parallel(
             .with_context(|| format!("failed to create dir: {}", parent.display()))?;
     }
 
-    // Open (or create) the destination file
-    let mut writer = if full_dest.exists() {
+    // Open (or create) the destination file — mut not needed,
+    // writer is immediately wrapped in Arc and moved.
+    let writer = if full_dest.exists() {
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(&full_dest)
@@ -437,7 +438,7 @@ pub fn receive_file_parallel(
             let pending_ref = Arc::clone(&pending);
             let writer_arc = Arc::clone(&writer);
             // Only borrow compressor for the no-compress path in this thread
-            let comp_ref = &compressor;
+            let _comp_ref = &compressor;
             let handle = s.spawn(move || {
                 let mut count = 0usize;
                 let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
@@ -613,4 +614,122 @@ fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
         .read_exact(&mut frame_buf[4..])
         .context("failed to read frame payload")?;
     Ok(frame_buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compress::CompressionAlgo;
+    use crate::transfer::proto::codec as proto_codec;
+    use crate::transfer::proto::frame::Frame;
+    use crate::transfer::sender::send_file_parallel;
+    use crate::transfer::transport::tcp::TcpTransport;
+    use crate::transfer::transport::{ConnType, TransportConfig};
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Integration test: parallel TCP loopback with send_file_parallel
+    /// and receive_file_paired.
+    ///
+    /// Protocol:
+    /// - Server binds TCP, accepts 2 connections (control + data)
+    /// - Server reads Hello on data, FileManifest on control,
+    ///   sends ChunkRequest, then calls receive_file_parallel
+    /// - Client calls send_file_parallel with 2 connections
+    #[test]
+    fn test_parallel_tcp_receive() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let dir = std::env::temp_dir().join("prsync-recv-parallel-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("src.bin");
+        let dst = dir.join("dst.bin");
+
+        // Deterministic pseudo-random data without periodicity < chunk size
+        let data: Vec<u8> = (0..512u64 * 1024)
+            .map(|i| (i.wrapping_mul(0x9e3779b97f4a7c15) >> 40) as u8)
+            .collect();
+        std::fs::write(&src, &data).unwrap();
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+
+        let dst_clone = dst.clone();
+        let server = std::thread::spawn(move || {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            ready_tx.send(port).expect("send port");
+
+            // Accept 2 connections: s1 = control, s2 = data
+            let (s1, _) = listener.accept().expect("accept1");
+            let (s2, _) = listener.accept().expect("accept2");
+            s1.set_nodelay(true).ok();
+            s2.set_nodelay(true).ok();
+            let mut t1 = TcpTransport::from_stream(s1);
+            let mut t2 = TcpTransport::from_stream(s2);
+
+            // Data stream: read Hello
+            let hbuf = proto_codec::read_frame(&mut t2).expect("read hello");
+            let (hf, _) = proto_codec::decode_frame(&hbuf).expect("decode hello");
+            assert!(matches!(hf, Frame::Hello { .. }));
+
+            // Control: read FileManifest
+            let mbuf = proto_codec::read_frame(&mut t1).expect("read manifest");
+            let (mf, _) = proto_codec::decode_frame(&mbuf).expect("decode manifest");
+            let manifest = match mf {
+                Frame::FileManifest(info) => info,
+                other => panic!("expected FileManifest, got {other}"),
+            };
+
+            // Control: send ChunkRequest for all hashes
+            let hashes: Vec<[u8; 16]> = manifest.chunks.iter().map(|c| c.hash).collect();
+            let req = Frame::ChunkRequest { chunk_hashes: hashes };
+            let re = proto_codec::encode_frame(&req).expect("encode req");
+            t1.write_all(&re).expect("write req");
+            t1.flush().expect("flush req");
+
+            // Hand over both transports to receive_file_parallel
+            let transports: Vec<Box<dyn Transport>> = vec![Box::new(t1), Box::new(t2)];
+            let stats = receive_file_parallel(
+                transports,
+                &dst_clone,
+                &manifest,
+                false,
+                CompressionAlgo::Lz4,
+                1,
+            )
+            .expect("receive_file_parallel");
+            assert_eq!(stats.total_chunks, stats.missing_chunks);
+            assert!(stats.bytes_sent > 0);
+        });
+
+        let port = ready_rx.recv_timeout(Duration::from_secs(10)).expect("port");
+        std::thread::sleep(Duration::from_millis(50));
+
+        let config = TransportConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            conn_type: ConnType::Tcp,
+            expected_fingerprint: None,
+            timeout_secs: 30,
+            socket_buffer_size: 0,
+            num_connections: 2,
+            quic_config: None,
+        };
+
+        let stats = send_file_parallel(
+            &config, &src, 64 * 1024, 2, false, CompressionAlgo::Lz4, 1,
+        )
+        .expect("send_file_parallel");
+        assert!(stats.bytes_sent > 0);
+        assert_eq!(stats.total_chunks, stats.missing_chunks);
+
+        server.join().expect("server join");
+
+        let received = std::fs::read(&dst).expect("read dest");
+        assert_eq!(received, data, "data mismatch");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

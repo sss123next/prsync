@@ -124,7 +124,7 @@ fn client_blockon_thread(
 ) -> Result<u64> {
     let rt = tokio::runtime::Runtime::new()?;
 
-    let (mut connection, mut stream) = rt.block_on(async {
+    let (_connection, mut stream) = rt.block_on(async {
         let client = s2n_quic::Client::builder()
             .with_tls(cert_pem.as_str())
             .context("client TLS")?
@@ -288,7 +288,7 @@ fn run_duplex(parallel: usize) -> Result<()> {
             Err(_) => { eprintln!("  [writer {i}] panic"); errors += 1; }
         }
         match rh.join() {
-            Ok(Ok(b)) => { /* reader reports */ }
+            Ok(Ok(_)) => { /* reader reports */ }
             Ok(Err(e)) => { eprintln!("  [reader {i}] error: {e:#}"); errors += 1; }
             Err(_) => { eprintln!("  [reader {i}] panic"); errors += 1; }
         }
@@ -390,7 +390,7 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
         let peer = server_conn.remote_addr()?.to_string();
 
         let client_stream = client_conn.open_bidirectional_stream().await?;
-        let (mut client_recv, mut client_send) = client_stream.split();
+        let (client_recv, mut client_send) = client_stream.split();
         client_send.write_all(&[0u8]).await.ok();
 
         let server_stream = server_conn.accept_bidirectional_stream().await?
@@ -644,7 +644,7 @@ fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
     let t0 = Instant::now();
     let mut handles = Vec::new();
 
-    for i in 0..parallel {
+    for _ in 0..parallel {
         let cp = cert_pem.clone();
         let addr = server_addr;
         let rt = client_rt.clone();

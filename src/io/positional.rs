@@ -4,7 +4,7 @@
 //! (fallback) to reduce fragmentation and ensure space availability
 //! before writing.
 
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};

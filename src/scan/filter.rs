@@ -83,6 +83,7 @@ pub struct FilterEngine {
     /// Ordered list of rules.
     rules: Vec<FilterRule>,
     /// Base directory for resolving relative paths in rule files.
+    #[allow(dead_code)]
     base_dir: PathBuf,
 }
 

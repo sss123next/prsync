@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::bench_suite::runner::run_bench;
 use crate::bench_suite::BenchConfig;
@@ -195,7 +195,7 @@ pub fn validate_many_small_files(tmp_dir: &Path, count: usize, file_size: u64) -
         let mut total_err = 0;
 
         for i in 0..count {
-            let src_file = src_dir.join(format!("file_{:04}.dat", i));
+            let _src_file = src_dir.join(format!("file_{:04}.dat", i));
             let _dst_file = dst_dir.join(format!("file_{:04}.dat", i));
 
             // Transfer single file

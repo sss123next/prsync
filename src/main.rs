@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use prsync::cli::args::{is_remote_path, Args};
-use prsync::cli::url::{parse_target, RemoteScheme};
+use prsync::cli::args::Args;
+use prsync::cli::url::RemoteScheme;
 use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
 use prsync::transfer::ssh_orchestrate::SshOrchestrator;
@@ -712,7 +712,7 @@ fn run_receiver(args: &Args) -> ExitCode {
         .map(|s| s.compress_level)
         .unwrap_or(args.compress_level);
 
-    let effective_chunk = negotiated
+    let _effective_chunk = negotiated
         .as_ref()
         .map(|s| s.chunk_target)
         .unwrap_or(0u64);

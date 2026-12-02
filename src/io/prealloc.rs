@@ -140,7 +140,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let path = dir.join("test.dat");
-        let mut file = File::create(&path).unwrap();
+        let file = File::create(&path).unwrap();
         file.set_len(500_000).unwrap();
         let metadata = file.metadata().unwrap();
         assert_eq!(metadata.len(), 500_000);

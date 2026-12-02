@@ -18,7 +18,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use anyhow::Result;
 use crossbeam::channel::{bounded, Receiver, Sender};

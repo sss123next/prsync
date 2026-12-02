@@ -10,9 +10,7 @@
 //! let mtu = detect_interface_mtu("1.1.1.1:443", 1500); // internet
 //! ```
 
-use std::io::Read;
 use std::net::UdpSocket;
-use std::path::Path;
 
 // ── Public API ──────────────────────────────────────────────────
 
@@ -92,6 +90,7 @@ fn default_route_interface() -> Option<String> {
 /// Unlike `ip_link_mtu`, this does not spawn a subprocess — it reads
 /// a sysfs file directly.  Returns `u32` because loopback MTU (65536)
 /// exceeds `u16::MAX`.
+#[allow(dead_code)]
 fn read_sysfs_mtu(iface: &str) -> Option<u32> {
     let path = format!("/sys/class/net/{iface}/mtu");
     let content = std::fs::read_to_string(&path).ok()?;

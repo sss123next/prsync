@@ -39,6 +39,7 @@ pub struct SshOrchestrator {
     /// Remote host address.
     host: String,
     /// SSH user@host string (for display / reconnect).
+    #[allow(dead_code)]
     host_full: String,
     /// Whether we've been explicitly stopped.
     stopped: bool,

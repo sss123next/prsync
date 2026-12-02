@@ -9,7 +9,7 @@
 //! | `[user@]host:[path]` | `SshOrchestrated` | SSH to start daemon, then native protocol. Fallback to SSH tunnel on error. |
 //! | `/absolute/path` or `relative/path` | `Local` | Local filesystem operation. |
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::str::FromStr;
 
 /// How a parsed target should be handled.
