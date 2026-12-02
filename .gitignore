@@ -20,3 +20,6 @@ result-*
 
 # Project-specific
 doc/research/code/
+
+# Qwen/OpenCode project config
+.opencode/
