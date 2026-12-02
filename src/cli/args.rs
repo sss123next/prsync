@@ -11,7 +11,7 @@ use crate::net;
 
 /// High-performance rsync-compatible file synchroniser — 10G+ LAN & local.
 #[derive(Parser, Debug, Clone)]
-#[command(name = "prsync", version, about, long_about = None)]
+#[command(name = "prsync", version, about, long_about = None, disable_help_flag = true)]
 pub struct Args {
     // ── Positional arguments ────────────────────────────────────────
 
@@ -22,6 +22,12 @@ pub struct Args {
     /// Destination path (file or directory); use `host:path` for remote dest
     #[arg(value_name = "DEST", required_unless_present_any = &["bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
     pub dest: Option<String>,
+
+    // ── Help (manual, since we use -h for --human-readable) ──────────
+
+    /// Print help
+    #[arg(long = "help")]
+    pub help: bool,
 
     // ── Behaviour flags ─────────────────────────────────────────────
 
@@ -59,7 +65,7 @@ pub struct Args {
     pub dry_run: bool,
 
     /// Output numbers in human-readable format
-    #[arg(long = "human-readable")]
+    #[arg(short = 'h', long = "human-readable")]
     pub human_readable: bool,
 
     /// Print file-change summary

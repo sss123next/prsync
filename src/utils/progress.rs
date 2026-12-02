@@ -37,6 +37,7 @@ struct Inner {
     file_index: usize,
     total_files: usize,
     active: AtomicBool,
+    human_readable: bool,
 }
 
 // ── Public API ─────────────────────────────────────────────────
@@ -70,14 +71,15 @@ impl FileProgress {
         total: u64,
         file_index: usize,
         total_files: usize,
+        human_readable: bool,
     ) -> Option<Self> {
         if !enabled {
             return None;
         }
-        Some(Self::new(file_name, total, file_index, total_files))
+        Some(Self::new(file_name, total, file_index, total_files, human_readable))
     }
 
-    fn new(file_name: &str, total: u64, file_index: usize, total_files: usize) -> Self {
+    fn new(file_name: &str, total: u64, file_index: usize, total_files: usize, human_readable: bool) -> Self {
         let inner = Arc::new(Inner {
             total,
             transferred: AtomicU64::new(0),
@@ -86,6 +88,7 @@ impl FileProgress {
             file_index,
             total_files,
             active: AtomicBool::new(true),
+            human_readable,
         });
 
         let (stop, receiver) = std::sync::mpsc::channel::<()>();
@@ -139,7 +142,7 @@ impl FileProgress {
     fn print_line(inner: &Inner) {
         let transferred = inner.transferred.load(Ordering::Relaxed);
         let elapsed = inner.start.elapsed();
-        let secs = elapsed.as_secs_f64().max(0.001);
+        let secs = elapsed.as_secs_f64().max(0.01); // min 10ms window for speed
 
         let pct = if inner.total > 0 {
             (transferred as f64 / inner.total as f64 * 100.0).min(100.0)
@@ -151,7 +154,13 @@ impl FileProgress {
         let speed_str = format_speed(speed);
 
         let elapsed_str = format_elapsed(elapsed);
-        let bytes_str = format_comma(transferred);
+
+        // Choose format: human-readable (MiB/KiB) or raw comma-separated bytes
+        let size_str = if inner.human_readable {
+            format_human(transferred)
+        } else {
+            format_comma(transferred)
+        };
 
         // Build the output line (rsync-style with xfr#)
         let file_display = if !inner.file_name.is_empty() {
@@ -166,8 +175,12 @@ impl FileProgress {
         };
 
         let status = if transferred >= inner.total && inner.total > 0 {
-            // File complete — show total file size, not transferred bytes
-            let total_str = format_comma(inner.total);
+            // File complete — show total file size
+            let total_str = if inner.human_readable {
+                format_human(inner.total)
+            } else {
+                format_comma(inner.total)
+            };
             format!(
                 "{}  {:>3.0}%  {:>10}  {}",
                 total_str, 100.0, speed_str, elapsed_str,
@@ -175,7 +188,7 @@ impl FileProgress {
         } else {
             format!(
                 "{}  {:>3.0}%  {:>10}  {}",
-                bytes_str, pct, speed_str, elapsed_str,
+                size_str, pct, speed_str, elapsed_str,
             )
         };
 
@@ -243,13 +256,46 @@ fn format_speed(bytes_per_sec: f64) -> String {
     }
 }
 
-/// Format a duration as `H:MM:SS` (rsync-compatible, always 3 components).
+/// Format a byte count in human-readable binary units (KiB/MiB/GiB).
+fn format_human(n: u64) -> String {
+    const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut size = n as f64;
+    let mut unit_idx = 0;
+    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit_idx += 1;
+    }
+    if unit_idx == 0 {
+        format!("{}{}", n, UNITS[unit_idx])
+    } else if size >= 100.0 {
+        format!("{:.0}{}", size, UNITS[unit_idx])
+    } else if size >= 10.0 {
+        format!("{:.1}{}", size, UNITS[unit_idx])
+    } else {
+        format!("{:.2}{}", size, UNITS[unit_idx])
+    }
+}
+
+/// Format a duration:
+/// - `< 1s` -> `999ms`
+/// - `≥ 1s and < 60s` -> `1.5s` / `34.2s`
+/// - `≥ 60s` -> `H:MM:SS`
 fn format_elapsed(d: std::time::Duration) -> String {
-    let secs = d.as_secs();
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    format!("{h}:{m:02}:{s:02}")
+    let total_ms = d.as_millis() as u64;
+    if total_ms < 1000 {
+        // Sub-second: show milliseconds
+        format!("{}ms", total_ms)
+    } else if total_ms < 60_000 {
+        // 1s–59s: show seconds with one decimal
+        let secs = total_ms as f64 / 1000.0;
+        format!("{:.1}s", secs)
+    } else {
+        let secs = d.as_secs();
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        format!("{h}:{m:02}:{s:02}")
+    }
 }
 
 // ── Tests ───────────────────────────────────────────────────────
@@ -278,11 +324,29 @@ mod tests {
     }
 
     #[test]
+    fn test_format_human() {
+        assert_eq!(format_human(0), "0B");
+        assert_eq!(format_human(1), "1B");
+        assert_eq!(format_human(999), "999B");
+        assert_eq!(format_human(1024), "1.00KiB");
+        assert_eq!(format_human(1536), "1.50KiB");
+        assert_eq!(format_human(1_048_576), "1.00MiB");
+        assert_eq!(format_human(1_073_741_824), "1.00GiB");
+        assert_eq!(format_human(8_712_744), "8.31MiB");
+    }
+
+    #[test]
     fn test_format_elapsed() {
-        let d = std::time::Duration::from_secs(0);
-        assert_eq!(format_elapsed(d), "0:00:00");
-        let d = std::time::Duration::from_secs(34);
-        assert_eq!(format_elapsed(d), "0:00:34");
+        let d = std::time::Duration::from_millis(0);
+        assert_eq!(format_elapsed(d), "0ms");
+        let d = std::time::Duration::from_millis(5);
+        assert_eq!(format_elapsed(d), "5ms");
+        let d = std::time::Duration::from_millis(934);
+        assert_eq!(format_elapsed(d), "934ms");
+        let d = std::time::Duration::from_millis(1_500);
+        assert_eq!(format_elapsed(d), "1.5s");
+        let d = std::time::Duration::from_millis(34_200);
+        assert_eq!(format_elapsed(d), "34.2s");
         let d = std::time::Duration::from_secs(154);
         assert_eq!(format_elapsed(d), "0:02:34");
         let d = std::time::Duration::from_secs(3600 + 154);
@@ -291,26 +355,26 @@ mod tests {
 
     #[test]
     fn test_progress_start_disabled() {
-        assert!(FileProgress::start(false, "x", 100, 1, 1).is_none());
+        assert!(FileProgress::start(false, "x", 100, 1, 1, false).is_none());
     }
 
     #[test]
     fn test_progress_start_enabled() {
-        let p = FileProgress::start(true, "test.bin", 1024, 1, 5);
+        let p = FileProgress::start(true, "test.bin", 1024, 1, 5, false);
         assert!(p.is_some());
         // Drop triggers thread stop + final print
     }
 
     #[test]
     fn test_progress_update() {
-        let p = FileProgress::start(true, "test.bin", 1024, 1, 5).unwrap();
+        let p = FileProgress::start(true, "test.bin", 1024, 1, 5, false).unwrap();
         p.update(512);
         assert_eq!(p.bytes_transferred(), 512);
     }
 
     #[test]
     fn test_progress_deactivate() {
-        let p = FileProgress::start(true, "test.bin", 1024, 1, 5).unwrap();
+        let p = FileProgress::start(true, "test.bin", 1024, 1, 5, false).unwrap();
         p.deactivate();
         // Drop should be clean even when deactivated
     }

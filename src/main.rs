@@ -44,6 +44,15 @@ fn main() -> ExitCode {
 
     // ── Native mode: tolerate unknown rsync short flags ────────
     let sanitized = prsync::cli::sanitize_argv_for_native(&raw_args);
+
+    // ── Help pre-check: --help before clap disables required arg checks ──
+    if raw_args.iter().any(|a| a == "--help") {
+        use clap::CommandFactory;
+        Args::command().print_help().ok();
+        println!();
+        return ExitCode::SUCCESS;
+    }
+
     let args = Args::parse_from(&sanitized);
 
     // ── Daemon mode ─────────────────────────────────────────────
@@ -590,6 +599,7 @@ fn run_sender(args: &Args) -> ExitCode {
                 entry.size,
                 idx + 1,
                 files.len(),
+                args.human_readable,
             );
 
             // Build manifest with correct relative path for the receiver
@@ -666,7 +676,7 @@ fn run_sender(args: &Args) -> ExitCode {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let prog = FileProgress::start(args.progress, &file_name, file_size, 0, 0);
+        let prog = FileProgress::start(args.progress, &file_name, file_size, 0, 0, args.human_readable);
 
         match prsync::transfer::sender::send_file(
             &mut *transport,
@@ -870,6 +880,7 @@ fn run_receiver(args: &Args) -> ExitCode {
                     info.size,
                     file_count,
                     0, // total files unknown until EndOfTree
+                    args.human_readable,
                 );
 
                 match prsync::transfer::receiver::receive_file_from_manifest(

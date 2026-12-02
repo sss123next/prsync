@@ -445,6 +445,7 @@ fn handle_prsync_files(
                     info.size,
                     file_count,
                     0, // total files unknown until EndOfTree
+                    args.human_readable,
                 );
 
                 prsync::transfer::receiver::receive_file_from_manifest(

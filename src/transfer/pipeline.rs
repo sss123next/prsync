@@ -138,6 +138,7 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
         bytes_to_write,
         0,
         0,
+        args.human_readable,
     );
 
     if bytes_to_write > 0 {
@@ -332,7 +333,7 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let prog = FileProgress::start(args.progress, &file_name, bytes_to_write, 0, 0);
+    let prog = FileProgress::start(args.progress, &file_name, bytes_to_write, 0, 0, args.human_readable);
 
     if bytes_to_write > 0 {
         if dest.exists() {

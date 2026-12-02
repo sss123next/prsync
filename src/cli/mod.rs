@@ -38,6 +38,7 @@ use std::fmt::Write;
 /// `--human-readable`; standalone `-h` passes through to clap as help.
 const KNOWN_NATIVE_SHORT: &[char] = &[
     'a', // archive
+    'h', // human-readable (not help — help is --help only)
     'r', // recursive
     'v', // verbose
     'z', // compress
@@ -53,7 +54,7 @@ const KNOWN_NATIVE_SHORT: &[char] = &[
 ///    → `-aPh`) and warns on stderr.
 /// 2. For flags that require a value (`-e`, `-T`, `-B`, …) the following
 ///    argument is consumed so clap does not see a dangling value.
-/// 3. `--` (end-of-options) and standalone `-h` (help) are preserved
+/// 3. `--` (end-of-options) and standalone `-h` (`--human-readable`) are preserved
 ///    unchanged so clap can handle them normally.
 ///
 /// Long options (`--flag`) and positional args are passed through verbatim.
@@ -200,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_h_in_compound_stripped() {
+    fn test_sanitize_h_in_compound_kept() {
         let raw = vec![
             "prsync".to_string(),
             "-aPh".to_string(),
@@ -208,8 +209,8 @@ mod tests {
             "dest".to_string(),
         ];
         let out = sanitize_argv_for_native(&raw);
-        // -a and -P kept, -h stripped with warning
-        assert_eq!(out[1], "-aP", "-h inside compound should be stripped");
+        // -a, -P, -h kept (-h is now --human-readable)
+        assert_eq!(out[1], "-aPh", "-h inside compound should be kept (human-readable)");
     }
 
     #[test]
@@ -221,6 +222,6 @@ mod tests {
             "dest".to_string(),
         ];
         let out = sanitize_argv_for_native(&raw);
-        assert_eq!(out[1], "-h", "standalone -h preserved for clap help");
+        assert_eq!(out[1], "-h", "standalone -h preserved for --human-readable");
     }
 }
