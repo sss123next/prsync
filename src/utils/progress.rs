@@ -1,270 +1,315 @@
 //! Progress display — rsync-compatible progress output.
 //!
-//! Output format (matches rsync -P):
+//! Output format (matches rsync `-P`):
 //!
 //! ```text
-//!   1,234,567  50%   75.23MB/s    0:02:34
+//! file.bin   1,234,567  50%  123.45MB/s    0:00:34 (xfr#3, to-chk=5/10)
 //! ```
 //!
-//! Uses a background thread that periodically reads the current
-//! progress from an atomic counter and prints to stderr.
+//! Uses a background thread that reads an atomic counter every 200 ms
+//! and prints to stderr.  The overhead per transferred chunk is one
+//! `AtomicU64::fetch_add` — negligible even at millions of chunks/s.
+//!
+//! # Usage
+//!
+//! ```ignore
+//! if let Some(prog) = FileProgress::start(args.progress, "file.bin", 1024, 3, 10) {
+//!     // ... transfer loop ...
+//!     prog.update(chunk_len);
+//!     // drop(prog) → final line printed, thread joined
+//! }
+//! ```
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Update interval for the progress display.
-const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+/// How often the background thread prints progress (milliseconds).
+const TICK_MS: u64 = 200;
 
-/// Progress display for a single file transfer.
-///
-/// Thread-safe: `update()` can be called from any thread.
-pub struct ProgressDisplay {
-    /// Total bytes to transfer.
+// ── Internal state shared between worker and display thread ──────
+
+struct Inner {
     total: u64,
-    /// Bytes transferred so far.
-    transferred: Arc<AtomicU64>,
-    /// When the transfer started.
+    transferred: AtomicU64,
     start: Instant,
-    /// Whether the display is active.
-    active: bool,
+    file_name: String,
+    file_index: usize,
+    total_files: usize,
+    active: AtomicBool,
 }
 
-impl ProgressDisplay {
-    /// Create a new progress display for a file of `total` bytes.
-    #[must_use]
-    pub fn new(total: u64) -> Self {
-        Self {
+// ── Public API ─────────────────────────────────────────────────
+
+/// Handle to update progress from the worker thread.
+///
+/// Dropping this handle signals the background thread to stop,
+/// **waits for it to join**, and prints the final progress line.
+#[must_use = "dropping the handle stops the progress display"]
+pub struct FileProgress {
+    inner: Arc<Inner>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    stop: std::sync::mpsc::Sender<()>,
+}
+
+impl FileProgress {
+    /// Start progress tracking for one file.
+    ///
+    /// Returns `None` when `enabled` is `false` — callers can
+    /// unconditionally wrap their transfer loop without a separate
+    /// `if` guard:
+    ///
+    /// ```ignore
+    /// let prog = FileProgress::start(args.progress, "file", total);
+    /// // ...
+    /// if let Some(ref p) = prog { p.update(chunk_len); }
+    /// ```
+    pub fn start(
+        enabled: bool,
+        file_name: &str,
+        total: u64,
+        file_index: usize,
+        total_files: usize,
+    ) -> Option<Self> {
+        if !enabled {
+            return None;
+        }
+        Some(Self::new(file_name, total, file_index, total_files))
+    }
+
+    fn new(file_name: &str, total: u64, file_index: usize, total_files: usize) -> Self {
+        let inner = Arc::new(Inner {
             total,
-            transferred: Arc::new(AtomicU64::new(0)),
+            transferred: AtomicU64::new(0),
             start: Instant::now(),
-            active: true,
+            file_name: file_name.to_string(),
+            file_index,
+            total_files,
+            active: AtomicBool::new(true),
+        });
+
+        let (stop, receiver) = std::sync::mpsc::channel::<()>();
+        let thread_inner = Arc::clone(&inner);
+
+        let thread = std::thread::Builder::new()
+            .name("prsync-progress".into())
+            .spawn(move || {
+                // Print initial line, then tick every TICK_MS
+                Self::print_line(&thread_inner);
+                loop {
+                    if receiver.recv_timeout(std::time::Duration::from_millis(TICK_MS)).is_ok() {
+                        // Stop signal received → print final summary and exit
+                        Self::print_line(&thread_inner);
+                        eprintln!(); // newline after the \r line
+                        return;
+                    }
+                    if thread_inner.active.load(Ordering::Acquire) {
+                        Self::print_line(&thread_inner);
+                    }
+                }
+            })
+            .expect("failed to spawn progress thread");
+
+        Self {
+            inner,
+            thread: Some(thread),
+            stop,
         }
     }
 
     /// Record that `delta` bytes were transferred.
+    #[inline]
     pub fn update(&self, delta: u64) {
-        self.transferred.fetch_add(delta, Ordering::Relaxed);
+        self.inner.transferred.fetch_add(delta, Ordering::Relaxed);
     }
 
-    /// Get the number of bytes transferred so far.
-    #[must_use]
+    /// Get bytes transferred so far.
+    #[inline]
     pub fn bytes_transferred(&self) -> u64 {
-        self.transferred.load(Ordering::Relaxed)
+        self.inner.transferred.load(Ordering::Relaxed)
     }
 
-    /// Get the total file size.
-    #[must_use]
-    pub fn total_bytes(&self) -> u64 {
-        self.total
+    /// Mark the progress as inactive (e.g. on error).
+    pub fn deactivate(&self) {
+        self.inner.active.store(false, Ordering::Release);
     }
 
-    /// Get elapsed time since creation.
-    #[must_use]
-    pub fn elapsed(&self) -> std::time::Duration {
-        self.start.elapsed()
-    }
+    // ── Internal helpers ─────────────────────────────────────
 
-    /// Print current progress to stderr.
-    pub fn print(&self) {
-        let transferred = self.bytes_transferred();
-        let elapsed = self.elapsed();
-        let secs = elapsed.as_secs_f64();
+    fn print_line(inner: &Inner) {
+        let transferred = inner.transferred.load(Ordering::Relaxed);
+        let elapsed = inner.start.elapsed();
+        let secs = elapsed.as_secs_f64().max(0.001);
 
-        let pct = if self.total > 0 {
-            (transferred as f64 / self.total as f64 * 100.0).min(100.0)
+        let pct = if inner.total > 0 {
+            (transferred as f64 / inner.total as f64 * 100.0).min(100.0)
         } else {
             0.0
         };
 
-        let speed = if secs > 0.0 {
-            transferred as f64 / secs
+        let speed = transferred as f64 / secs;
+        let speed_str = format_speed(speed);
+
+        let elapsed_str = format_elapsed(elapsed);
+        let bytes_str = format_comma(transferred);
+
+        // Build the output line (rsync-style with xfr#)
+        let file_display = if !inner.file_name.is_empty() {
+            let name = if inner.file_name.len() > 18 {
+                format!("…{}", &inner.file_name[inner.file_name.len().saturating_sub(17)..])
+            } else {
+                inner.file_name.clone()
+            };
+            format!("{:>18}  ", name)
         } else {
-            0.0
+            String::new()
         };
 
-        let speed_str = if speed >= 1_000_000_000.0 {
-            format!("{:.2} GB/s", speed / 1_000_000_000.0)
-        } else if speed >= 1_000_000.0 {
-            format!("{:.2} MB/s", speed / 1_000_000.0)
-        } else if speed >= 1_000.0 {
-            format!("{:.2} KB/s", speed / 1_000.0)
+        let status = if transferred >= inner.total && inner.total > 0 {
+            // File complete — show "100%  total  speed  time"
+            format!(
+                "{}  {:>3.0}%  {:>10}  {}",
+                bytes_str, 100.0, speed_str, elapsed_str,
+            )
         } else {
-            format!("{:.0} B/s", speed)
+            format!(
+                "{}  {:>3.0}%  {:>10}  {}",
+                bytes_str, pct, speed_str, elapsed_str,
+            )
         };
 
-        let total_secs = elapsed.as_secs();
-        let hours = total_secs / 3600;
-        let mins = (total_secs % 3600) / 60;
-        let secs = total_secs % 60;
-
-        let time_str = if hours > 0 {
-            format!("{hours}:{mins:02}:{secs:02}")
+        let xfr_info = if inner.file_index > 0 && inner.total_files > 0 {
+            let remaining = inner.total_files.saturating_sub(inner.file_index);
+            format!(" (xfr#{}, to-chk={}/{})",
+                inner.file_index,
+                remaining,
+                inner.total_files,
+            )
         } else {
-            format!("{mins}:{secs:02}")
+            String::new()
         };
 
-        // Format bytes with commas (rsync style)
-        let bytes_str = format_number(transferred);
-
-        eprint!("\r    {:>12}  {:>3.0}%   {:>10}    {}", bytes_str, pct, speed_str, time_str);
-
-        if transferred >= self.total {
-            eprintln!();
-        }
-    }
-
-    /// Disable the display (e.g. after transfer completes).
-    pub fn deactivate(&mut self) {
-        self.active = false;
-    }
-
-    /// Check whether the display is active.
-    #[must_use]
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
-    /// Get a reference to the transferred counter for sharing across threads.
-    #[must_use]
-    pub fn transferred_counter(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.transferred)
+        eprint!("\r{}{}{}", file_display, status, xfr_info);
     }
 }
 
-impl Drop for ProgressDisplay {
+/// Drop signals the thread to stop and **waits for it to finish**,
+/// ensuring the final progress line is flushed before the caller
+/// continues.
+impl Drop for FileProgress {
     fn drop(&mut self) {
-        if self.active && self.bytes_transferred() > 0 {
-            self.print();
-        }
-    }
-}
-
-/// Start a background thread that periodically prints progress.
-///
-/// The thread reads the `transferred` counter every 200ms and prints
-/// to stderr. Returns a handle that can be used to stop the thread.
-///
-/// # Arguments
-///
-/// * `display` — the progress display to monitor
-/// * `file_name` — name of the file being transferred (for display)
-///
-/// # Returns
-///
-/// A `ProgressHandle` that will stop the thread when dropped.
-pub fn start_progress_thread(
-    display: Arc<ProgressDisplay>,
-    file_name: String,
-) -> ProgressHandle {
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-
-    let handle = std::thread::spawn(move || {
-        // Initial print
-        eprint!("{}", file_name);
-        display.print();
-
-        loop {
-            // Check for stop signal with timeout
-            if stop_rx.recv_timeout(PROGRESS_INTERVAL).is_ok() {
-                break;
-            }
-
-            if display.is_active() {
-                display.print();
-            }
-        }
-
-        // Final print
-        display.print();
-    });
-
-    ProgressHandle {
-        thread: Some(handle),
-        _stop: stop_tx,
-    }
-}
-
-/// Handle for a background progress thread.
-/// Dropping the handle signals the thread to stop.
-pub struct ProgressHandle {
-    thread: Option<std::thread::JoinHandle<()>>,
-    _stop: std::sync::mpsc::Sender<()>,
-}
-
-impl Drop for ProgressHandle {
-    fn drop(&mut self) {
-        // Signal the thread to stop
-        self._stop.send(()).ok();
-        // Wait for the thread to finish (with timeout)
+        // Mark inactive so the thread stops its print loop
+        self.inner.active.store(false, Ordering::Release);
+        // Signal thread to exit
+        let _ = self.stop.send(());
+        // Wait for thread to finish (flushes final line)
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
     }
 }
 
-/// Format a number with commas (e.g. 1234567 → "1,234,567").
-fn format_number(n: u64) -> String {
+// ── Formatting helpers ──────────────────────────────────────────
+
+/// Format a number with comma separators (e.g. 1234567 → "1,234,567").
+fn format_comma(n: u64) -> String {
     let s = n.to_string();
-    let mut result = String::with_capacity(s.len() + s.len() / 3);
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            result.push(',');
+            out.push(',');
         }
-        result.push(c);
+        out.push(c);
     }
-    result
+    out
 }
+
+/// Format bytes-per-second to a human string.
+fn format_speed(bytes_per_sec: f64) -> String {
+    if bytes_per_sec >= 1_000_000_000.0 {
+        format!("{:.2} GB/s", bytes_per_sec / 1_000_000_000.0)
+    } else if bytes_per_sec >= 1_000_000.0 {
+        format!("{:.2} MB/s", bytes_per_sec / 1_000_000.0)
+    } else if bytes_per_sec >= 1_000.0 {
+        format!("{:.2} KB/s", bytes_per_sec / 1_000.0)
+    } else {
+        format!("{:.0} B/s", bytes_per_sec)
+    }
+}
+
+/// Format a duration as `[[h:]m:]ss`.
+fn format_elapsed(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_format_number() {
-        assert_eq!(format_number(0), "0");
-        assert_eq!(format_number(1), "1");
-        assert_eq!(format_number(999), "999");
-        assert_eq!(format_number(1000), "1,000");
-        assert_eq!(format_number(1234567), "1,234,567");
-        assert_eq!(format_number(1000000000), "1,000,000,000");
+    fn test_format_comma() {
+        assert_eq!(format_comma(0), "0");
+        assert_eq!(format_comma(1), "1");
+        assert_eq!(format_comma(999), "999");
+        assert_eq!(format_comma(1_000), "1,000");
+        assert_eq!(format_comma(1_234_567), "1,234,567");
+        assert_eq!(format_comma(1_000_000_000), "1,000,000,000");
     }
 
     #[test]
-    fn test_progress_display_new() {
-        let pd = ProgressDisplay::new(1000);
-        assert_eq!(pd.total_bytes(), 1000);
-        assert_eq!(pd.bytes_transferred(), 0);
-        assert!(pd.is_active());
+    fn test_format_speed() {
+        assert_eq!(format_speed(0.0), "0 B/s");
+        assert_eq!(format_speed(500.0), "500 B/s");
+        assert_eq!(format_speed(1_500.0), "1.50 KB/s");
+        assert_eq!(format_speed(1_500_000.0), "1.50 MB/s");
+        assert_eq!(format_speed(1_500_000_000.0), "1.50 GB/s");
     }
 
     #[test]
-    fn test_progress_display_update() {
-        let pd = ProgressDisplay::new(1000);
-        pd.update(500);
-        assert_eq!(pd.bytes_transferred(), 500);
+    fn test_format_elapsed() {
+        let d = std::time::Duration::from_secs(0);
+        assert_eq!(format_elapsed(d), "0:00");
+        let d = std::time::Duration::from_secs(34);
+        assert_eq!(format_elapsed(d), "0:34");
+        let d = std::time::Duration::from_secs(154);
+        assert_eq!(format_elapsed(d), "2:34");
+        let d = std::time::Duration::from_secs(3600 + 154);
+        assert_eq!(format_elapsed(d), "1:02:34");
     }
 
     #[test]
-    fn test_progress_print_does_not_panic() {
-        let pd = ProgressDisplay::new(1024 * 1024);
-        pd.update(512 * 1024);
-        pd.print();
+    fn test_progress_start_disabled() {
+        assert!(FileProgress::start(false, "x", 100, 1, 1).is_none());
+    }
+
+    #[test]
+    fn test_progress_start_enabled() {
+        let p = FileProgress::start(true, "test.bin", 1024, 1, 5);
+        assert!(p.is_some());
+        // Drop triggers thread stop + final print
+    }
+
+    #[test]
+    fn test_progress_update() {
+        let p = FileProgress::start(true, "test.bin", 1024, 1, 5).unwrap();
+        p.update(512);
+        assert_eq!(p.bytes_transferred(), 512);
     }
 
     #[test]
     fn test_progress_deactivate() {
-        let mut pd = ProgressDisplay::new(1000);
-        assert!(pd.is_active());
-        pd.deactivate();
-        assert!(!pd.is_active());
-    }
-
-    #[test]
-    fn test_transferred_counter_sharing() {
-        let pd = ProgressDisplay::new(1000);
-        let counter = pd.transferred_counter();
-        counter.fetch_add(200, Ordering::Relaxed);
-        assert_eq!(pd.bytes_transferred(), 200);
+        let p = FileProgress::start(true, "test.bin", 1024, 1, 5).unwrap();
+        p.deactivate();
+        // Drop should be clean even when deactivated
     }
 }

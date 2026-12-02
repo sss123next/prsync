@@ -14,6 +14,7 @@ use crate::transfer::proto::frame::{ChunkInfo, Frame};
 use crate::transfer::proto::manifest::build_file_manifest;
 use crate::transfer::transport::{ConnType, Transport, TransportConfig};
 use crate::transfer::workpool::WorkPool;
+use crate::utils::progress::FileProgress;
 
 use super::pipeline::SyncStats;
 
@@ -26,6 +27,9 @@ use super::pipeline::SyncStats;
 ///
 /// If `prebuilt_manifest` is `Some`, the manifest is used directly
 /// instead of rebuilding (avoids re-hashing the file).
+///
+/// `progress` — optional per-file progress reporter (shown when `-P`
+/// is active).  Pass `None` to disable progress for this file.
 ///
 /// Protocol flow:
 /// 1. Build file manifest (chunk + hash the source file) — skipped
@@ -41,8 +45,9 @@ pub fn send_file(
     compress: bool,
     compress_algo: CompressionAlgo,
     compress_level: u8,
+    progress: Option<&FileProgress>,
 ) -> Result<SyncStats> {
-    send_file_with_manifest(transport, source, target_size, None, compress, compress_algo, compress_level)
+    send_file_with_manifest(transport, source, target_size, None, compress, compress_algo, compress_level, progress)
 }
 
 /// Like [`send_file`] but accepts an optional pre-built manifest.
@@ -58,6 +63,7 @@ pub fn send_file_with_manifest(
     compress: bool,
     compress_algo: CompressionAlgo,
     compress_level: u8,
+    progress: Option<&FileProgress>,
 ) -> Result<SyncStats> {
     let t0 = Instant::now();
 
@@ -157,6 +163,9 @@ pub fn send_file_with_manifest(
 
             transport.write_all(&hdr)?;
             transport.write_all(&compressed)?;
+            if let Some(p) = progress {
+                p.update(info.length as u64); // track uncompressed file bytes
+            }
         } else {
             let frame_len = 1 + 8 + 4 + 16 + info.length; // tag+offset+len+hash+data
             bytes_sent += info.length as u64;
@@ -170,6 +179,9 @@ pub fn send_file_with_manifest(
 
             transport.write_all(&hdr)?;
             transport.write_all(chunk_data)?;
+            if let Some(p) = progress {
+                p.update(info.length as u64);
+            }
         }
     }
 

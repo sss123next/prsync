@@ -22,6 +22,7 @@ use crate::io::mmap_io::MappedFile;
 use crate::io::positional::PositionalWriter;
 use crate::scan::chunker::{Chunk, Chunker};
 use crate::scan::parallel_chunker::ParallelChunker;
+use crate::utils::progress::FileProgress;
 
 /// Statistics about a synchronisation operation.
 #[derive(Debug, Clone, Default)]
@@ -125,6 +126,20 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
     // For incremental sync, we OPEN the existing dest (no truncate)
     // and overwrite only the changed regions.
     let bytes_to_write: u64 = missing.iter().map(|c| c.length as u64).sum();
+    let file_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    // Start progress display if requested
+    let prog = FileProgress::start(
+        args.progress,
+        &file_name,
+        bytes_to_write,
+        0,
+        0,
+    );
+
     if bytes_to_write > 0 {
         if dest.exists() {
             // Incremental: open existing file for writing, no truncation
@@ -150,6 +165,9 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
                     .with_context(|| {
                         format!("failed to write at offset {} in {}", chunk.offset, dest.display())
                     })?;
+                if let Some(ref p) = prog {
+                    p.update(chunk.length as u64);
+                }
             }
 
             writer
@@ -168,6 +186,9 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
                     .with_context(|| {
                         format!("failed to write at offset {} in {}", chunk.offset, dest.display())
                     })?;
+                if let Some(ref p) = prog {
+                    p.update(chunk.length as u64);
+                }
             }
 
             writer
@@ -177,6 +198,7 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
     } else if args.verbose {
         eprintln!("prsync: {} — up to date", source.display());
     }
+    // prog dropped here → thread stops, final line printed
 
     Ok(SyncStats {
         total_chunks: src_chunks.len(),
@@ -306,6 +328,12 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
 
     // Phase 4: write missing chunks
     let bytes_to_write: u64 = missing.iter().map(|c| c.length as u64).sum();
+    let file_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let prog = FileProgress::start(args.progress, &file_name, bytes_to_write, 0, 0);
+
     if bytes_to_write > 0 {
         if dest.exists() {
             let file = std::fs::OpenOptions::new()
@@ -324,6 +352,9 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
                 writer.write_at(chunk.offset, &src_data[start..end]).with_context(|| {
                     format!("write failed at offset {} in {}", chunk.offset, dest.display())
                 })?;
+                if let Some(ref p) = prog {
+                    p.update(chunk.length as u64);
+                }
             }
             writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
         } else {
@@ -335,6 +366,9 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
                 writer.write_at(chunk.offset, &src_data[start..end]).with_context(|| {
                     format!("write failed at offset {} in {}", chunk.offset, dest.display())
                 })?;
+                if let Some(ref p) = prog {
+                    p.update(chunk.length as u64);
+                }
             }
             writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
         }

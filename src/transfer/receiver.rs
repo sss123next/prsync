@@ -17,6 +17,7 @@ use crate::transfer::proto::frame::{FileInfo, Frame};
 use crate::transfer::proto::manifest::find_missing_chunks;
 use crate::transfer::transport::Transport;
 use crate::transfer::workpool::WorkPool;
+use crate::utils::progress::FileProgress;
 
 use super::pipeline::SyncStats;
 
@@ -25,6 +26,8 @@ use super::pipeline::SyncStats;
 /// When `compress` is `true`, incoming `CompressedChunkData` frames
 /// are decompressed before writing to disk. Plain `ChunkData` frames
 /// are always accepted (backward compatible).
+///
+/// `progress` — optional per-file progress reporter.
 ///
 /// Protocol flow:
 /// 1. Receive `FileManifest` from sender
@@ -38,6 +41,7 @@ pub fn receive_file(
     compress: bool,
     compress_algo: CompressionAlgo,
     compress_level: u8,
+    progress: Option<&FileProgress>,
 ) -> Result<SyncStats> {
     // 1. Receive FileManifest
     let buf = read_frame(transport)?;
@@ -50,7 +54,7 @@ pub fn receive_file(
         }
     };
 
-    receive_file_from_manifest(transport, dest, &manifest, compress, compress_algo, compress_level)
+    receive_file_from_manifest(transport, dest, &manifest, compress, compress_algo, compress_level, progress)
 }
 
 /// Receive a file given a pre-decoded manifest.
@@ -70,6 +74,7 @@ pub fn receive_file_from_manifest(
     compress: bool,
     compress_algo: CompressionAlgo,
     compress_level: u8,
+    progress: Option<&FileProgress>,
 ) -> Result<SyncStats> {
     let t0 = Instant::now();
     let full_dest = dest.to_path_buf();
@@ -246,6 +251,9 @@ pub fn receive_file_from_manifest(
                     })?;
                 bytes_sent += data.len() as u64;
                 remaining -= 1;
+                if let Some(p) = progress {
+                    p.update(data.len() as u64);
+                }
             }
             0x12 => {
                 // CompressedChunkData: same header layout, data = compressed
@@ -283,6 +291,9 @@ pub fn receive_file_from_manifest(
                     })?;
                 bytes_sent += compressed.len() as u64;
                 remaining -= 1;
+                if let Some(p) = progress {
+                    p.update(uncompressed_length as u64);
+                }
             }
             _ => {
                 // Fall back to full decode for non-chunk frames

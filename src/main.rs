@@ -16,6 +16,7 @@ use prsync::cli::url::RemoteScheme;
 use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
 use prsync::transfer::ssh_orchestrate::SshOrchestrator;
+use prsync::utils::progress::FileProgress;
 
 mod daemon;
 
@@ -522,8 +523,11 @@ fn run_sender(args: &Args) -> ExitCode {
                 files.len()
             );
         }
+        if args.progress {
+            eprintln!("prsync: sending {} files", files.len());
+        }
 
-        for entry in &files {
+        for (idx, entry) in files.iter().enumerate() {
             if entry.is_dir || entry.is_symlink {
                 continue;
             }
@@ -532,6 +536,16 @@ fn run_sender(args: &Args) -> ExitCode {
                 .path
                 .strip_prefix(&local_source)
                 .unwrap_or(&entry.path);
+            let file_name = rel.to_string_lossy().to_string();
+
+            // Per-file progress
+            let prog = FileProgress::start(
+                args.progress,
+                &file_name,
+                entry.size,
+                idx + 1,
+                files.len(),
+            );
 
             match prsync::transfer::sender::send_file(
                 &mut *transport,
@@ -540,6 +554,7 @@ fn run_sender(args: &Args) -> ExitCode {
                 effective_compress,
                 effective_algo,
                 effective_level,
+                prog.as_ref(),
             ) {
                 Ok(stats) => {
                     total_stats.total_chunks += stats.total_chunks;
@@ -584,6 +599,14 @@ fn run_sender(args: &Args) -> ExitCode {
                     .unwrap_or(0),
             )
         };
+        let file_size = std::fs::metadata(&local_source)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let file_name = local_source
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let prog = FileProgress::start(args.progress, &file_name, file_size, 0, 0);
 
         match prsync::transfer::sender::send_file(
             &mut *transport,
@@ -592,6 +615,7 @@ fn run_sender(args: &Args) -> ExitCode {
             effective_compress,
             effective_algo,
             effective_level,
+            prog.as_ref(),
         ) {
             Ok(stats) => {
                 total_stats = stats;
@@ -777,6 +801,14 @@ fn run_receiver(args: &Args) -> ExitCode {
                     );
                 }
 
+                let prog = FileProgress::start(
+                    args.progress,
+                    &info.path,
+                    info.size,
+                    0,
+                    0,
+                );
+
                 match prsync::transfer::receiver::receive_file_from_manifest(
                     &mut *transport,
                     &dest_path,
@@ -784,6 +816,7 @@ fn run_receiver(args: &Args) -> ExitCode {
                     effective_compress,
                     effective_algo,
                     effective_level,
+                    prog.as_ref(),
                 ) {
                     Ok(stats) => {
                         total_stats.total_chunks += stats.total_chunks;

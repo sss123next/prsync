@@ -232,6 +232,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
         use_compress,
         comp_algo,
         args.compress_level,
+        None, // no per-file progress in benchmark mode
     )?;
     let elapsed = transfer_start.elapsed();
 
@@ -332,6 +333,7 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
         use_compress,
         comp_algo,
         args.compress_level,
+        None, // no per-file progress in benchmark mode
     )?;
     let elapsed = transfer_start.elapsed();
 

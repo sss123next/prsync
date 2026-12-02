@@ -436,6 +436,14 @@ fn handle_prsync_files(
                     );
                 }
 
+                let prog = prsync::utils::progress::FileProgress::start(
+                    args.progress,
+                    &info.path,
+                    info.size,
+                    0,
+                    0,
+                );
+
                 prsync::transfer::receiver::receive_file_from_manifest(
                     transport,
                     &dest_path,
@@ -443,6 +451,7 @@ fn handle_prsync_files(
                     effective_compress,
                     effective_algo,
                     effective_level,
+                    prog.as_ref(),
                 )?;
             }
             Frame::Error { code, message } => {
