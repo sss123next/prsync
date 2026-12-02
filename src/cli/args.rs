@@ -104,6 +104,10 @@ pub struct Args {
     #[arg(short = 'l', long)]
     pub links: bool,
 
+    /// Preserve ACLs (-A, implies --xattrs for POSIX ACL xattrs)
+    #[arg(short = 'A', long)]
+    pub acls: bool,
+
     // ── Filter rules ───────────────────────────────────────────────
 
     /// Exclude files matching PATTERN

@@ -203,6 +203,16 @@ fn run_local_file(source: &std::path::Path, dest: &std::path::Path, args: &Args)
                     preserver.apply(dest, &md).ok();
                 }
             }
+            // Preserve POSIX ACLs if -A is set
+            if args.acls {
+                let preserver = prsync::compat::metadata::MetadataPreserver {
+                    preserve_acls: true,
+                    ..prsync::compat::metadata::MetadataPreserver::none()
+                };
+                if let Ok(md) = preserver.collect(source) {
+                    preserver.apply(dest, &md).ok();
+                }
+            }
             maybe_print_stats(stats, source, args);
             ExitCode::SUCCESS
         }
@@ -383,6 +393,16 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
                 if args.xattrs {
                     let preserver = prsync::compat::metadata::MetadataPreserver {
                         preserve_xattrs: true,
+                        ..prsync::compat::metadata::MetadataPreserver::none()
+                    };
+                    if let Ok(md) = preserver.collect(&entry.path) {
+                        preserver.apply(&dest_path, &md).ok();
+                    }
+                }
+                // Preserve POSIX ACLs if -A is set
+                if args.acls {
+                    let preserver = prsync::compat::metadata::MetadataPreserver {
+                        preserve_acls: true,
                         ..prsync::compat::metadata::MetadataPreserver::none()
                     };
                     if let Ok(md) = preserver.collect(&entry.path) {
@@ -817,6 +837,10 @@ fn run_sender(args: &Args) -> ExitCode {
             if args.xattrs {
                 prsync::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &entry.path);
             }
+            // Collect POSIX ACLs if -A is set
+            if args.acls {
+                prsync::transfer::proto::manifest::fill_file_acls(&mut manifest, &entry.path);
+            }
 
             match prsync::transfer::sender::send_file_with_manifest(
                 &mut *transport,
@@ -899,6 +923,9 @@ fn run_sender(args: &Args) -> ExitCode {
         };
         if args.xattrs {
             prsync::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &local_source);
+        }
+        if args.acls {
+            prsync::transfer::proto::manifest::fill_file_acls(&mut manifest, &local_source);
         }
 
         let prog = FileProgress::start(args.progress, &file_name, file_size, 0, 0, args.human_readable);

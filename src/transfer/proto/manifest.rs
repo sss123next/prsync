@@ -126,3 +126,22 @@ pub fn fill_file_xattrs(info: &mut FileInfo, path: &Path) {
     }
     info.xattrs = xattrs;
 }
+
+/// Collect POSIX ACLs from a file and append them to the manifest's
+/// xattrs list.
+///
+/// Reads `system.posix_acl_access` and `system.posix_acl_default`
+/// extended attributes.  Should be called after [`fill_file_xattrs`]
+/// when `-A`/`--acls` is active.
+///
+/// Errors are silently ignored.
+pub fn fill_file_acls(info: &mut FileInfo, path: &Path) {
+    for acl_name in ["system.posix_acl_access", "system.posix_acl_default"] {
+        if let Ok(Some(value)) = xattr::get(path, acl_name) {
+            // Avoid duplicates if -X already picked them up
+            if !info.xattrs.iter().any(|(n, _)| n == acl_name) {
+                info.xattrs.push((acl_name.to_string(), value));
+            }
+        }
+    }
+}

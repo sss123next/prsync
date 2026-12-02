@@ -38,6 +38,7 @@ use std::fmt::Write;
 /// `--human-readable`; standalone `-h` passes through to clap as help.
 const KNOWN_NATIVE_SHORT: &[char] = &[
     'a', // archive
+    'A', // acls
     'h', // human-readable (not help — help is --help only)
     'H', // hard-links
     'l', // links (symlinks)
