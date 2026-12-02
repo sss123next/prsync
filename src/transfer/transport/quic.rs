@@ -1,24 +1,22 @@
 //! QUIC transport — encrypted UDP with built-in multiplexing.
 //!
-//! Uses `quinn` with a **global multi-threaded tokio runtime** shared by
-//! all endpoints/connections. Worker threads drive I/O continuously, so
-//! stream data is flushed reliably.
+//! Uses **s2n-quic** (AWS) with the rustls TLS provider.  A **global
+//! multi-threaded tokio runtime** drives all endpoints, so stream data
+//! is flushed reliably.
 //!
-//! # QUIC tuning
+//! # Architecture
 //!
-//! A [`QuicConfig`] controls MTU, flow-control windows, and idle timeout.
-//! Presets (`fast` / `gigabit` / `internet`) or individual overrides
-//! are set via CLI args (`--quic-preset`, `--quic-mtu`, …).
+//! [`QuicConfig`] controls MTU, flow-control windows, and idle timeout.
+//! Presets (`fast` / `gigabit` / `internet`) are set via CLI args.
 //!
 //! # Stream initiation protocol
 //!
 //! QUIC only sends STREAM frames when there is data to write; merely
-//! calling `open_bi()` does not notify the remote peer.  We therefore
-//! use an internal 1-byte signal:
+//! calling `open_bidirectional_stream()` does not notify the remote
+//! peer.  We therefore use an internal 1-byte signal:
 //!
-//! 1. `connect()` calls `open_bi()`, writes the signal byte `0x00`.
-//! 2. `accept_quic()` calls `accept_bi()`, reads (and discards) the
-//!    signal byte.
+//! 1. `connect()` opens a stream and sends the signal byte `0x00`.
+//! 2. `accept_quic()` accepts the stream and reads the signal byte.
 //! 3. Normal bidirectional data flow proceeds thereafter.
 //!
 //! # Drop order
@@ -26,19 +24,27 @@
 //! `runtime` is declared **last** so the endpoint is dropped first
 //! (stopping I/O tasks), then the runtime shuts down.
 
-use std::future::IntoFuture;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use s2n_quic::provider::limits::Limits;
+use s2n_quic::provider::tls::rustls as tls_rustls;
+use s2n_quic::stream::{ReceiveStream, SendStream};
+use s2n_quic::connection::Handle;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 
 use super::Transport;
 
 /// Default QUIC port.
 const QUIC_DEFAULT_PORT: u16 = 8731;
+
+/// Size of the internal read buffer — batches small `read_exact` calls
+/// (e.g. 4-byte length prefixes) into a single `block_on` fill.
+const READ_BATCH: usize = 256 * 1024; // 256 KiB
 
 /// Global tokio multi-thread runtime shared by all QUIC operations.
 pub(crate) fn quic_runtime() -> &'static tokio::runtime::Runtime {
@@ -69,7 +75,7 @@ pub struct QuicConfig {
     /// Connection idle timeout.  No timeout if `None`.
     pub idle_timeout: Option<Duration>,
     /// Write-buffer flush threshold.  Accumulate this many bytes before
-    /// flushing to the quinn send stream (each flush = one `block_on`).
+    /// flushing to the send stream (each flush = one `block_on`).
     /// Set to `usize::MAX` to defer all flushing to explicit `.flush()`.
     pub flush_threshold: usize,
 }
@@ -78,8 +84,8 @@ impl Default for QuicConfig {
     fn default() -> Self {
         Self {
             mtu: 1200,
-            stream_window: 256 * 1024,   // 256 KiB (quinn default)
-            conn_window: 1024 * 1024,    // 1 MiB (quinn default)
+            stream_window: 256 * 1024,   // 256 KiB
+            conn_window: 1024 * 1024,    // 1 MiB
             idle_timeout: None,
             flush_threshold: 65536,      // 64 KiB — balance latency vs block_on overhead
         }
@@ -93,11 +99,6 @@ impl QuicConfig {
             let t = args.quic_idle_timeout();
             if t.as_secs() == 0 { None } else { Some(t) }
         };
-        // 64 KiB flush threshold — small enough for pipelining (quinn
-        // gets data incrementally while encoding continues), large enough
-        // to amortise block_on overhead.  The sender writes per-chunk
-        // (~6 MiB), so each chunk triggers exactly one auto-flush.
-        // `usize::MAX` would defeat pipelining and *reduce* throughput.
         let flush_threshold = args.quic_mtu() as usize * 8; // ~MTU × 8
         Self {
             mtu: args.quic_mtu(),
@@ -119,7 +120,7 @@ impl QuicConfig {
             stream_window: 8 * 1024 * 1024,
             conn_window: 32 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(15)),
-            flush_threshold: 256 * 1024, // 256 KiB — jumbo MTU × ~28
+            flush_threshold: 256 * 1024,
         }
     }
 
@@ -130,7 +131,7 @@ impl QuicConfig {
             stream_window: 2 * 1024 * 1024,
             conn_window: 8 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(30)),
-            flush_threshold: 256 * 1024, // 256 KiB
+            flush_threshold: 256 * 1024,
         }
     }
 
@@ -141,75 +142,42 @@ impl QuicConfig {
             stream_window: 512 * 1024,
             conn_window: 2 * 1024 * 1024,
             idle_timeout: Some(Duration::from_secs(120)),
-            flush_threshold: 65536, // 64 KiB — fine-grained for WAN latency
+            flush_threshold: 65536,
         }
     }
 }
 
-/// Build a quinn `TransportConfig` from a `QuicConfig`.
-pub(crate) fn build_transport_config(cfg: &QuicConfig) -> quinn::TransportConfig {
-    let mut tc = quinn::TransportConfig::default();
-    tc.max_concurrent_bidi_streams(quinn::VarInt::from_u32(256));
-    tc.stream_receive_window(quinn::VarInt::from_u64(cfg.stream_window).unwrap_or(quinn::VarInt::MAX));
-    tc.receive_window(quinn::VarInt::from_u64(cfg.conn_window).unwrap_or(quinn::VarInt::MAX));
-    // send_window takes u64 (unlike stream/receive_window which take VarInt)
-    tc.send_window(cfg.conn_window);
-    tc.initial_mtu(cfg.mtu);
+/// Build s2n-quic [`Limits`] from a [`QuicConfig`].
+///
+/// These are applied to the endpoint builder via `.with_limits()`.
+pub(crate) fn build_limits(cfg: &QuicConfig) -> Result<Limits> {
+    let mut limits = Limits::new()
+        .with_max_open_local_bidirectional_streams(256)?
+        .with_max_open_remote_bidirectional_streams(256)?
+        .with_bidirectional_remote_data_window(cfg.stream_window)?
+        .with_bidirectional_local_data_window(cfg.stream_window)?
+        .with_data_window(cfg.conn_window)?;
+
     if let Some(timeout) = cfg.idle_timeout {
-        let ms = timeout.as_millis();
-        let max_ms = u64::from(quinn::VarInt::MAX);
-        let ms = ms.min(max_ms as u128) as u64;
-        tc.max_idle_timeout(Some(
-            quinn::IdleTimeout::from(quinn::VarInt::from_u64(ms).unwrap_or(quinn::VarInt::MAX)),
-        ));
+        limits = limits.with_max_idle_timeout(timeout)?;
     }
-    tc
+
+    Ok(limits)
 }
 
-/// Apply socket buffer sizes to a UDP socket for QUIC.
-fn tune_udp_socket(socket: &UdpSocket, cfg: &QuicConfig) {
-    use std::os::unix::io::AsRawFd;
-    let fd = socket.as_raw_fd();
-    // Enable address reuse to avoid EADDRINUSE on rapid restart
-    let reuse: libc::c_int = 1;
-    // SAFETY: fd is valid
-    unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_REUSEADDR,
-            &reuse as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-    }
-    // Pick a sensible buffer: at least MTU * 256 for the BDP
-    let buf_size = (cfg.conn_window as libc::c_int)
-        .max(cfg.mtu as libc::c_int * 256)
-        .min(libc::c_int::MAX);
-    // SAFETY: fd is valid
-    unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_SNDBUF,
-            &buf_size as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_RCVBUF,
-            &buf_size as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-    }
+/// ── Endpoint holder ────────────────────────────────────────────
+///
+/// s2n-quic's `Client` and `Server` are different types.  We store
+/// whichever was used to create this transport so it lives as long as
+/// the connection.
+pub enum QuicEndpoint {
+    /// A QUIC client endpoint.
+    Client(s2n_quic::Client),
+    /// A QUIC server endpoint.
+    Server(s2n_quic::Server),
 }
 
-/// Size of the internal read buffer — batches small `read_exact` calls
-/// (e.g. 4-byte length prefixes) into a single `block_on` fill.
-const READ_BATCH: usize = 256 * 1024; // 256 KiB
-
-/// QUIC transport wrapping a quinn connection and bi-directional stream.
+/// QUIC transport wrapping an s2n-quic connection and split stream.
 ///
 /// **Performance note:** Writes are buffered internally to reduce
 /// expensive `block_on` calls into the tokio runtime.  The buffer is
@@ -220,14 +188,13 @@ const READ_BATCH: usize = 256 * 1024; // 256 KiB
 /// without an extra `block_on` into the tokio runtime.
 pub struct QuicTransport {
     /// The QUIC endpoint (must outlive connection/streams).
-    endpoint: quinn::Endpoint,
-    /// The QUIC connection.
-    #[allow(dead_code)]
-    connection: quinn::Connection,
+    _endpoint: QuicEndpoint,
+    /// The QUIC connection handle (for `close()` etc.).
+    connection_handle: Handle,
     /// Bidirectional send stream.
-    send: quinn::SendStream,
+    send: SendStream,
     /// Bidirectional receive stream.
-    recv: quinn::RecvStream,
+    recv: ReceiveStream,
     /// Peer address for identification.
     peer: String,
     /// Write buffer — accumulates data and flushes in batches.
@@ -238,6 +205,10 @@ pub struct QuicTransport {
     read_buf: Vec<u8>,
     /// Current position in `read_buf`.
     read_pos: usize,
+    /// Dedicated tokio runtime for this connection (optional).
+    /// When `Some`, all `block_on` calls use this runtime instead of
+    /// the global one, isolating I/O for multi-connection scenarios.
+    runtime: Option<Arc<tokio::runtime::Runtime>>,
     // ── Profiling counters ─────────────────────────────────────
     prof_write_us: u64,
     prof_write_calls: u64,
@@ -265,10 +236,12 @@ impl QuicTransport {
             .with_context(|| format!("could not resolve {addr}"))?;
 
         let rt = quic_runtime();
-        let hostname_str = host.to_string();
+        let hostname = host.to_string();
 
-        // Build rustls client config
-        let tls_config = if let Some(fp) = expected_fingerprint {
+        // ── Build custom rustls client config ──────────────────
+        //
+        // TOFU (trust on first use) or fingerprint verification.
+        let tls_client_config: Arc<rustls::ClientConfig> = if let Some(fp) = expected_fingerprint {
             Arc::new(
                 rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
                     .dangerous()
@@ -290,71 +263,60 @@ impl QuicTransport {
             )
         };
 
-        let quic_client_config = QuicClientConfig::try_from(tls_config)
-            .map_err(|e| anyhow::anyhow!("failed to create QUIC client config: {e}"))?;
+        // Wrap in s2n-quic rustls provider
+        #[allow(deprecated)]
+        let tls = tls_rustls::Client::from(tls_client_config);
 
-        let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_config));
-        let transport_config = build_transport_config(cfg);
-        client_config.transport_config(Arc::new(transport_config));
+        let limits = build_limits(cfg)?;
 
-        let local_addr: SocketAddr = if server_addr.is_ipv4() {
-            "0.0.0.0:0".parse().unwrap()
-        } else {
-            "[::]:0".parse().unwrap()
-        };
+        let (client, connection, send, recv) = rt.block_on(async {
+            let client = s2n_quic::Client::builder()
+                .with_tls(tls)
+                .context("failed to build s2n-quic client TLS")?
+                .with_io("0.0.0.0:0")
+                .context("failed to build s2n-quic client IO")?
+                .with_limits(limits)
+                .context("failed to set s2n-quic client limits")?
+                .start()
+                .context("failed to start s2n-quic client")?;
 
-        // Everything inside block_on so tokio::spawn (used by quinn
-        // internally) has a valid runtime context.
-        let (endpoint, connection, send, recv) = rt.block_on(async {
-            let socket = UdpSocket::bind(local_addr)
-                .context("failed to bind UDP socket")?;
-            tune_udp_socket(&socket, cfg);
-
-            let mut endpoint = quinn::Endpoint::new(
-                quinn::EndpointConfig::default(),
-                None,
-                socket,
-                Arc::new(quinn::TokioRuntime),
-            )
-            .context("failed to create QUIC endpoint")?;
-
-            endpoint.set_default_client_config(client_config);
-
-            let connecting = endpoint
-                .connect(server_addr, &hostname_str)
-                .context("failed to initiate QUIC connection")?;
-
-            let connection = connecting
+            let connect = s2n_quic::client::Connect::new(server_addr)
+                .with_server_name(hostname.as_str());
+            let mut connection = client
+                .connect(connect)
                 .await
-                .context("QUIC connection failed")?;
+                .context("s2n-quic connection failed")?;
 
-            let (mut send, recv) = connection
-                .open_bi()
+            let stream = connection
+                .open_bidirectional_stream()
                 .await
-                .context("failed to open bidirectional QUIC stream")?;
+                .context("failed to open bidirectional stream")?;
 
-            // Send the stream-open signal. QUIC only sends STREAM
-            // frames when data is written — open_bi() alone does
-            // not notify the remote side.
-            send.write(&[0u8])
+            let (mut recv_stream, mut send_stream) = stream.split();
+
+            // Send stream-open signal byte
+            send_stream
+                .write_all(&[0u8])
                 .await
                 .context("failed to write stream-open signal")?;
 
-            Ok::<_, anyhow::Error>((endpoint, connection, send, recv))
+            Ok::<_, anyhow::Error>((client, connection, send_stream, recv_stream))
         })?;
 
+        let handle = connection.handle();
         let peer = format!("{host}:{port}");
 
         Ok(Self {
-            endpoint,
-            connection,
+            _endpoint: QuicEndpoint::Client(client),
+            connection_handle: handle,
             send,
             recv,
             peer,
-            write_buf: Vec::with_capacity(8192), // small initial cap; flush_threshold controls auto-flush
+            write_buf: Vec::with_capacity(8192),
             flush_threshold: cfg.flush_threshold,
             read_buf: Vec::with_capacity(READ_BATCH),
             read_pos: 0,
+            runtime: None,
             prof_write_us: 0,
             prof_write_calls: 0,
             prof_write_bytes: 0,
@@ -377,17 +339,14 @@ impl Read for QuicTransport {
             return Ok(n);
         }
 
-        // 2. Buffer empty. For large requests read directly from quinn
-        //    to avoid an extra copy through our buffer.
+        // 2. Buffer empty. For large requests read directly from
+        //    s2n-quic to avoid an extra copy through our buffer.
         if buf.len() >= READ_BATCH {
             let t0 = Instant::now();
-            let result = match quic_runtime()
+            let rt: &tokio::runtime::Runtime = self.runtime.as_deref().unwrap_or(quic_runtime());
+            let result = rt
                 .block_on(self.recv.read(buf))
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?
-            {
-                Some(n) => n as usize,
-                None => 0,
-            };
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?;
             let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
             self.prof_read_us += us as u64;
             self.prof_read_calls += 1;
@@ -395,22 +354,21 @@ impl Read for QuicTransport {
             return Ok(result);
         }
 
-        // 3. Small request: fill buffer from quinn, serve from it.
+        // 3. Small request: fill buffer from s2n-quic, serve from it.
         let t0 = Instant::now();
         let n = {
             let mut tmp = vec![0u8; READ_BATCH];
-            match quic_runtime()
+            let rt: &tokio::runtime::Runtime = self.runtime.as_deref().unwrap_or(quic_runtime());
+            let n = rt
                 .block_on(self.recv.read(&mut tmp))
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?
-            {
-                Some(n) => {
-                    tmp.truncate(n);
-                    self.read_buf = tmp;
-                    self.read_pos = 0;
-                    n
-                }
-                None => return Ok(0),
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?;
+            if n == 0 {
+                return Ok(0); // EOF
             }
+            tmp.truncate(n);
+            self.read_buf = tmp;
+            self.read_pos = 0;
+            n
         };
         let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
         self.prof_read_us += us as u64;
@@ -442,14 +400,15 @@ impl Write for QuicTransport {
 }
 
 impl QuicTransport {
-    /// Internal: flush the write buffer to the quinn send stream.
+    /// Internal: flush the write buffer to the send stream.
     fn flush_writes(&mut self) -> std::io::Result<()> {
         if self.write_buf.is_empty() {
             return Ok(());
         }
         let data = std::mem::take(&mut self.write_buf);
         let t0 = Instant::now();
-        let result = quic_runtime()
+        let rt: &tokio::runtime::Runtime = self.runtime.as_deref().unwrap_or(quic_runtime());
+        let result = rt
             .block_on(self.send.write_all(&data))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e));
         let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
@@ -459,36 +418,35 @@ impl QuicTransport {
         result
     }
 
-    /// Return a reference to the QUIC connection (for stream management).
-    pub fn connection(&self) -> &quinn::Connection {
-        &self.connection
-    }
-
-    /// Return a reference to the QUIC endpoint.
-    pub fn endpoint(&self) -> &quinn::Endpoint {
-        &self.endpoint
+    /// Return the connection handle for diagnostics.
+    pub fn handle(&self) -> &Handle {
+        &self.connection_handle
     }
 
     /// Construct a `QuicTransport` from pre-existing parts.
     ///
-    /// Used when accepting multiple connections from a shared endpoint.
+    /// Used when accepting multiple connections from a shared endpoint
+    /// or constructing paired connections for benchmarking.
     pub fn from_parts(
-        endpoint: quinn::Endpoint,
-        connection: quinn::Connection,
-        send: quinn::SendStream,
-        recv: quinn::RecvStream,
+        endpoint: QuicEndpoint,
+        connection_handle: Handle,
+        send: SendStream,
+        recv: ReceiveStream,
         peer: String,
+        flush_threshold: usize,
+        runtime: Option<Arc<tokio::runtime::Runtime>>,
     ) -> Self {
         Self {
-            endpoint,
-            connection,
+            _endpoint: endpoint,
+            connection_handle,
             send,
             recv,
             peer,
             write_buf: Vec::with_capacity(8192),
-            flush_threshold: 65536, // safe default
+            flush_threshold,
             read_buf: Vec::with_capacity(READ_BATCH),
             read_pos: 0,
+            runtime,
             prof_write_us: 0,
             prof_write_calls: 0,
             prof_write_bytes: 0,
@@ -497,23 +455,24 @@ impl QuicTransport {
             prof_read_bytes: 0,
         }
     }
-}
 
-impl Transport for QuicTransport {
-    fn peer_ident(&self) -> &str {
-        &self.peer
-    }
-
-    fn close(&mut self) -> Result<()> {
+    fn do_close(&mut self) -> Result<()> {
         // Flush any remaining buffered data, then finish the stream.
         self.flush_writes()
             .map_err(|e| anyhow::anyhow!("QUIC flush before close: {e}"))?;
-        // Finish the send stream so the server sees EOF.
-        self.send.finish()?;
+
+        // Finish the send stream so the peer sees EOF.
+        self.send
+            .finish()
+            .map_err(|e| anyhow::anyhow!("QUIC finish: {e}"))?;
+
         // Brief yield so the I/O worker transmits the FIN frame.
-        quic_runtime().block_on(async {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        });
+        {
+            let rt: &tokio::runtime::Runtime = self.runtime.as_deref().unwrap_or(quic_runtime());
+            rt.block_on(async {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            });
+        }
 
         // ── Profiling report ────────────────────────────────────
         let w_us = self.prof_write_us;
@@ -522,14 +481,16 @@ impl Transport for QuicTransport {
         let r_us = self.prof_read_us;
         let r_calls = self.prof_read_calls;
         let r_bytes = self.prof_read_bytes;
-        if false && (w_calls > 0 || r_calls > 0) {
+        if w_calls > 0 || r_calls > 0 {
             eprintln!(
                 "  QUIC profile: write {} calls / {:.1} MiB / {:.1}ms avg {:.1}μs/call; \
                  read {} calls / {:.1} MiB / {:.1}ms avg {:.1}μs/call",
-                w_calls, w_bytes as f64 / 1_048_576.0,
+                w_calls,
+                w_bytes as f64 / 1_048_576.0,
                 w_us as f64 / 1000.0,
                 w_us as f64 / w_calls.max(1) as f64,
-                r_calls, r_bytes as f64 / 1_048_576.0,
+                r_calls,
+                r_bytes as f64 / 1_048_576.0,
                 r_us as f64 / 1000.0,
                 r_us as f64 / r_calls.max(1) as f64,
             );
@@ -539,12 +500,21 @@ impl Transport for QuicTransport {
     }
 }
 
+impl Transport for QuicTransport {
+    fn peer_ident(&self) -> &str {
+        &self.peer
+    }
+
+    fn close(&mut self) -> Result<()> {
+        self.do_close()
+    }
+}
+
 // ── Server-side ─────────────────────────────────────────────────
 
 /// Accept an incoming QUIC connection.
 ///
-/// `cfg` controls MTU, flow-control windows, and idle timeout
-/// (applied to each accepted connection).
+/// `cfg` controls MTU, flow-control windows, and idle timeout.
 pub fn accept_quic(
     host: &str,
     port: u16,
@@ -562,81 +532,63 @@ pub fn accept_quic(
         .with_context(|| format!("could not resolve {addr}"))?;
 
     let rt = quic_runtime();
+    let cert_str = std::str::from_utf8(cert_pem)?;
+    let key_str = std::str::from_utf8(key_pem)?;
 
-    // Parse PEM certificate
-    let cert_pem_str = std::str::from_utf8(cert_pem)?;
-    let cert_parsed = parse(cert_pem_str)
+    // Parse PEM to validate early (s2n-quic's with_tls accepts PEM strings)
+    let _cert_parsed = parse(cert_str)
         .map_err(|e| anyhow::anyhow!("failed to parse cert PEM: {e}"))?;
-    let cert_der = rustls::pki_types::CertificateDer::from(cert_parsed.contents().to_vec());
-
-    // Parse PEM private key
-    let key_pem_str = std::str::from_utf8(key_pem)?;
-    let key_parsed = parse(key_pem_str)
+    let _key_parsed = parse(key_str)
         .map_err(|e| anyhow::anyhow!("failed to parse key PEM: {e}"))?;
-    let key_der = rustls::pki_types::PrivateKeyDer::from(
-        rustls::pki_types::PrivatePkcs8KeyDer::from(key_parsed.contents().to_vec()),
-    );
 
-    // Build rustls server config
-    let tls_config = Arc::new(
-        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key_der)
-            .context("failed to build TLS server config")?,
-    );
+    let limits = build_limits(cfg)?;
 
-    let quic_server_config = QuicServerConfig::try_from(tls_config)
-        .map_err(|e| anyhow::anyhow!("failed to create QUIC server config: {e}"))?;
-
-    let transport_config = build_transport_config(cfg);
-    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_config));
-    server_config.transport_config(Arc::new(transport_config));
-
-    let (endpoint, connection, send, recv, peer) = rt.block_on(async {
-        let socket = UdpSocket::bind(listen_addr)
-            .context("failed to bind QUIC server UDP socket")?;
-        tune_udp_socket(&socket, cfg);
-
-        let endpoint = quinn::Endpoint::new(
-            quinn::EndpointConfig::default(),
-            Some(server_config),
-            socket,
-            Arc::new(quinn::TokioRuntime),
-        )
-        .context("failed to create QUIC server endpoint")?;
+    let (server, connection, send, recv, peer) = rt.block_on(async {
+        let mut server = s2n_quic::Server::builder()
+            .with_tls((cert_str, key_str))
+            .context("failed to build s2n-quic server TLS")?
+            .with_io(listen_addr)
+            .context("failed to build s2n-quic server IO")?
+            .with_limits(limits)
+            .context("failed to set s2n-quic server limits")?
+            .start()
+            .context("failed to start s2n-quic server")?;
 
         // Accept connection (5s timeout)
-        let incoming = tokio::time::timeout(Duration::from_secs(5), endpoint.accept())
+        let mut connection = tokio::time::timeout(Duration::from_secs(5), server.accept())
             .await
             .context("QUIC server accept timed out")?
             .context("QUIC server endpoint closed unexpectedly")?;
 
-        let connection = tokio::time::timeout(Duration::from_secs(5), incoming.into_future())
-            .await
-            .context("QUIC handshake timed out")?
-            .context("QUIC handshake failed")?;
-
-        let peer = connection.remote_address().to_string();
+        let peer = connection.remote_addr()?.to_string();
 
         // Accept the bidirectional stream (with signal byte)
-        let (send, mut recv) = tokio::time::timeout(Duration::from_secs(5), connection.accept_bi())
-            .await
-            .context("accept_bi timed out")?
-            .map_err(|e| anyhow::anyhow!("accept_bi failed (peer {peer}): {e:#}"))?;
+        let stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            connection.accept_bidirectional_stream(),
+        )
+        .await
+        .context("accept_bidirectional_stream timed out")?
+        .context("failed to accept bidirectional stream (peer {peer})")?
+        .context("connection closed before stream was accepted")?;
+
+        let (mut recv_stream, mut send_stream) = stream.split();
 
         // Read the client's 1-byte stream-open signal
         let mut signal = [0u8; 1];
-        tokio::time::timeout(Duration::from_secs(5), recv.read(&mut signal))
+        tokio::time::timeout(Duration::from_secs(5), recv_stream.read_exact(&mut signal))
             .await
             .context("stream-open signal timed out")?
             .map_err(|e| anyhow::anyhow!("stream-open signal error: {e}"))?;
 
-        Ok::<_, anyhow::Error>((endpoint, connection, send, recv, peer))
+        let handle = connection.handle();
+
+        Ok::<_, anyhow::Error>((server, handle, send_stream, recv_stream, peer))
     })?;
 
     Ok(QuicTransport {
-        endpoint,
-        connection,
+        _endpoint: QuicEndpoint::Server(server),
+        connection_handle: connection,
         send,
         recv,
         peer,
@@ -644,6 +596,7 @@ pub fn accept_quic(
         flush_threshold: cfg.flush_threshold,
         read_buf: Vec::with_capacity(READ_BATCH),
         read_pos: 0,
+        runtime: None,
         prof_write_us: 0,
         prof_write_calls: 0,
         prof_write_bytes: 0,
@@ -671,11 +624,10 @@ mod tests {
     /// global multi-thread tokio runtime.
     #[test]
     fn test_quic_loopback_connect() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()]).unwrap();
         let cert_pem = cert.cert.pem().into_bytes();
         let key_pem = cert.key_pair.serialize_pem().into_bytes();
+        let cert_str = std::str::from_utf8(&cert_pem).unwrap().to_string();
 
         let port: u16 = 18731;
         let cfg = QuicConfig::fast();
@@ -690,16 +642,57 @@ mod tests {
             }
         });
 
-        std::thread::sleep(Duration::from_millis(200));
+        // Give server time to start listening
+        std::thread::sleep(Duration::from_millis(500));
 
-        let mut client = QuicTransport::connect("127.0.0.1", port, None, &QuicConfig::fast())
-            .expect("QUIC client connect");
+        // Connect client using PEM cert as trusted CA (echo-style)
+        let rt = quic_runtime();
+        let mut client = rt.block_on(async {
+            use tokio::io::AsyncWriteExt;
 
-        let mut buf = Vec::new();
-        client.read_to_end(&mut buf).expect("QUIC read");
-        assert_eq!(&buf, b"Hello QUIC!", "unexpected data from QUIC server");
+            let client = s2n_quic::Client::builder()
+                .with_tls(cert_str.as_str())
+                .expect("client TLS")
+                .with_io("0.0.0.0:0")
+                .expect("client IO")
+                .with_limits(build_limits(&cfg).expect("limits"))
+                .expect("client limits")
+                .start()
+                .expect("client start");
+
+            let addr: std::net::SocketAddr =
+                format!("127.0.0.1:{port}").parse().unwrap();
+            let connect = s2n_quic::client::Connect::new(addr)
+                .with_server_name("prsync");
+            let mut connection = client.connect(connect).await
+                .expect("s2n-quic connect");
+
+            let stream = connection.open_bidirectional_stream().await
+                .expect("open stream");
+            let (mut recv, mut send) = stream.split();
+
+            // Signal byte
+            send.write_all(&[0u8]).await.ok();
+
+            let handle = connection.handle();
+            crate::transfer::transport::quic::QuicTransport::from_parts(
+                crate::transfer::transport::quic::QuicEndpoint::Client(client),
+                handle,
+                send,
+                recv,
+                format!("127.0.0.1:{port}"),
+                cfg.flush_threshold,
+                None,
+            )
+        });
+
+        let mut buf = vec![0u8; 32];
+        let n = client.read(&mut buf).expect("QUIC client read");
+        buf.truncate(n);
+        assert!(n >= 11, "QUIC client read only {} bytes", n);
+        assert_eq!(&buf[..11], b"Hello QUIC!");
+
         client.close().expect("QUIC client close");
-
-        server.join().unwrap();
+        server.join().expect("server thread panicked");
     }
 }

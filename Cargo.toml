@@ -45,8 +45,8 @@ rustls = { version = "0.23", features = ["ring"] }
 sha2 = "0.10"
 
 # ── QUIC ─────────────────────────────────────────────────────────
-quinn = { version = "0.11", default-features = false, features = ["rustls", "ring", "runtime-tokio", "futures-io"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+s2n-quic = { version = "1", default-features = false, features = ["provider-tls-rustls", "provider-address-token-default"] }
+tokio = { version = "1", features = ["rt-multi-thread", "io-util"] }
 
 # ── Utilities ────────────────────────────────────────────────────
 hex = "0.4"

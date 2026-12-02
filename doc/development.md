@@ -1,7 +1,7 @@
 # Prsync — Development Conventions
 
-**Date:** 2026-11-23
-**Version:** 1.0
+**Date:** 2026-12-02
+**Version:** 1.1
 **Applies to:** all code in this repository
 
 ---
@@ -24,7 +24,21 @@ Every feature or bugfix follows three states:
 🔵 Refactor <feature>
 ```
 
-Each state may be its own commit. Squash before merging if the history would be noisy, but keep the test introduction and implementation separate in the PR diff.
+Each state may be its own commit. Squash before merging if the history would be noisy,
+but keep the test introduction and implementation separate in the PR diff.
+
+### Benchmark-Driven Development (for performance work)
+
+Optimisations follow an analogous cycle:
+
+| State | What |
+|-------|------|
+| **📊 Measure** | Write/run a benchmark capturing the current throughput or latency |
+| **⚡ Optimise** | Apply the minimal change to improve the metric |
+| **📐 Verify** | Confirm the benchmark improved and no functional tests regressed |
+
+Benchmarks live in `benches/` and use Criterion. A performance PR must include
+before/after numbers in the commit message.
 
 ### What to test
 
@@ -65,6 +79,10 @@ tests/
 - Doc-tests only for `pub` API in `src/lib.rs` — no doc-tests in internal modules.
 - Test helper functions go in `src/test_helpers.rs` (gated by `#[cfg(test)]`).
 - Fixtures are committed as literal files in `tests/fixtures/`, not generated.
+- **No `#[ignore]`** — a failing test is fixed immediately, or the task is explicitly deferred.
+  An ignored test that stays ignored loses its value as a safety net.
+- **One assertion per test** — the test name describes what it checks
+  (`hash_chain_broken_wrong_seq`, `pack_io_roundtrip`).
 
 ### Property-based testing (proptest)
 
@@ -96,6 +114,23 @@ Use `insta` for:
 - Error messages
 
 Workflow: `cargo insta review` to accept/reject pending snapshots.
+
+---
+
+## 1.5. Code size limits
+
+Во избежание антипаттерна Telegram Desktop (файлы >27 000 строк, монолитная кодовая база):
+
+| Метрика | Лимит | Проверка |
+|---------|-------|----------|
+| **Максимум строк в одном файле `.rs`** | ≤1500 строк | `find src/ -name '*.rs' -exec wc -l {} +` |
+| **Максимум строк в одном модуле** | ≤10 000 строк | `find src/<module>/ -name '*.rs' -exec wc -l {} +` |
+| **Максимум публичных типов в одном модуле** | ≤30 | `cargo doc --document-private-items` review |
+| **Глубина вложенности (max indent)** | ≤6 уровней | `clippy::too_many_arguments` + code review |
+
+Превышение лимита — сигнал к рефакторингу: вынести модуль в отдельный файл или разбить
+на несколько. Perf-критичные hot path'ы (хэширование, кодирование фреймов) могут нарушать
+лимит строк с явным комментарием `// PERF: HOT PATH — размер оправдан`.
 
 ---
 
@@ -287,6 +322,10 @@ LOOM_MAX_THREADS=8 LOOM_MAX_BRANCHES=10000 cargo nextest run --features loom
 ```
 
 ### Coverage targets
+
+- **Каждый `pub fn` должен быть покрыт тестом** (исключение: тривиальные делегирующие методы).
+- **Каждый `pub enum`** — тест на каждое значимое состояние (Ack/Ping/Pong для FramePayload).
+- **Ошибки и граничные условия** — отдельные тесты (`overflow`, `wrong_seq`).
 
 | Area | Target |
 |------|--------|
@@ -521,10 +560,35 @@ Fixed-size blocks shift on insertion/deletion, invalidating all hashes.
 
 ---
 
+## 7.5. Definition of DONE
+
+Задача считается выполненной, если выполнены ВСЕ пункты:
+
+1. **Все тесты проходят**: `cargo nextest run` (или `cargo test`)
+2. **Нет предупреждений компилятора**: `cargo check --all-targets`
+3. **Нет предупреждений clippy**: `cargo clippy --all-targets -- -D warnings`
+4. **Бенчмарки не регрессировали**: `cargo bench` — сравнение с `main` (любая регрессия >5% требует
+   обоснования в commit message)
+5. **Код закоммичен с осмысленным сообщением** (Conventional Commits)
+6. **Тесты новой функциональности написаны до или вместе с кодом** (TDD)
+
+Для performance-задач дополнительно:
+7. **До/после цифры в commit message** (старое значение → новое, единицы измерения)
+8. **Если регрессия неизбежна** — задокументирована в commit message с объяснением почему
+
+---
+
 ## 8. Quick Reference
 
+> **Окружение:** `/home` примонтирован `noexec` (NixOS). Все команды сборки и тестирования
+> выполняются внутри `nix develop`. Если `target/` на noexec-файловой системе, используйте
+> `CARGO_TARGET_DIR=/tmp/prsync-target`.
+
 ```bash
-# Everyday commands
+# Enter dev shell
+nix develop
+
+# Everyday commands (inside nix develop)
 cargo nextest run                                    # run all tests
 cargo nextest run -p prsync -- test_name            # run specific test
 PROPTEST_CASES=10000 cargo nextest run proptest_    # extensive property tests
@@ -537,7 +601,13 @@ cargo deny check                                     # licenses + advisories
 cargo audit                                          # security audit
 cargo doc --no-deps --open                           # documentation
 
+# With custom target dir (if /home is noexec)
+CARGO_TARGET_DIR=/tmp/prsync-target cargo build --release
+
 # Running the binary
 cargo run -- --source /path --dest /path
 cargo run --release -- --source /path --dest /path
+
+# One-liner without entering nix develop
+nix develop --command cargo nextest run
 ```
