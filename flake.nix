@@ -92,6 +92,35 @@
       '';
 
     in {
+      # ── Installable package (nix profile add .) ───────────────
+      packages.default = let
+        # Rust platform backed by the nightly toolchain
+        rustPlatform = pkgs.makeRustPlatform {
+          rustc = rustNightly;
+          cargo = rustNightly;
+        };
+      in
+      rustPlatform.buildRustPackage {
+        pname = "prsync";
+        version = "0.1.0";
+        src = ./.;
+        cargoLock.lockFile = ./Cargo.lock;
+
+        buildInputs = buildDeps;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+
+        # Several crates (ring, zstd-sys, aws-lc-sys) need libstdc++
+        NIX_CFLAGS_LINK = "-L${pkgs.stdenv.cc.cc.lib}/lib";
+
+        meta = with pkgs.lib; {
+          description = "High-performance rsync-compatible file synchronizer";
+          homepage = "https://github.com/russellromney/prsync";
+          license = licenses.mit;
+          mainProgram = "prsync";
+          platforms = platforms.linux;
+        };
+      };
+
       devShells.default = pkgs.mkShell {
         name = "prsync-dev";
         buildInputs = buildDeps;
