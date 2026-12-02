@@ -193,6 +193,16 @@ fn run_local_file(source: &std::path::Path, dest: &std::path::Path, args: &Args)
     };
     match sync_file(source, dest, args) {
         Ok(stats) => {
+            // Preserve extended attributes if -X is set
+            if args.xattrs {
+                let preserver = prsync::compat::metadata::MetadataPreserver {
+                    preserve_xattrs: true,
+                    ..prsync::compat::metadata::MetadataPreserver::none()
+                };
+                if let Ok(md) = preserver.collect(source) {
+                    preserver.apply(dest, &md).ok();
+                }
+            }
             maybe_print_stats(stats, source, args);
             ExitCode::SUCCESS
         }
@@ -314,6 +324,17 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
                 total_stats.missing_chunks += stats.missing_chunks;
                 total_stats.bytes_sent += stats.bytes_sent;
                 total_stats.total_bytes += stats.total_bytes;
+
+                // Preserve extended attributes if -X is set
+                if args.xattrs {
+                    let preserver = prsync::compat::metadata::MetadataPreserver {
+                        preserve_xattrs: true,
+                        ..prsync::compat::metadata::MetadataPreserver::none()
+                    };
+                    if let Ok(md) = preserver.collect(&entry.path) {
+                        preserver.apply(&dest_path, &md).ok();
+                    }
+                }
 
                 if args.verbose || args.itemize_changes {
                     let verb = if stats.missing_chunks > 0 { "updated" } else { "up-to-date" };
@@ -684,6 +705,11 @@ fn run_sender(args: &Args) -> ExitCode {
             };
             manifest.path = manifest_path_str;
 
+            // Collect extended attributes if -X is set
+            if args.xattrs {
+                prsync::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &entry.path);
+            }
+
             match prsync::transfer::sender::send_file_with_manifest(
                 &mut *transport,
                 &entry.path,
@@ -750,12 +776,30 @@ fn run_sender(args: &Args) -> ExitCode {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
+
+        // Build manifest separately so we can add xattrs
+        let mut manifest = match prsync::transfer::proto::manifest::build_file_manifest(
+            &local_source,
+            target_size,
+        ) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("prsync: error building manifest: {e:#}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
+            }
+        };
+        if args.xattrs {
+            prsync::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &local_source);
+        }
+
         let prog = FileProgress::start(args.progress, &file_name, file_size, 0, 0, args.human_readable);
 
-        match prsync::transfer::sender::send_file(
+        match prsync::transfer::sender::send_file_with_manifest(
             &mut *transport,
             &local_source,
             target_size,
+            Some(manifest),
             effective_compress,
             effective_algo,
             effective_level,

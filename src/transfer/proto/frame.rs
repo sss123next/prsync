@@ -97,6 +97,11 @@ pub struct FileInfo {
     pub mode: u32,
     /// Chunk list.
     pub chunks: Vec<ChunkInfo>,
+    /// Extended attributes (name → value pairs).
+    ///
+    /// Populated when the sender uses `-X`/`--xattrs`; the receiver
+    /// applies these after the file content is written.
+    pub xattrs: Vec<(String, Vec<u8>)>,
 }
 
 /// Wire protocol frame — all types.

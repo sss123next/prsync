@@ -96,6 +96,10 @@ pub struct Args {
     #[arg(short = 'H')]
     pub hard_links: bool,
 
+    /// Preserve extended attributes (-X)
+    #[arg(short = 'X', long)]
+    pub xattrs: bool,
+
     // ── Filter rules ───────────────────────────────────────────────
 
     /// Exclude files matching PATTERN

@@ -337,6 +337,16 @@ fn encode_file_info(buf: &mut Vec<u8>, info: &FileInfo) {
         buf.extend_from_slice(&chunk.length.to_le_bytes());
         buf.extend_from_slice(&chunk.hash);
     }
+
+    // Extended attributes: count, then (name_len, name_bytes, value_len, value_bytes)*
+    let xattr_count = info.xattrs.len() as u32;
+    buf.extend_from_slice(&xattr_count.to_le_bytes());
+    for (name, value) in &info.xattrs {
+        encode_string(buf, name);
+        let value_len = value.len() as u32;
+        buf.extend_from_slice(&value_len.to_le_bytes());
+        buf.extend_from_slice(value);
+    }
 }
 
 // ── Decoding helpers ─────────────────────────────────────────────
@@ -391,5 +401,20 @@ fn decode_file_info(cursor: &mut std::io::Cursor<&[u8]>) -> Result<FileInfo> {
         chunks.push(ChunkInfo { offset, length, hash });
     }
 
-    Ok(FileInfo { path, size, mtime, mode, chunks })
+    // Extended attributes: present only when there is remaining payload data.
+    // This keeps backward compatibility with senders that don't support xattrs.
+    let mut xattrs = Vec::new();
+    if cursor.position() < cursor.get_ref().len() as u64 {
+        let xattr_count = read_u32(cursor)? as usize;
+        xattrs.reserve(xattr_count);
+        for _ in 0..xattr_count {
+            let name = decode_string(cursor)?;
+            let value_len = read_u32(cursor)? as usize;
+            let mut value = vec![0u8; value_len];
+            cursor.read_exact(&mut value)?;
+            xattrs.push((name, value));
+        }
+    }
+
+    Ok(FileInfo { path, size, mtime, mode, chunks, xattrs })
 }

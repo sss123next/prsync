@@ -43,6 +43,7 @@ const KNOWN_NATIVE_SHORT: &[char] = &[
     'r', // recursive
     'v', // verbose
     'x', // one-file-system
+    'X', // xattrs
     'z', // compress
     't', // times
     'P', // progress

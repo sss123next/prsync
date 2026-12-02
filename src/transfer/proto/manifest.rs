@@ -35,6 +35,7 @@ pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
             mtime: 0,
             mode: 0o644,
             chunks: Vec::new(),
+            xattrs: Vec::new(),
         });
     }
 
@@ -68,6 +69,7 @@ pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
         mtime,
         mode,
         chunks,
+        xattrs: Vec::new(),
     })
 }
 
@@ -97,4 +99,30 @@ fn mode_from_metadata(metadata: &std::fs::Metadata) -> u32 {
 #[cfg(not(unix))]
 fn mode_from_metadata(_metadata: &std::fs::Metadata) -> u32 {
     0o644
+}
+
+/// Collect extended attributes from a file and store them in the manifest.
+///
+/// Should be called after [`build_file_manifest`] when `-X`/`--xattrs`
+/// is active.  On non-Linux platforms this is a no-op unless the
+/// `xattr` crate supports them.
+///
+/// Errors are silently ignored — filesystems that don't support xattrs
+/// produce an empty list.
+pub fn fill_file_xattrs(info: &mut FileInfo, path: &Path) {
+    let mut xattrs = Vec::new();
+    let names: Vec<String> = match xattr::list(path) {
+        Ok(names) => names.map(|os| os.to_string_lossy().into_owned()).collect(),
+        Err(_) => return,
+    };
+    for name in names {
+        // Skip ACL namespaces (handled separately via -A).
+        if name.starts_with("system.posix_acl_") {
+            continue;
+        }
+        if let Ok(Some(value)) = xattr::get(path, &name) {
+            xattrs.push((name, value));
+        }
+    }
+    info.xattrs = xattrs;
 }

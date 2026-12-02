@@ -8,6 +8,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
+use xattr;
+
 use crate::cli::args::adaptive_target;
 use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
 use crate::delta::patch::{find_received_chunks, should_resume};
@@ -317,6 +319,21 @@ pub fn receive_file_from_manifest(
     writer
         .finalize()
         .with_context(|| format!("failed to fsync: {}", full_dest.display()))?;
+
+    // Apply extended attributes from the manifest (best-effort).
+    if !manifest.xattrs.is_empty() {
+        for (name, value) in &manifest.xattrs {
+            if let Err(e) = xattr::set(&full_dest, name, value) {
+                // System attrs (security.*, system.*) may require privileges;
+                // skip silently rather than fail the whole transfer.
+                if name.starts_with("security.") || name.starts_with("system.") {
+                    continue;
+                }
+                eprintln!("prsync: warning: failed to set xattr {name} on {}: {e}",
+                    full_dest.display());
+            }
+        }
+    }
 
     // Transfer succeeded — remove progress checkpoint
     super::checkpoint::remove_checkpoint(&full_dest)
