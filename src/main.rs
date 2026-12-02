@@ -245,6 +245,10 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
     let mut errors = 0usize;
 
+    // Hard link tracking: (ino, dev) → first destination path synced
+    use std::collections::HashMap;
+    let mut hard_link_map: HashMap<(u64, u64), std::path::PathBuf> = HashMap::new();
+
     for entry in &files {
         if entry.is_dir || entry.is_symlink {
             continue;
@@ -272,8 +276,40 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
             entry.relative_path.clone()
         };
 
+        // -H: hard link detection — if we already synced this inode, hard-link instead
+        let ino_key = (entry.dev, entry.ino);
+        if args.hard_links && entry.nlink > 1 {
+            if let Some(first_dest) = hard_link_map.get(&ino_key) {
+                // Create hard link from the already-synced file
+                match std::fs::hard_link(first_dest, &dest_path) {
+                    Ok(()) => {
+                        total_stats.total_chunks += 0;
+                        total_stats.missing_chunks += 0;
+                        total_stats.bytes_sent += 0;
+                        total_stats.total_bytes += entry.size;
+
+                        if args.verbose || args.itemize_changes {
+                            eprintln!("  hardlink  {}", display_rel.display());
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        eprintln!("prsync: error hard-linking {} → {}: {e}",
+                            first_dest.display(), dest_path.display());
+                        errors += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
         match sync_file(&entry.path, &dest_path, args) {
             Ok(stats) => {
+                // Record this path for future hard links
+                if args.hard_links && entry.nlink > 1 {
+                    hard_link_map.entry(ino_key).or_insert_with(|| dest_path.clone());
+                }
+
                 total_stats.total_chunks += stats.total_chunks;
                 total_stats.missing_chunks += stats.missing_chunks;
                 total_stats.bytes_sent += stats.bytes_sent;
@@ -579,6 +615,9 @@ fn run_sender(args: &Args) -> ExitCode {
             std::path::PathBuf::new()
         };
 
+        use std::collections::HashMap;
+        let mut hard_link_map: HashMap<(u64, u64), String> = HashMap::new();
+
         for (idx, entry) in files.iter().enumerate() {
             if entry.is_dir || entry.is_symlink {
                 continue;
@@ -591,6 +630,35 @@ fn run_sender(args: &Args) -> ExitCode {
                 entry.relative_path.clone()
             };
             let manifest_path_str = manifest_path.to_string_lossy().to_string();
+
+            // -H: detect hard links, send HardLink frame instead of manifest
+            let ino_key = (entry.dev, entry.ino);
+            if args.hard_links && entry.nlink > 1 {
+                if let Some(first_path) = hard_link_map.get(&ino_key) {
+                    // Send HardLink frame referencing the already-transferred path
+                    let hl = prsync::transfer::proto::frame::Frame::HardLink {
+                        path: manifest_path_str.clone(),
+                        link_target: first_path.clone(),
+                    };
+                    let hl_encoded =
+                        prsync::transfer::proto::codec::encode_frame(&hl).expect("encode HardLink");
+                    if let Err(e) = transport.write_all(&hl_encoded) {
+                        eprintln!("prsync: error writing HardLink frame: {e:#}");
+                        continue;
+                    }
+                    if let Err(e) = transport.flush() {
+                        eprintln!("prsync: error flushing HardLink frame: {e:#}");
+                        continue;
+                    }
+
+                    total_stats.total_bytes += entry.size;
+
+                    if args.verbose || args.itemize_changes {
+                        eprintln!("  hardlink  {} -> {}", manifest_path.display(), first_path);
+                    }
+                    continue;
+                }
+            }
 
             // Per-file progress
             let prog = FileProgress::start(
@@ -627,6 +695,12 @@ fn run_sender(args: &Args) -> ExitCode {
                 prog.as_ref(),
             ) {
                 Ok(stats) => {
+                    // Record this path for hard links
+                    if args.hard_links && entry.nlink > 1 {
+                        hard_link_map.entry(ino_key)
+                            .or_insert_with(|| entry.relative_path.to_string_lossy().to_string());
+                    }
+
                     total_stats.total_chunks += stats.total_chunks;
                     total_stats.missing_chunks += stats.missing_chunks;
                     total_stats.bytes_sent += stats.bytes_sent;
@@ -903,6 +977,41 @@ fn run_receiver(args: &Args) -> ExitCode {
                     }
                 }
             }
+            prsync::transfer::proto::frame::Frame::HardLink { path, link_target } => {
+                file_count += 1;
+
+                let dest_path = if path.starts_with('/') {
+                    let rel = path.trim_start_matches('/');
+                    local_dest.join(rel)
+                } else {
+                    local_dest.join(&path)
+                };
+
+                // Resolve the target path (also relative to dest root)
+                let target_path = if link_target.starts_with('/') {
+                    let rel = link_target.trim_start_matches('/');
+                    local_dest.join(rel)
+                } else {
+                    local_dest.join(&link_target)
+                };
+
+                // Create parent directories
+                if let Some(parent) = dest_path.parent() {
+                    std::fs::create_dir_all(parent).ok();
+                }
+
+                match std::fs::hard_link(&target_path, &dest_path) {
+                    Ok(()) => {
+                        if args.verbose || args.itemize_changes {
+                            eprintln!("  hardlink  {} <- {}", dest_path.display(), target_path.display());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("prsync: error hard-linking {} -> {}: {e}",
+                            target_path.display(), dest_path.display());
+                    }
+                }
+            }
             other => {
                 if args.verbose {
                     eprintln!("prsync: unexpected frame: {other}");
@@ -940,6 +1049,11 @@ fn walker_from_args(args: &Args) -> Walker {
 
     if args.archive || args.recursive {
         walker.set_max_depth(usize::MAX);
+    }
+
+    // -x: one file system
+    if args.one_file_system {
+        walker.set_one_file_system(true);
     }
 
     walker

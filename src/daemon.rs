@@ -458,6 +458,35 @@ fn handle_prsync_files(
                     prog.as_ref(),
                 )?;
             }
+            Frame::HardLink { path, link_target } => {
+                // Resolve destination path
+                let dest_path = if path.starts_with('/') {
+                    let rel = path.trim_start_matches('/');
+                    dest_root.join(rel)
+                } else {
+                    dest_root.join(&path)
+                };
+
+                // Resolve the target (already transferred file)
+                let target_path = if link_target.starts_with('/') {
+                    let rel = link_target.trim_start_matches('/');
+                    dest_root.join(rel)
+                } else {
+                    dest_root.join(&link_target)
+                };
+
+                // Create parent directories
+                if let Some(parent) = dest_path.parent() {
+                    std::fs::create_dir_all(parent).ok();
+                }
+
+                if let Err(e) = std::fs::hard_link(&target_path, &dest_path) {
+                    eprintln!("prsync: error hard-linking {} -> {}: {e}",
+                        target_path.display(), dest_path.display());
+                } else if args.verbose {
+                    eprintln!("prsync: hardlink {} <- {}", dest_path.display(), target_path.display());
+                }
+            }
             Frame::Error { code, message } => {
                 eprintln!("prsync: peer error {code}: {message}");
                 break;

@@ -88,6 +88,14 @@ pub struct Args {
     #[arg(long = "checksum-skip", hide = true)]
     pub checksum_skip: bool,
 
+    /// One file system: don't cross filesystem boundaries (-x)
+    #[arg(short = 'x', long = "one-file-system")]
+    pub one_file_system: bool,
+
+    /// Preserve hard links (-H)
+    #[arg(short = 'H')]
+    pub hard_links: bool,
+
     // ── Filter rules ───────────────────────────────────────────────
 
     /// Exclude files matching PATTERN

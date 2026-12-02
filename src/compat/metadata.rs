@@ -601,6 +601,9 @@ mod tests {
             mode: 0o644,
             is_dir: false,
             is_symlink: false,
+            ino: 0,
+            dev: 0,
+            nlink: 0,
         };
         let md = FileMetadata::from(entry);
         assert_eq!(md.mode, 0o644);

@@ -33,6 +33,8 @@ pub enum FrameTag {
     CompressedChunkData = 0x12,
     /// Auto-negotiation: CPU benchmarks + capabilities + link speed.
     Negotiate = 0x13,
+    /// Hard link reference.
+    HardLink = 0x14,
 }
 
 impl FrameTag {
@@ -59,6 +61,7 @@ impl FrameTag {
             0x11 => Some(Self::EndOfTree),
             0x12 => Some(Self::CompressedChunkData),
             0x13 => Some(Self::Negotiate),
+            0x14 => Some(Self::HardLink),
             _ => None,
         }
     }
@@ -96,7 +99,7 @@ pub struct FileInfo {
     pub chunks: Vec<ChunkInfo>,
 }
 
-/// Wire protocol frame — all 17 types.
+/// Wire protocol frame — all types.
 #[derive(Debug, Clone)]
 pub enum Frame {
     /// Connection handshake.
@@ -166,6 +169,11 @@ pub enum Frame {
         path: String,
         target: String,
     },
+    /// Hard link: link `path` to `link_target` (already transferred file).
+    HardLink {
+        path: String,
+        link_target: String,
+    },
     /// Delete extraneous file.
     Delete {
         path: String,
@@ -225,6 +233,7 @@ impl Frame {
             Self::ManifestAck { .. } => FrameTag::ManifestAck,
             Self::DirEntry { .. } => FrameTag::DirEntry,
             Self::Symlink { .. } => FrameTag::Symlink,
+            Self::HardLink { .. } => FrameTag::HardLink,
             Self::Delete { .. } => FrameTag::Delete,
             Self::EndOfTree => FrameTag::EndOfTree,
             Self::CompressedChunkData { .. } => FrameTag::CompressedChunkData,
@@ -251,6 +260,7 @@ impl Frame {
             Self::ManifestAck { .. } => "ManifestAck",
             Self::DirEntry { .. } => "DirEntry",
             Self::Symlink { .. } => "Symlink",
+            Self::HardLink { .. } => "HardLink",
             Self::Delete { .. } => "Delete",
             Self::EndOfTree => "EndOfTree",
             Self::CompressedChunkData { .. } => "CompressedChunkData",

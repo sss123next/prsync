@@ -39,8 +39,10 @@ use std::fmt::Write;
 const KNOWN_NATIVE_SHORT: &[char] = &[
     'a', // archive
     'h', // human-readable (not help — help is --help only)
+    'H', // hard-links
     'r', // recursive
     'v', // verbose
+    'x', // one-file-system
     'z', // compress
     't', // times
     'P', // progress
@@ -152,8 +154,8 @@ mod tests {
             "dest".to_string(),
         ];
         let out = sanitize_argv_for_native(&raw);
-        // -a kept, -x and -S stripped
-        assert_eq!(out[1], "-a", "only -a should remain");
+        // -a and -x kept, -S stripped
+        assert_eq!(out[1], "-ax", "-a and -x should remain");
         assert_eq!(out[2], "src");
         assert_eq!(out[3], "dest");
     }
@@ -195,9 +197,11 @@ mod tests {
             "dest".to_string(),
         ];
         let out = sanitize_argv_for_native(&raw);
-        assert_eq!(out.len(), 3, "all-unknown compound should be removed");
+        // -x and -H are now known, only -S stripped
+        assert_eq!(out.len(), 4, "compound with known flags should be preserved");
         assert_eq!(out[0], "prsync");
-        assert_eq!(out[1], "src");
+        assert_eq!(out[1], "-xH");
+        assert_eq!(out[2], "src");
     }
 
     #[test]

@@ -139,6 +139,10 @@ fn encode_payload(buf: &mut Vec<u8>, frame: &Frame) -> Result<()> {
             encode_string(buf, path);
             encode_string(buf, target);
         }
+        Frame::HardLink { path, link_target } => {
+            encode_string(buf, path);
+            encode_string(buf, link_target);
+        }
         Frame::Delete { path } => {
             encode_string(buf, path);
         }
@@ -257,6 +261,11 @@ fn decode_payload(tag: FrameTag, data: &[u8]) -> Result<Frame> {
             let path = decode_string(&mut cursor)?;
             let target = decode_string(&mut cursor)?;
             Ok(Frame::Symlink { path, target })
+        }
+        FrameTag::HardLink => {
+            let path = decode_string(&mut cursor)?;
+            let link_target = decode_string(&mut cursor)?;
+            Ok(Frame::HardLink { path, link_target })
         }
         FrameTag::Delete => {
             let path = decode_string(&mut cursor)?;

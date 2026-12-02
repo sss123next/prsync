@@ -461,6 +461,9 @@ mod tests {
             mode: 0o644,
             is_dir: false,
             is_symlink: false,
+            ino: 0,
+            dev: 0,
+            nlink: 0,
         };
 
         // Load
@@ -516,6 +519,9 @@ mod tests {
             mode: 0o644,
             is_dir: false,
             is_symlink: false,
+            ino: 0,
+            dev: 0,
+            nlink: 0,
         };
 
         // Also update the file_size since we wrote different content

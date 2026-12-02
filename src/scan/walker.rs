@@ -2,12 +2,20 @@
 //!
 //! Walks a directory tree recursively, collecting file entries with
 //! metadata. Uses rayon for parallel directory traversal.
+//!
+//! Supports rsync's `-x` (one-file-system) and collects inode/device
+//! info for `-H` (hard-links).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use rayon::prelude::*;
+
+#[cfg(target_os = "linux")]
+use std::os::linux::fs::MetadataExt;
+#[cfg(all(unix, not(target_os = "linux")))]
+use std::os::unix::fs::MetadataExt;
 
 /// A file entry discovered during tree walk.
 #[derive(Debug, Clone)]
@@ -26,6 +34,12 @@ pub struct FileEntry {
     pub is_dir: bool,
     /// Whether this is a symlink.
     pub is_symlink: bool,
+    /// Inode number (0 on platforms without support).
+    pub ino: u64,
+    /// Device number (0 on platforms without support).
+    pub dev: u64,
+    /// Number of hard links (0 = unknown).
+    pub nlink: u64,
 }
 
 /// Tree walker with include/exclude pattern filtering.
@@ -39,6 +53,10 @@ pub struct Walker {
     max_depth: Option<usize>,
     /// Whether to follow symlinks.
     follow_symlinks: bool,
+    /// Don't cross filesystem boundaries (-x).
+    one_file_system: bool,
+    /// Device ID of the root directory (for -x).
+    root_device: u64,
 }
 
 impl Default for Walker {
@@ -48,6 +66,8 @@ impl Default for Walker {
             includes: Vec::new(),
             max_depth: None,
             follow_symlinks: false,
+            one_file_system: false,
+            root_device: 0,
         }
     }
 }
@@ -83,12 +103,33 @@ impl Walker {
         self.follow_symlinks = follow;
     }
 
+    /// Enable one-file-system mode: directories on a different device
+    /// than the root are skipped.
+    pub fn set_one_file_system(&mut self, enabled: bool) {
+        self.one_file_system = enabled;
+    }
+
     /// Walk the directory tree starting from `root`.
     ///
     /// Returns a list of matching file entries. Directories are NOT
     /// included in the result (only regular files and symlinks).
     pub fn walk(&self, root: &Path) -> Vec<FileEntry> {
         let root = root.to_path_buf();
+
+        // Capture root device for -x
+        if self.one_file_system {
+            if let Ok(meta) = std::fs::metadata(&root) {
+                // self.root_device is set before recursion
+                let dev = device_id(&meta);
+                // We can't mutate self, so we create a clone with updated root_device
+                let mut walker = self.clone();
+                walker.root_device = dev;
+                let mut entries = Vec::new();
+                walker.walk_recursive(&root, &root, 0, &mut entries);
+                return entries;
+            }
+        }
+
         let mut entries = Vec::new();
         self.walk_recursive(&root, &root, 0, &mut entries);
         entries
@@ -143,6 +184,10 @@ impl Walker {
             }
 
             if is_dir {
+                // -x: skip directories on a different device
+                if self.one_file_system && device_id(&metadata) != self.root_device {
+                    continue;
+                }
                 // Recurse into subdirectory
                 self.walk_recursive(root, &path, depth + 1, entries);
             } else if metadata.is_file() {
@@ -224,6 +269,8 @@ impl Walker {
     ) -> Option<FileEntry> {
         let relative = path.strip_prefix(root).ok()?;
 
+        let (ino, dev, nlink) = inode_info(metadata);
+
         Some(FileEntry {
             path: path.to_path_buf(),
             relative_path: relative.to_path_buf(),
@@ -232,6 +279,9 @@ impl Walker {
             mode: Self::mode_from_metadata(metadata),
             is_dir: metadata.is_dir(),
             is_symlink: metadata.is_symlink(),
+            ino,
+            dev,
+            nlink,
         })
     }
 
@@ -245,4 +295,30 @@ impl Walker {
     fn mode_from_metadata(_metadata: &std::fs::Metadata) -> u32 {
         0o644
     }
+}
+
+// ── Platform helpers ──────────────────────────────────────────
+
+/// Extract inode/device/nlink from metadata (0 on non-Unix).
+#[cfg(unix)]
+fn inode_info(metadata: &std::fs::Metadata) -> (u64, u64, u64) {
+    (metadata.st_ino(), metadata.st_dev(), metadata.st_nlink())
+}
+
+/// Extract inode/device/nlink from metadata (0 on non-Unix).
+#[cfg(not(unix))]
+fn inode_info(_metadata: &std::fs::Metadata) -> (u64, u64, u64) {
+    (0, 0, 0)
+}
+
+/// Get device ID from metadata (0 on non-Unix).
+#[cfg(unix)]
+fn device_id(metadata: &std::fs::Metadata) -> u64 {
+    metadata.st_dev()
+}
+
+/// Get device ID from metadata (0 on non-Unix).
+#[cfg(not(unix))]
+fn device_id(_metadata: &std::fs::Metadata) -> u64 {
+    0
 }
