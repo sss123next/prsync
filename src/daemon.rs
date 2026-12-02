@@ -396,6 +396,7 @@ fn handle_prsync_files(
     }
 
     // Receive files until EndOfTree
+    let mut file_count = 0usize;
     loop {
         let frame_buf = match read_frame_optional(transport) {
             Some(buf) => buf,
@@ -418,6 +419,8 @@ fn handle_prsync_files(
                 break;
             }
             Frame::FileManifest(info) => {
+                file_count += 1;
+
                 // Compute full destination path
                 let dest_path = if info.path.starts_with('/') {
                     // Absolute path in manifest — map under dest root
@@ -440,8 +443,8 @@ fn handle_prsync_files(
                     args.progress,
                     &info.path,
                     info.size,
-                    0,
-                    0,
+                    file_count,
+                    0, // total files unknown until EndOfTree
                 );
 
                 prsync::transfer::receiver::receive_file_from_manifest(

@@ -821,6 +821,7 @@ fn run_receiver(args: &Args) -> ExitCode {
     }
 
     let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
+    let mut file_count = 0usize;
 
     // Receive files until EndOfTree
     loop {
@@ -840,6 +841,8 @@ fn run_receiver(args: &Args) -> ExitCode {
                 break;
             }
             prsync::transfer::proto::frame::Frame::FileManifest(info) => {
+                file_count += 1;
+
                 let dest_path = if info.path.starts_with('/') {
                     // Absolute path in manifest — map under dest root
                     let rel = info.path.trim_start_matches('/');
@@ -865,8 +868,8 @@ fn run_receiver(args: &Args) -> ExitCode {
                     args.progress,
                     &info.path,
                     info.size,
-                    0,
-                    0,
+                    file_count,
+                    0, // total files unknown until EndOfTree
                 );
 
                 match prsync::transfer::receiver::receive_file_from_manifest(

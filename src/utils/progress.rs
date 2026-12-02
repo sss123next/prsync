@@ -166,10 +166,11 @@ impl FileProgress {
         };
 
         let status = if transferred >= inner.total && inner.total > 0 {
-            // File complete — show "100%  total  speed  time"
+            // File complete — show total file size, not transferred bytes
+            let total_str = format_comma(inner.total);
             format!(
                 "{}  {:>3.0}%  {:>10}  {}",
-                bytes_str, 100.0, speed_str, elapsed_str,
+                total_str, 100.0, speed_str, elapsed_str,
             )
         } else {
             format!(
@@ -178,13 +179,18 @@ impl FileProgress {
             )
         };
 
-        let xfr_info = if inner.file_index > 0 && inner.total_files > 0 {
-            let remaining = inner.total_files.saturating_sub(inner.file_index);
-            format!(" (xfr#{}, to-chk={}/{})",
-                inner.file_index,
-                remaining,
-                inner.total_files,
-            )
+        let xfr_info = if inner.file_index > 0 {
+            if inner.total_files > 0 {
+                let remaining = inner.total_files.saturating_sub(inner.file_index);
+                format!(" (xfr#{}, to-chk={}/{})",
+                    inner.file_index,
+                    remaining,
+                    inner.total_files,
+                )
+            } else {
+                // Total files unknown (e.g. receiver streaming mode)
+                format!(" (xfr#{})", inner.file_index)
+            }
         } else {
             String::new()
         };
@@ -224,30 +230,26 @@ fn format_comma(n: u64) -> String {
     out
 }
 
-/// Format bytes-per-second to a human string.
+/// Format bytes-per-second to a human string (rsync-compatible: no space before unit).
 fn format_speed(bytes_per_sec: f64) -> String {
     if bytes_per_sec >= 1_000_000_000.0 {
-        format!("{:.2} GB/s", bytes_per_sec / 1_000_000_000.0)
+        format!("{:.2}GB/s", bytes_per_sec / 1_000_000_000.0)
     } else if bytes_per_sec >= 1_000_000.0 {
-        format!("{:.2} MB/s", bytes_per_sec / 1_000_000.0)
+        format!("{:.2}MB/s", bytes_per_sec / 1_000_000.0)
     } else if bytes_per_sec >= 1_000.0 {
-        format!("{:.2} KB/s", bytes_per_sec / 1_000.0)
+        format!("{:.2}KB/s", bytes_per_sec / 1_000.0)
     } else {
-        format!("{:.0} B/s", bytes_per_sec)
+        format!("{:.0}B/s", bytes_per_sec)
     }
 }
 
-/// Format a duration as `[[h:]m:]ss`.
+/// Format a duration as `H:MM:SS` (rsync-compatible, always 3 components).
 fn format_elapsed(d: std::time::Duration) -> String {
     let secs = d.as_secs();
     let h = secs / 3600;
     let m = (secs % 3600) / 60;
     let s = secs % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
+    format!("{h}:{m:02}:{s:02}")
 }
 
 // ── Tests ───────────────────────────────────────────────────────
@@ -268,21 +270,21 @@ mod tests {
 
     #[test]
     fn test_format_speed() {
-        assert_eq!(format_speed(0.0), "0 B/s");
-        assert_eq!(format_speed(500.0), "500 B/s");
-        assert_eq!(format_speed(1_500.0), "1.50 KB/s");
-        assert_eq!(format_speed(1_500_000.0), "1.50 MB/s");
-        assert_eq!(format_speed(1_500_000_000.0), "1.50 GB/s");
+        assert_eq!(format_speed(0.0), "0B/s");
+        assert_eq!(format_speed(500.0), "500B/s");
+        assert_eq!(format_speed(1_500.0), "1.50KB/s");
+        assert_eq!(format_speed(1_500_000.0), "1.50MB/s");
+        assert_eq!(format_speed(1_500_000_000.0), "1.50GB/s");
     }
 
     #[test]
     fn test_format_elapsed() {
         let d = std::time::Duration::from_secs(0);
-        assert_eq!(format_elapsed(d), "0:00");
+        assert_eq!(format_elapsed(d), "0:00:00");
         let d = std::time::Duration::from_secs(34);
-        assert_eq!(format_elapsed(d), "0:34");
+        assert_eq!(format_elapsed(d), "0:00:34");
         let d = std::time::Duration::from_secs(154);
-        assert_eq!(format_elapsed(d), "2:34");
+        assert_eq!(format_elapsed(d), "0:02:34");
         let d = std::time::Duration::from_secs(3600 + 154);
         assert_eq!(format_elapsed(d), "1:02:34");
     }
