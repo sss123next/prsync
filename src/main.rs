@@ -262,7 +262,56 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     let mut expected_dest: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
 
     for entry in &files {
-        if entry.is_dir || entry.is_symlink {
+        if entry.is_dir {
+            continue;
+        }
+
+        // Symlink handling
+        if entry.is_symlink {
+            if args.links {
+                let dest_path = dest.join(&path_prefix).join(&entry.relative_path);
+
+                // Create parent directories
+                if let Some(parent) = dest_path.parent() {
+                    if !parent.exists() {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            eprintln!("prsync: failed to create dir {}: {e}", parent.display());
+                            errors += 1;
+                            continue;
+                        }
+                    }
+                }
+
+                let display_rel = if !path_prefix.as_os_str().is_empty() {
+                    path_prefix.join(&entry.relative_path)
+                } else {
+                    entry.relative_path.clone()
+                };
+
+                // Track for --delete
+                expected_dest.insert(entry.relative_path.clone());
+
+                // Read symlink target and create it
+                match std::fs::read_link(&entry.path) {
+                    Ok(target) => {
+                        // Remove existing file/symlink if present
+                        if dest_path.exists() || dest_path.is_symlink() {
+                            std::fs::remove_file(&dest_path).ok();
+                        }
+                        if let Err(e) = std::os::unix::fs::symlink(&target, &dest_path) {
+                            eprintln!("prsync: error creating symlink {} -> {}: {e}",
+                                dest_path.display(), target.display());
+                            errors += 1;
+                        } else if args.verbose || args.itemize_changes {
+                            eprintln!("  symlink   {}", display_rel.display());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("prsync: error reading symlink {}: {e}", entry.path.display());
+                        errors += 1;
+                    }
+                }
+            }
             continue;
         }
 
@@ -656,7 +705,50 @@ fn run_sender(args: &Args) -> ExitCode {
         let mut hard_link_map: HashMap<(u64, u64), String> = HashMap::new();
 
         for (idx, entry) in files.iter().enumerate() {
-            if entry.is_dir || entry.is_symlink {
+            if entry.is_dir {
+                continue;
+            }
+
+            // Symlink handling
+            if entry.is_symlink {
+                if args.links {
+                    // Compute the manifest path with rsync trailing-slash semantics
+                    let manifest_path = if !manifest_prefix.as_os_str().is_empty() {
+                        manifest_prefix.join(&entry.relative_path)
+                    } else {
+                        entry.relative_path.clone()
+                    };
+                    let manifest_path_str = manifest_path.to_string_lossy().to_string();
+
+                    // Read symlink target
+                    let link_target = match std::fs::read_link(&entry.path) {
+                        Ok(t) => t.to_string_lossy().to_string(),
+                        Err(e) => {
+                            eprintln!("prsync: error reading symlink {}: {e}", entry.path.display());
+                            continue;
+                        }
+                    };
+
+                    let sym = prsync::transfer::proto::frame::Frame::Symlink {
+                        path: manifest_path_str,
+                        target: link_target,
+                    };
+                    let sym_encoded =
+                        prsync::transfer::proto::codec::encode_frame(&sym).expect("encode Symlink");
+                    if let Err(e) = transport.write_all(&sym_encoded) {
+                        eprintln!("prsync: error writing Symlink frame: {e:#}");
+                        continue;
+                    }
+                    if let Err(e) = transport.flush() {
+                        eprintln!("prsync: error flushing Symlink frame: {e:#}");
+                        continue;
+                    }
+
+                    total_stats.total_bytes += entry.size;
+                    if args.verbose || args.itemize_changes {
+                        eprintln!("  symlink   {}", manifest_path.display());
+                    }
+                }
                 continue;
             }
 
@@ -1078,6 +1170,41 @@ fn run_receiver(args: &Args) -> ExitCode {
                     Err(e) => {
                         eprintln!("prsync: error hard-linking {} -> {}: {e}",
                             target_path.display(), dest_path.display());
+                    }
+                }
+            }
+            prsync::transfer::proto::frame::Frame::Symlink { path, target } => {
+                file_count += 1;
+
+                let dest_path = if path.starts_with('/') {
+                    let rel = path.trim_start_matches('/');
+                    local_dest.join(rel)
+                } else {
+                    local_dest.join(&path)
+                };
+
+                // Track for --delete
+                received_paths.insert(path.trim_start_matches('/').into());
+
+                // Create parent directories
+                if let Some(parent) = dest_path.parent() {
+                    std::fs::create_dir_all(parent).ok();
+                }
+
+                // Remove existing file/symlink if present
+                if dest_path.exists() || dest_path.is_symlink() {
+                    std::fs::remove_file(&dest_path).ok();
+                }
+
+                match std::os::unix::fs::symlink(&target, &dest_path) {
+                    Ok(()) => {
+                        if args.verbose || args.itemize_changes {
+                            eprintln!("  symlink   {} -> {}", dest_path.display(), target);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("prsync: error creating symlink {} -> {}: {e}",
+                            dest_path.display(), target);
                     }
                 }
             }

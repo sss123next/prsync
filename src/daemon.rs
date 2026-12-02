@@ -494,6 +494,34 @@ fn handle_prsync_files(
                     eprintln!("prsync: hardlink {} <- {}", dest_path.display(), target_path.display());
                 }
             }
+            Frame::Symlink { path, target } => {
+                let dest_path = if path.starts_with('/') {
+                    let rel = path.trim_start_matches('/');
+                    dest_root.join(rel)
+                } else {
+                    dest_root.join(&path)
+                };
+
+                // Track for --delete
+                received_paths.insert(path.trim_start_matches('/').into());
+
+                // Create parent directories
+                if let Some(parent) = dest_path.parent() {
+                    std::fs::create_dir_all(parent).ok();
+                }
+
+                // Remove existing file/symlink if present
+                if dest_path.exists() || dest_path.is_symlink() {
+                    std::fs::remove_file(&dest_path).ok();
+                }
+
+                if let Err(e) = std::os::unix::fs::symlink(&target, &dest_path) {
+                    eprintln!("prsync: error creating symlink {} -> {}: {e}",
+                        dest_path.display(), target);
+                } else if args.verbose {
+                    eprintln!("prsync: symlink {} <- {}", dest_path.display(), target);
+                }
+            }
             Frame::Error { code, message } => {
                 eprintln!("prsync: peer error {code}: {message}");
                 break;

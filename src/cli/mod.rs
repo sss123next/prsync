@@ -40,6 +40,7 @@ const KNOWN_NATIVE_SHORT: &[char] = &[
     'a', // archive
     'h', // human-readable (not help — help is --help only)
     'H', // hard-links
+    'l', // links (symlinks)
     'r', // recursive
     'v', // verbose
     'x', // one-file-system

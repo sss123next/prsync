@@ -100,6 +100,10 @@ pub struct Args {
     #[arg(short = 'X', long)]
     pub xattrs: bool,
 
+    /// Copy symlinks as symlinks (-l)
+    #[arg(short = 'l', long)]
+    pub links: bool,
+
     // ── Filter rules ───────────────────────────────────────────────
 
     /// Exclude files matching PATTERN
