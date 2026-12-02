@@ -171,7 +171,17 @@ fn run_local(args: &Args) -> ExitCode {
 }
 
 /// Sync a single local file.
+///
+/// Follows rsync semantics:
+/// - If `dest` is an existing directory, the source file is placed inside
+///   it with its original filename.
+/// - Otherwise `dest` is treated as the target file path.
 fn run_local_file(source: &std::path::Path, dest: &std::path::Path, args: &Args) -> ExitCode {
+    let dest = if dest.is_dir() {
+        &dest.join(source.file_name().unwrap_or_else(|| source.as_os_str()))
+    } else {
+        dest
+    };
     match sync_file(source, dest, args) {
         Ok(stats) => {
             maybe_print_stats(stats, source, args);
@@ -185,6 +195,10 @@ fn run_local_file(source: &std::path::Path, dest: &std::path::Path, args: &Args)
 }
 
 /// Sync a local directory tree.
+///
+/// Follows rsync trailing-slash semantics:
+/// - Source WITHOUT `/`: prepend source directory basename to dest path
+/// - Source WITH `/`:    use relative path as-is (contents only)
 fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) -> ExitCode {
     if !dest.exists() {
         if let Err(e) = std::fs::create_dir_all(dest) {
@@ -206,6 +220,19 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
         eprintln!("prsync: scanning {} — {} files", source.display(), files.len());
     }
 
+    // Determine trailing-slash semantics from the raw source argument
+    let raw_source = args.source();
+    let source_has_trailing_slash = raw_source.ends_with('/') || raw_source.ends_with('\\');
+    // When source has no trailing slash, prepend the directory name
+    let path_prefix = if !source_has_trailing_slash {
+        source
+            .file_name()
+            .map(|n| std::path::PathBuf::from(n))
+            .unwrap_or_default()
+    } else {
+        std::path::PathBuf::new()
+    };
+
     let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
     let mut errors = 0usize;
 
@@ -214,12 +241,10 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
             continue;
         }
 
-        // Compute destination path: preserve relative structure
-        let rel = entry
-            .path
-            .strip_prefix(source)
-            .unwrap_or(&entry.path);
-        let dest_path = dest.join(rel);
+        // Compute destination path:
+        //   trailing slash:  dest / file_relative
+        //   no trailing / :  dest / source_dir_name / file_relative
+        let dest_path = dest.join(&path_prefix).join(&entry.relative_path);
 
         // Create parent directories
         if let Some(parent) = dest_path.parent() {
@@ -232,6 +257,12 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
             }
         }
 
+        let display_rel = if !path_prefix.as_os_str().is_empty() {
+            path_prefix.join(&entry.relative_path)
+        } else {
+            entry.relative_path.clone()
+        };
+
         match sync_file(&entry.path, &dest_path, args) {
             Ok(stats) => {
                 total_stats.total_chunks += stats.total_chunks;
@@ -241,7 +272,7 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
 
                 if args.verbose || args.itemize_changes {
                     let verb = if stats.missing_chunks > 0 { "updated" } else { "up-to-date" };
-                    eprintln!("  {}  {}", verb, rel.display());
+                    eprintln!("  {}  {}", verb, display_rel.display());
                 }
             }
             Err(e) => {
@@ -527,30 +558,59 @@ fn run_sender(args: &Args) -> ExitCode {
             eprintln!("prsync: sending {} files", files.len());
         }
 
+        // Determine trailing-slash semantics from raw source argument
+        let src_has_trailing_slash =
+            args.source().ends_with('/') || args.source().ends_with('\\');
+        let manifest_prefix = if !src_has_trailing_slash {
+            local_source
+                .file_name()
+                .map(|n| std::path::PathBuf::from(n))
+                .unwrap_or_default()
+        } else {
+            std::path::PathBuf::new()
+        };
+
         for (idx, entry) in files.iter().enumerate() {
             if entry.is_dir || entry.is_symlink {
                 continue;
             }
 
-            let rel = entry
-                .path
-                .strip_prefix(&local_source)
-                .unwrap_or(&entry.path);
-            let file_name = rel.to_string_lossy().to_string();
+            // Compute the manifest path with rsync trailing-slash semantics
+            let manifest_path = if !manifest_prefix.as_os_str().is_empty() {
+                manifest_prefix.join(&entry.relative_path)
+            } else {
+                entry.relative_path.clone()
+            };
+            let manifest_path_str = manifest_path.to_string_lossy().to_string();
 
             // Per-file progress
             let prog = FileProgress::start(
                 args.progress,
-                &file_name,
+                &manifest_path_str,
                 entry.size,
                 idx + 1,
                 files.len(),
             );
 
-            match prsync::transfer::sender::send_file(
+            // Build manifest with correct relative path for the receiver
+            let target_size = if effective_chunk > 0 { effective_chunk } else { args.effective_chunk_size(entry.size) };
+            let mut manifest = match prsync::transfer::proto::manifest::build_file_manifest(
+                &entry.path,
+                target_size,
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("prsync: error building manifest for {}: {e:#}", entry.path.display());
+                    continue;
+                }
+            };
+            manifest.path = manifest_path_str;
+
+            match prsync::transfer::sender::send_file_with_manifest(
                 &mut *transport,
                 &entry.path,
-                if effective_chunk > 0 { effective_chunk } else { args.effective_chunk_size(entry.size) },
+                target_size,
+                Some(manifest),
                 effective_compress,
                 effective_algo,
                 effective_level,
@@ -570,14 +630,14 @@ fn run_sender(args: &Args) -> ExitCode {
                             } else {
                                 "up-to-date"
                             },
-                            rel.display(),
+                            manifest_path.display(),
                             stats.total_chunks,
                             stats.missing_chunks,
                         );
                     }
                 }
                 Err(e) => {
-                    eprintln!("prsync: error sending {}: {e:#}", rel.display());
+                    eprintln!("prsync: error sending {}: {e:#}", manifest_path.display());
                 }
             }
         }
