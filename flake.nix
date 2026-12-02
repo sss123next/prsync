@@ -45,6 +45,7 @@
       # ── System libraries ───────────────────────────────────────
       buildDeps = with pkgs; [
         openssl           # ring / rustls
+        aws-lc            # system AWS-LC for aws-lc-sys (nixpkgs sets AWS_LC_SYS_USE_SYSTEM=1)
         pkg-config        # probe system libs
         zstd              # libzstd (for cargo build if linking dynamically)
         lz4               # liblz4
