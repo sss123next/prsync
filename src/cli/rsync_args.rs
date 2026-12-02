@@ -222,6 +222,16 @@ pub const RSYNC_OPTIONS: &[RsyncOption] = &[
     RsyncOption { short: None, long: "progress", arg_type: ArgType::Flag, description: "show progress during transfer" },
     RsyncOption { short: None, long: "log-file", arg_type: ArgType::Required("FILE"), description: "log what we're doing to the specified FILE" },
     RsyncOption { short: None, long: "log-file-format", arg_type: ArgType::Required("FMT"), description: "log updates using the specified FMT" },
+
+    // ── Additional common rsync flags ──────────────────────────
+    RsyncOption { short: Some('x'), long: "one-file-system", arg_type: ArgType::Flag, description: "don't cross filesystem boundaries" },
+    RsyncOption { short: Some('l'), long: "links", arg_type: ArgType::Flag, description: "copy symlinks as symlinks" },
+    RsyncOption { short: Some('p'), long: "perms", arg_type: ArgType::Flag, description: "preserve permissions" },
+    RsyncOption { short: Some('b'), long: "backup", arg_type: ArgType::Flag, description: "make backups (see --backup-dir)" },
+    RsyncOption { short: Some('W'), long: "whole-file", arg_type: ArgType::Flag, description: "copy files whole (without delta-xfer)" },
+    RsyncOption { short: Some('C'), long: "cvs-exclude", arg_type: ArgType::Flag, description: "auto-ignore files in the same way CVS does" },
+    RsyncOption { short: None, long: "existing", arg_type: ArgType::Flag, description: "skip creating new files on receiver" },
+    RsyncOption { short: None, long: "ignore-existing", arg_type: ArgType::Flag, description: "skip updating files that exist on receiver" },
 ];
 
 /// Build a short → option lookup map.
@@ -259,7 +269,7 @@ mod tests {
         assert!(map.contains_key(&'a'), "should have -a (archive)");
         assert!(map.contains_key(&'v'), "should have -v (verbose)");
         assert!(map.contains_key(&'z'), "should have -z (compress)");
-        assert_eq!(map.len(), 22, "should have 22 short options");
+        assert_eq!(map.len(), 28, "should have 28 short options");
     }
 
     #[test]
@@ -270,7 +280,7 @@ mod tests {
         assert!(map.contains_key("compress"), "should have --compress");
         assert!(map.contains_key("delete"), "should have --delete");
         assert!(map.contains_key("delete-excluded"), "should have --delete-excluded");
-        assert_eq!(map.len(), 47, "should have 47 long options");
+        assert_eq!(map.len(), 55, "should have 55 long options");
     }
 
     #[test]

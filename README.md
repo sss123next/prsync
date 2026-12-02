@@ -93,6 +93,61 @@ prsync --rsync-compat -av --delete ./project/ server:/project/
 
 ---
 
+## CLI design: rsync flag tolerance
+
+prsync has **two CLI personalities**:
+
+| Mode | Trigger | Philosophy |
+|------|---------|------------|
+| **Native** (default) | `prsync [FLAGS] SOURCE DEST` | High‑throughput defaults. Unknown rsync‑style short flags are **warned about and silently stripped**. |
+| **Rsync‑compat** | `prsync --rsync-compat …` or `prsync rsync://…` | Full rsync(1) syntax via rsync protocol 28–33. |
+
+### Native‑mode flag handling
+
+In native mode, prsync accepts a **core set** of rsync‑style short flags
+(`-a`, `-r`, `-v`, `-z`, `-t`, `-P`, `-n`, `-i`).
+Additional flags that rsync users commonly reach for (e.g. `-x`, `-S`, `-H`)
+are **not ignored silently** — instead the tool prints a warning and
+continues:
+
+```
+$ prsync -axPhSH ./src /dest
+prsync: warning: unsupported rsync flag(s) in native mode  -x  -h (use --human-readable)  -S  -H
+prsync: note: use --rsync-compat for full rsync compatibility, or check `prsync --help` for supported flags
+```
+
+This design lets users:
+
+- **Copy‑paste rsync command lines** and have them "mostly work" —
+  unsupported flags produce a clear diagnostic instead of a fatal error.
+- **Gradually adopt native mode** by removing flags that aren't needed
+  (prsync's defaults are already tuned for maximum throughput).
+- **Fall back to `--rsync-compat`** when they need the exact rsync semantics
+  of a flag that prsync does not implement (e.g. `--bwlimit`, `--rsh`).
+
+For full rsync syntax — including daemon protocol, remote shell selection,
+bandwidth limiting, and filter rules — use `--rsync-compat`.
+
+### Naming conventions for prsync‑specific options
+
+Options that are **specific to prsync** (not present in rsync) use
+**lowercase‑only long names** prefixed with `--`, avoiding conflicts with
+the rsync option namespace:
+
+| prsync option | rsync equivalent? | Why different |
+|---------------|-------------------|---------------|
+| `--par-streams` | — | prsync‑specific: parallel transport streams |
+| `--batch-buf` | — | prsync‑specific: frame‑encoding batch buffer |
+| `--quic` | — | prsync‑specific: QUIC transport |
+| `--compress-choice` | `--compress-choice` (rsync ≥3.5.0) | Same name, same semantics |
+| `--block-size` | `--block-size` | Same name (chunk size, not rsync's fixed‑block checksum) |
+
+Options that match a **known rsync flag** retain the rsync short flag where
+possible (`-a`, `-v`, `-z`, …).  Unsupported rsync short flags in native
+mode trigger a warning (see above) rather than an error.
+
+---
+
 ## Build from source
 
 ### Prerequisites

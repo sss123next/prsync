@@ -70,6 +70,18 @@ pub struct Args {
     #[arg(long)]
     pub stats: bool,
 
+    /// Handle sparse files efficiently (mapped from rsync -S)
+    #[arg(long, hide = true)]
+    pub sparse: bool,
+
+    /// Suppress non-error messages (mapped from rsync -q)
+    #[arg(long, hide = true)]
+    pub quiet: bool,
+
+    /// Skip based on checksum, not mod-time & size (mapped from rsync -c)
+    #[arg(long = "checksum-skip", hide = true)]
+    pub checksum_skip: bool,
+
     // ── Filter rules ───────────────────────────────────────────────
 
     /// Exclude files matching PATTERN

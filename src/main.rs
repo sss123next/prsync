@@ -23,13 +23,27 @@ fn main() -> ExitCode {
     // Install rustls crypto provider for QUIC/TLS
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let args = Args::parse();
+    // Collect raw args BEFORE clap parsing so we can:
+    // 1. Detect --rsync-compat before clap rejects unknown flags
+    // 2. Sanitize native-mode args to tolerate unsupported rsync flags
+    let raw_args: Vec<String> = std::env::args().collect();
 
-    // ── Rsync compat mode ───────────────────────────────────────
-    if args.rsync_compat || args.is_rsync_url() {
-        let raw_args: Vec<String> = std::env::args().collect();
-        return run_rsync_compat(&raw_args);
+    // ── Rsync compat mode (detected before clap) ───────────────
+    if raw_args.iter().any(|a| a == "--rsync-compat")
+        || raw_args.iter().any(|a| a.starts_with("rsync://"))
+    {
+        // Strip prsync-native flags before passing to the rsync-compat parser
+        let compat_args: Vec<String> = raw_args
+            .iter()
+            .filter(|a| *a != "--rsync-compat")
+            .cloned()
+            .collect();
+        return run_rsync_compat(&compat_args);
     }
+
+    // ── Native mode: tolerate unknown rsync short flags ────────
+    let sanitized = prsync::cli::sanitize_argv_for_native(&raw_args);
+    let args = Args::parse_from(&sanitized);
 
     // ── Daemon mode ─────────────────────────────────────────────
     if args.daemon {
@@ -997,7 +1011,7 @@ fn build_native_args(config: &prsync::cli::rsync_args::CompatConfig, sources: &[
         cli_args.push("--dry-run".to_string());
     }
     if config.checksum {
-        cli_args.push("--checksum".to_string());
+        cli_args.push("--checksum-skip".to_string());
     }
     if config.human_readable {
         cli_args.push("--human-readable".to_string());
