@@ -100,9 +100,23 @@ mod tests {
 
     #[test]
     fn test_default_interface() {
-        // Should at least find "lo" in container/sandbox environments
+        // Returns Some(iface) when a network interface exists (default route or lo),
+        // or None in truly isolated environments (nix build sandbox, some containers).
+        // Neither is a bug — just don't panic.
         let iface = default_interface();
-        assert!(iface.is_some(), "should find at least lo");
+        if iface.is_none() {
+            // In a fully isolated environment there may be no interfaces at all.
+            // Verify /sys/class/net is either absent or empty to confirm isolation.
+            let net_dir = std::path::Path::new("/sys/class/net");
+            if net_dir.exists() {
+                let has_entries = net_dir.read_dir()
+                    .map(|mut d| d.next().is_some())
+                    .unwrap_or(false);
+                if has_entries {
+                    panic!("default_interface() returned None but /sys/class/net has entries");
+                }
+            }
+        }
     }
 
     #[test]
