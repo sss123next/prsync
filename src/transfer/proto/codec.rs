@@ -11,6 +11,24 @@ use anyhow::{bail, Context, Result};
 
 use super::frame::{ChunkInfo, FileInfo, Frame, FrameTag};
 
+/// Read a complete length-prefixed frame from any reader.
+///
+/// Returns the full frame buffer (4-byte length prefix + tag + payload),
+/// suitable for passing to [`decode_frame`].
+pub fn read_frame(reader: &mut dyn std::io::Read) -> Result<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    reader
+        .read_exact(&mut len_buf)
+        .context("failed to read frame length")?;
+    let frame_len = u32::from_le_bytes(len_buf) as usize;
+    let mut frame_buf = vec![0u8; frame_len + 4];
+    frame_buf[..4].copy_from_slice(&len_buf);
+    reader
+        .read_exact(&mut frame_buf[4..])
+        .context("failed to read frame payload")?;
+    Ok(frame_buf)
+}
+
 /// Maximum frame payload size: 32 MiB.
 pub const MAX_FRAME_SIZE: u32 = 32 * 1024 * 1024;
 
@@ -131,6 +149,27 @@ fn encode_payload(buf: &mut Vec<u8>, frame: &Frame) -> Result<()> {
             buf.extend_from_slice(hash);
             buf.extend_from_slice(compressed_data);
         }
+        Frame::Negotiate {
+            version,
+            cpu_cores,
+            hash_xxh128_mbps,
+            hash_blake3_mbps,
+            compress_zstd_mbps,
+            decompress_zstd_mbps,
+            compress_lz4_mbps,
+            decompress_lz4_mbps,
+            link_speed_mbps,
+        } => {
+            buf.extend_from_slice(&version.to_le_bytes());
+            buf.extend_from_slice(&cpu_cores.to_le_bytes());
+            buf.extend_from_slice(&hash_xxh128_mbps.to_le_bytes());
+            buf.extend_from_slice(&hash_blake3_mbps.to_le_bytes());
+            buf.extend_from_slice(&compress_zstd_mbps.to_le_bytes());
+            buf.extend_from_slice(&decompress_zstd_mbps.to_le_bytes());
+            buf.extend_from_slice(&compress_lz4_mbps.to_le_bytes());
+            buf.extend_from_slice(&decompress_lz4_mbps.to_le_bytes());
+            buf.extend_from_slice(&link_speed_mbps.to_le_bytes());
+        }
     }
     Ok(())
 }
@@ -233,6 +272,28 @@ fn decode_payload(tag: FrameTag, data: &[u8]) -> Result<Frame> {
             let mut compressed_data = vec![0u8; remaining as usize];
             cursor.read_exact(&mut compressed_data)?;
             Ok(Frame::CompressedChunkData { offset, uncompressed_length, hash, compressed_data })
+        }
+        FrameTag::Negotiate => {
+            let version = read_u32(&mut cursor)?;
+            let cpu_cores = read_u32(&mut cursor)?;
+            let hash_xxh128_mbps = read_f64(&mut cursor)?;
+            let hash_blake3_mbps = read_f64(&mut cursor)?;
+            let compress_zstd_mbps = read_f64(&mut cursor)?;
+            let decompress_zstd_mbps = read_f64(&mut cursor)?;
+            let compress_lz4_mbps = read_f64(&mut cursor)?;
+            let decompress_lz4_mbps = read_f64(&mut cursor)?;
+            let link_speed_mbps = read_f64(&mut cursor)?;
+            Ok(Frame::Negotiate {
+                version,
+                cpu_cores,
+                hash_xxh128_mbps,
+                hash_blake3_mbps,
+                compress_zstd_mbps,
+                decompress_zstd_mbps,
+                compress_lz4_mbps,
+                decompress_lz4_mbps,
+                link_speed_mbps,
+            })
         }
     }
 }

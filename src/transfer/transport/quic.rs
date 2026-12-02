@@ -235,7 +235,18 @@ impl QuicTransport {
             .next()
             .with_context(|| format!("could not resolve {addr}"))?;
 
-        let rt = quic_runtime();
+        // ── Dedicated per-connection tokio runtime ──────────────
+        //
+        // Each QUIC transport gets its OWN single-worker runtime.
+        // This eliminates I/O worker contention when multiple
+        // connections run in parallel (the key insight from the
+        // dedicated-mode benchmark: 5 connections × 1 worker each
+        // saturates 16 physical cores at 11.63 Gbps).
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .context("failed to build dedicated QUIC runtime")?;
         let hostname = host.to_string();
 
         // ── Build custom rustls client config ──────────────────
@@ -316,7 +327,7 @@ impl QuicTransport {
             flush_threshold: cfg.flush_threshold,
             read_buf: Vec::with_capacity(READ_BATCH),
             read_pos: 0,
-            runtime: None,
+            runtime: Some(Arc::new(rt)),
             prof_write_us: 0,
             prof_write_calls: 0,
             prof_write_bytes: 0,
@@ -531,7 +542,16 @@ pub fn accept_quic(
         .next()
         .with_context(|| format!("could not resolve {addr}"))?;
 
-    let rt = quic_runtime();
+    // ── Dedicated per-connection tokio runtime ──────────────────
+    //
+    // Each accepted QUIC transport gets its own single-worker
+    // runtime, mirroring the client side and the dedicated-mode
+    // benchmark architecture.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .context("failed to build dedicated QUIC runtime")?;
     let cert_str = std::str::from_utf8(cert_pem)?;
     let key_str = std::str::from_utf8(key_pem)?;
 
@@ -596,7 +616,7 @@ pub fn accept_quic(
         flush_threshold: cfg.flush_threshold,
         read_buf: Vec::with_capacity(READ_BATCH),
         read_pos: 0,
-        runtime: None,
+        runtime: Some(Arc::new(rt)),
         prof_write_us: 0,
         prof_write_calls: 0,
         prof_write_bytes: 0,

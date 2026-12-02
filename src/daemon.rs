@@ -142,67 +142,162 @@ fn handle_connection(
     }
 
     // Otherwise, treat as prsync native protocol.
-    // We already read the first 5 bytes of what should be a Hello frame.
-    // Construct the full frame by reading the remaining payload.
-    // The 5 bytes we have are: 4 bytes length (little-endian) + 1 byte tag.
+    // We already read the first 5 bytes of what should be a Hello frame
+    // (or a Negotiate frame).
     let frame_len = u32::from_le_bytes([
         peek_buf[0], peek_buf[1], peek_buf[2], peek_buf[3],
     ]) as usize;
     let tag = peek_buf[4];
 
-    // Verify it's a Hello frame
-    if tag != 0x01 {
-        send_error_frame(transport, 1, &format!(
-            "expected Hello frame (tag 0x01), got tag {:#04x}", tag
-        ))?;
-        anyhow::bail!("expected Hello frame, got tag {:#04x}", tag);
-    }
+    // ── Handle Negotiate frame (auto-negotiation) ──────────────
+    let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
 
-    // Read the remaining frame payload
-    let payload_len = if frame_len >= 1 { frame_len - 1 } else { 0 };
-    let mut payload = vec![0u8; payload_len];
-    if payload_len > 0 {
-        transport
-            .read_exact(&mut payload)
-            .context("failed to read Hello frame payload")?;
-    }
-
-    // Reconstruct the full frame for decode_frame
-    let mut full_frame = Vec::with_capacity(5 + payload_len);
-    full_frame.extend_from_slice(&peek_buf[..5]);
-    full_frame.extend_from_slice(&payload);
-
-    let (hello_frame, _) = decode_frame(&full_frame)
-        .context("failed to decode Hello frame")?;
-
-    let (version, capabilities) = match hello_frame {
-        Frame::Hello { version, capabilities } => (version, capabilities),
-        other => {
-            send_error_frame(transport, 1, &format!("expected Hello, got {other}"))?;
-            anyhow::bail!("expected Hello, got {other}");
+    if tag == 0x13 {
+        // Read remaining Negotiate payload
+        let payload_len = if frame_len >= 1 { frame_len - 1 } else { 0 };
+        let mut payload = vec![0u8; payload_len];
+        if payload_len > 0 {
+            transport
+                .read_exact(&mut payload)
+                .context("failed to read Negotiate frame payload")?;
         }
-    };
 
-    if args.verbose {
+        // Reconstruct full Negotiate frame and decode it directly
+        // (we already have the first 5 bytes + remaining payload).
+        let mut already_read = Vec::with_capacity(5 + payload_len);
+        already_read.extend_from_slice(&peek_buf[..5]);
+        already_read.extend_from_slice(&payload);
+
+        let (nego_frame, _) = decode_frame(&already_read)
+            .context("failed to decode Negotiate frame")?;
+        let remote = prsync::transfer::negotiate::parse_negotiate_frame(&nego_frame)
+            .context("expected Negotiate frame")?;
+
+        // Run local benchmarks and respond
+        let local = prsync::transfer::negotiate::run_cpu_benchmarks();
+        let peer_addr = transport.peer_ident();
+        let link = prsync::transfer::negotiate::detect_link_speed(&peer_addr, args.target_speed);
+
+        if args.verbose {
+            eprintln!(
+                "prsync: negotiate: peer {} cores, xxh128 {} MB/s — local {} cores",
+                remote.cpu_cores,
+                remote.hash_xxh128_mbps as u64,
+                local.cpu_cores,
+            );
+        }
+
+        // Send our Negotiate frame back
+        let resp_frame = prsync::transfer::negotiate::build_negotiate_frame(&local, &link);
+        let resp_encoded = encode_frame(&resp_frame)?;
+        transport.write_all(&resp_encoded)?;
+        transport.flush()?;
+
+        let settings = prsync::transfer::negotiate::negotiate(&local, &remote, &link, args);
+
         eprintln!(
-            "prsync: peer {} v{}, capabilities: {:?}",
-            transport.peer_ident(),
-            version,
-            capabilities
+            "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
+            settings.parallel,
+            settings.compress,
+            settings.compress_algo,
+            settings.compress_level,
+            settings.hash_algo,
+            settings.chunk_target,
         );
+        negotiated = Some(settings);
+
+        // After negotiation, expect Hello frame next
+        let mut hello_peek = [0u8; 5];
+        transport
+            .read_exact(&mut hello_peek)
+            .context("failed to read Hello frame length after negotiate")?;
+        let hello_len = u32::from_le_bytes([
+            hello_peek[0], hello_peek[1], hello_peek[2], hello_peek[3],
+        ]) as usize;
+        let hello_tag = hello_peek[4];
+        if hello_tag != 0x01 {
+            send_error_frame(transport, 1, &format!(
+                "expected Hello after Negotiate, got tag {:#04x}", hello_tag
+            ))?;
+            anyhow::bail!("expected Hello after Negotiate, got tag {:#04x}", hello_tag);
+        }
+        let hello_plen = if hello_len >= 1 { hello_len - 1 } else { 0 };
+        let mut hello_payload = vec![0u8; hello_plen];
+        if hello_plen > 0 {
+            transport
+                .read_exact(&mut hello_payload)
+                .context("failed to read Hello frame payload")?;
+        }
+        let mut hello_full = Vec::with_capacity(5 + hello_plen);
+        hello_full.extend_from_slice(&hello_peek[..5]);
+        hello_full.extend_from_slice(&hello_payload);
+        let (hello_frame, _) = decode_frame(&hello_full)
+            .context("failed to decode Hello frame after negotiate")?;
+        let (version, capabilities) = match hello_frame {
+            Frame::Hello { version, capabilities } => (version, capabilities),
+            _ => {
+                anyhow::bail!("expected Hello frame after Negotiate");
+            }
+        };
+        if args.verbose {
+            eprintln!(
+                "prsync: peer {} v{}, capabilities: {:?}",
+                transport.peer_ident(),
+                version,
+                capabilities
+            );
+        }
+    } else if tag == 0x01 {
+        // Hello frame (no negotiation)
+        let payload_len = if frame_len >= 1 { frame_len - 1 } else { 0 };
+        let mut payload = vec![0u8; payload_len];
+        if payload_len > 0 {
+            transport
+                .read_exact(&mut payload)
+                .context("failed to read Hello frame payload")?;
+        }
+
+        let mut full_frame = Vec::with_capacity(5 + payload_len);
+        full_frame.extend_from_slice(&peek_buf[..5]);
+        full_frame.extend_from_slice(&payload);
+
+        let (hello_frame, _) = decode_frame(&full_frame)
+            .context("failed to decode Hello frame")?;
+
+        let (version, capabilities) = match hello_frame {
+            Frame::Hello { version, capabilities } => (version, capabilities),
+            other => {
+                send_error_frame(transport, 1, &format!("expected Hello, got {other}"))?;
+                anyhow::bail!("expected Hello, got {other}");
+            }
+        };
+
+        if args.verbose {
+            eprintln!(
+                "prsync: peer {} v{}, capabilities: {:?}",
+                transport.peer_ident(),
+                version,
+                capabilities
+            );
+        }
+    } else {
+        send_error_frame(transport, 1, &format!(
+            "expected Hello (0x01) or Negotiate (0x13), got tag {:#04x}", tag
+        ))?;
+        anyhow::bail!("expected Hello or Negotiate, got tag {:#04x}", tag);
     }
 
-    // Send Hello response
+    // Send Hello response (always, even after negotiation)
     let hello_resp = Frame::Hello {
         version: 1,
-        capabilities: vec!["native-v1".to_string()],
+        capabilities: vec!["native-v1".to_string(), "negotiate".to_string()],
     };
     let encoded = encode_frame(&hello_resp)?;
     transport.write_all(&encoded)?;
     transport.flush()?;
 
-    // Process native prsync protocol
-    handle_prsync_files(transport, args)
+    // Process native prsync protocol with negotiated settings
+    handle_prsync_files(transport, args, negotiated.as_ref())
 }
 
 /// Handle an rsync client connection — respond with rsync daemon greeting.
@@ -267,7 +362,24 @@ fn handle_rsync_connection(
 fn handle_prsync_files(
     transport: &mut dyn Transport,
     args: &Args,
+    negotiated: Option<&prsync::transfer::negotiate::NegotiatedSettings>,
 ) -> Result<()> {
+    // Resolve effective settings: negotiated overrides explicit args
+    let effective_compress = negotiated
+        .map(|s| s.compress)
+        .unwrap_or_else(|| args.compress);
+
+    let effective_algo = negotiated
+        .and_then(|s| prsync::compress::CompressionAlgo::from_str(&s.compress_algo))
+        .unwrap_or_else(|| {
+            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+                .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
+        });
+
+    let effective_level = negotiated
+        .map(|s| s.compress_level)
+        .unwrap_or(args.compress_level);
+
     // Create destination root directory
     let dest_root = PathBuf::from(args.dest());
     if !dest_root.exists() {
@@ -320,10 +432,9 @@ fn handle_prsync_files(
                     transport,
                     &dest_path,
                     &info,
-                    args.compress,
-                    prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
-                        .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
-                    args.compress_level,
+                    effective_compress,
+                    effective_algo,
+                    effective_level,
                 )?;
             }
             Frame::Error { code, message } => {

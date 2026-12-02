@@ -31,6 +31,8 @@ pub enum FrameTag {
     EndOfTree = 0x11,
     /// Chunk data compressed with zstd/lz4.
     CompressedChunkData = 0x12,
+    /// Auto-negotiation: CPU benchmarks + capabilities + link speed.
+    Negotiate = 0x13,
 }
 
 impl FrameTag {
@@ -56,6 +58,7 @@ impl FrameTag {
             0x10 => Some(Self::Delete),
             0x11 => Some(Self::EndOfTree),
             0x12 => Some(Self::CompressedChunkData),
+            0x13 => Some(Self::Negotiate),
             _ => None,
         }
     }
@@ -179,6 +182,27 @@ pub enum Frame {
         /// Compressed chunk payload.
         compressed_data: Vec<u8>,
     },
+    /// Auto-negotiation payload (↔).
+    Negotiate {
+        /// Protocol version.
+        version: u32,
+        /// Available CPU cores.
+        cpu_cores: u32,
+        /// xxh128 hash throughput (MB/s).
+        hash_xxh128_mbps: f64,
+        /// blake3 hash throughput (MB/s).
+        hash_blake3_mbps: f64,
+        /// zstd -1 compress throughput (MB/s).
+        compress_zstd_mbps: f64,
+        /// zstd -1 decompress throughput (MB/s).
+        decompress_zstd_mbps: f64,
+        /// lz4 compress throughput (MB/s).
+        compress_lz4_mbps: f64,
+        /// lz4 decompress throughput (MB/s).
+        decompress_lz4_mbps: f64,
+        /// Detected (or user-specified) link speed (Mbps).
+        link_speed_mbps: f64,
+    },
 }
 
 impl Frame {
@@ -204,6 +228,7 @@ impl Frame {
             Self::Delete { .. } => FrameTag::Delete,
             Self::EndOfTree => FrameTag::EndOfTree,
             Self::CompressedChunkData { .. } => FrameTag::CompressedChunkData,
+            Self::Negotiate { .. } => FrameTag::Negotiate,
         }
     }
 
@@ -229,6 +254,7 @@ impl Frame {
             Self::Delete { .. } => "Delete",
             Self::EndOfTree => "EndOfTree",
             Self::CompressedChunkData { .. } => "CompressedChunkData",
+            Self::Negotiate { .. } => "Negotiate",
         }
     }
 }

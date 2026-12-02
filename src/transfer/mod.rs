@@ -11,3 +11,5 @@ pub mod transport;
 
 pub mod checkpoint;
 pub mod workpool;
+
+pub mod negotiate;

@@ -305,10 +305,68 @@ fn run_sender(args: &Args) -> ExitCode {
         eprintln!("prsync: connected to {}:{}", _host, port);
     }
 
+    // ── Auto-negotiation (when --parallel=0) ─────────────────────
+    let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
+    if args.parallel == 0 {
+        let connect_addr = format!("{_host}:{port}");
+        match prsync::transfer::negotiate::negotiate_initiate(
+            &mut *transport,
+            args,
+            &connect_addr,
+        ) {
+            Ok(settings) => {
+                eprintln!(
+                    "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
+                    settings.parallel,
+                    settings.compress,
+                    settings.compress_algo,
+                    settings.compress_level,
+                    settings.hash_algo,
+                    settings.chunk_target,
+                );
+                negotiated = Some(settings);
+            }
+            Err(e) => {
+                eprintln!("prsync: negotiation failed (using defaults): {e:#}");
+            }
+        }
+    } else if args.verbose {
+        eprintln!("prsync: negotiation skipped (--parallel={})", args.parallel);
+    }
+
+    // Resolve effective settings: negotiated overrides explicit args
+    let effective_compress = negotiated
+        .as_ref()
+        .map(|s| s.compress)
+        .unwrap_or_else(|| args.effective_compress());
+
+    let effective_algo = negotiated
+        .as_ref()
+        .and_then(|s| prsync::compress::CompressionAlgo::from_str(&s.compress_algo))
+        .unwrap_or_else(|| {
+            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+                .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
+        });
+
+    let effective_level = negotiated
+        .as_ref()
+        .map(|s| s.compress_level)
+        .unwrap_or(args.compress_level);
+
+    let effective_chunk = negotiated
+        .as_ref()
+        .map(|s| s.chunk_target)
+        .unwrap_or(0u64); // 0 = use args.effective_chunk_size
+
+    let effective_checksum = negotiated
+        .as_ref()
+        .map(|s| s.hash_algo.clone())
+        .unwrap_or_else(|| args.checksum.clone());
+
     // Send Hello
     let hello = prsync::transfer::proto::frame::Frame::Hello {
         version: 1,
-        capabilities: vec!["native-v1".to_string()],
+        capabilities: vec!["native-v1".to_string(), "negotiate".to_string()],
     };
     let hello_encoded =
         prsync::transfer::proto::codec::encode_frame(&hello).expect("encode hello");
@@ -345,11 +403,10 @@ fn run_sender(args: &Args) -> ExitCode {
             match prsync::transfer::sender::send_file(
                 &mut *transport,
                 &entry.path,
-                args.effective_chunk_size(entry.size),
-                args.effective_compress(),
-                prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
-                    .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
-                args.compress_level,
+                if effective_chunk > 0 { effective_chunk } else { args.effective_chunk_size(entry.size) },
+                effective_compress,
+                effective_algo,
+                effective_level,
             ) {
                 Ok(stats) => {
                     total_stats.total_chunks += stats.total_chunks;
@@ -385,20 +442,23 @@ fn run_sender(args: &Args) -> ExitCode {
         transport.flush().expect("flush EOT");
     } else {
         // Single file push
-        let target_size = args.effective_chunk_size(
-            std::fs::metadata(&local_source)
-                .map(|m| m.len())
-                .unwrap_or(0),
-        );
+        let target_size = if effective_chunk > 0 {
+            effective_chunk
+        } else {
+            args.effective_chunk_size(
+                std::fs::metadata(&local_source)
+                    .map(|m| m.len())
+                    .unwrap_or(0),
+            )
+        };
 
         match prsync::transfer::sender::send_file(
             &mut *transport,
             &local_source,
             target_size,
-            args.effective_compress(),
-            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
-                .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
-            args.compress_level,
+            effective_compress,
+            effective_algo,
+            effective_level,
         ) {
             Ok(stats) => {
                 total_stats = stats;
@@ -482,20 +542,89 @@ fn run_receiver(args: &Args) -> ExitCode {
         eprintln!("prsync: connected to {}:{}", _host, port);
     }
 
-    // Receive Hello
-    let hello_buf = read_frame(&mut *transport).expect("read hello");
-    let (hello_frame, _) =
-        prsync::transfer::proto::codec::decode_frame(&hello_buf).expect("decode hello");
-    if args.verbose {
-        eprintln!(
-            "prsync: peer {} v{}",
-            hello_frame.name(),
-            match &hello_frame {
-                prsync::transfer::proto::frame::Frame::Hello { version, .. } => *version,
-                _ => 0,
+    // ── Read first frame: could be Negotiate or Hello ──────────
+    let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
+
+    let first_buf = read_frame(&mut *transport).expect("read first frame");
+    let (first_frame, _) =
+        prsync::transfer::proto::codec::decode_frame(&first_buf).expect("decode first frame");
+
+    match &first_frame {
+        prsync::transfer::proto::frame::Frame::Negotiate { .. } => {
+            // Peer wants negotiation
+            let peer_addr = format!("{_host}:{port}");
+            match prsync::transfer::negotiate::negotiate_respond(
+                &mut *transport,
+                args,
+                &peer_addr,
+            ) {
+                Ok(settings) => {
+                    eprintln!(
+                        "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
+                        settings.parallel,
+                        settings.compress,
+                        settings.compress_algo,
+                        settings.compress_level,
+                        settings.hash_algo,
+                        settings.chunk_target,
+                    );
+                    negotiated = Some(settings);
+                }
+                Err(e) => {
+                    eprintln!("prsync: negotiation failed (using defaults): {e:#}");
+                }
             }
-        );
+
+            // After negotiation, expect Hello
+            let hello_buf = read_frame(&mut *transport).expect("read hello after negotiate");
+            let (hello_frame, _) =
+                prsync::transfer::proto::codec::decode_frame(&hello_buf).expect("decode hello");
+            if args.verbose {
+                eprintln!(
+                    "prsync: peer {} v{}",
+                    hello_frame.name(),
+                    match &hello_frame {
+                        prsync::transfer::proto::frame::Frame::Hello { version, .. } => *version,
+                        _ => 0,
+                    }
+                );
+            }
+        }
+        prsync::transfer::proto::frame::Frame::Hello { version, .. } => {
+            if args.verbose {
+                eprintln!("prsync: peer Hello v{} (no negotiation)", version);
+            }
+        }
+        other => {
+            eprintln!("prsync: expected Hello or Negotiate, got: {other}");
+            transport.close().ok();
+            return ExitCode::FAILURE;
+        }
     }
+
+    // Resolve effective settings: negotiated overrides explicit args
+    let effective_compress = negotiated
+        .as_ref()
+        .map(|s| s.compress)
+        .unwrap_or_else(|| args.effective_compress());
+
+    let effective_algo = negotiated
+        .as_ref()
+        .and_then(|s| prsync::compress::CompressionAlgo::from_str(&s.compress_algo))
+        .unwrap_or_else(|| {
+            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+                .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
+        });
+
+    let effective_level = negotiated
+        .as_ref()
+        .map(|s| s.compress_level)
+        .unwrap_or(args.compress_level);
+
+    let effective_chunk = negotiated
+        .as_ref()
+        .map(|s| s.chunk_target)
+        .unwrap_or(0u64);
 
     // Create parent directory
     if let Some(parent) = local_dest.parent() {
@@ -547,10 +676,9 @@ fn run_receiver(args: &Args) -> ExitCode {
                     &mut *transport,
                     &dest_path,
                     &info,
-                    args.effective_compress(),
-                    prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
-                        .unwrap_or(prsync::compress::CompressionAlgo::Lz4),
-                    args.compress_level,
+                    effective_compress,
+                    effective_algo,
+                    effective_level,
                 ) {
                     Ok(stats) => {
                         total_stats.total_chunks += stats.total_chunks;
