@@ -35,6 +35,10 @@ pub enum FrameTag {
     Negotiate = 0x13,
     /// Hard link reference.
     HardLink = 0x14,
+    /// Batch file list (sender → receiver): all manifests at once.
+    BatchFileList = 0x15,
+    /// Batch response (receiver → sender): per-file Complete or ChunkRequest.
+    BatchFileResponse = 0x16,
 }
 
 impl FrameTag {
@@ -62,6 +66,8 @@ impl FrameTag {
             0x12 => Some(Self::CompressedChunkData),
             0x13 => Some(Self::Negotiate),
             0x14 => Some(Self::HardLink),
+            0x15 => Some(Self::BatchFileList),
+            0x16 => Some(Self::BatchFileResponse),
             _ => None,
         }
     }
@@ -109,6 +115,19 @@ pub struct FileInfo {
     /// Populated when the sender uses `-X`/`--xattrs`; the receiver
     /// applies these after the file content is written.
     pub xattrs: Vec<(String, Vec<u8>)>,
+}
+
+/// A single entry in a [`BatchFileResponse`].
+///
+/// For each file in the batch, the receiver responds with either
+/// `Complete` (all chunks already present) or `ChunkRequest` (list
+/// of needed chunk hashes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchEntry {
+    /// File is already complete on the receiver side.
+    Complete { status: u32 },
+    /// Receiver needs these chunk hashes.
+    ChunkRequest { chunk_hashes: Vec<[u8; 16]> },
 }
 
 /// Wire protocol frame — all types.
@@ -223,6 +242,14 @@ pub enum Frame {
         /// Detected (or user-specified) link speed (Mbps).
         link_speed_mbps: f64,
     },
+    /// Batch file list: all manifests at once (sender → receiver).
+    BatchFileList {
+        files: Vec<FileInfo>,
+    },
+    /// Batch response: per-file Complete or ChunkRequest (receiver → sender).
+    BatchFileResponse {
+        results: Vec<BatchEntry>,
+    },
 }
 
 impl Frame {
@@ -250,6 +277,8 @@ impl Frame {
             Self::EndOfTree => FrameTag::EndOfTree,
             Self::CompressedChunkData { .. } => FrameTag::CompressedChunkData,
             Self::Negotiate { .. } => FrameTag::Negotiate,
+            Self::BatchFileList { .. } => FrameTag::BatchFileList,
+            Self::BatchFileResponse { .. } => FrameTag::BatchFileResponse,
         }
     }
 
@@ -277,6 +306,8 @@ impl Frame {
             Self::EndOfTree => "EndOfTree",
             Self::CompressedChunkData { .. } => "CompressedChunkData",
             Self::Negotiate { .. } => "Negotiate",
+            Self::BatchFileList { .. } => "BatchFileList",
+            Self::BatchFileResponse { .. } => "BatchFileResponse",
         }
     }
 }

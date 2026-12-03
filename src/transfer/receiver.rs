@@ -54,32 +54,38 @@ pub fn receive_file(
         }
     };
 
-    receive_file_from_manifest(transport, dest, &manifest, compress, compress_algo, compress_level, progress)
+    receive_file_from_manifest(transport, dest, &manifest, compress, compress_algo, compress_level, progress, false)
 }
 
-/// Receive a file given a pre-decoded manifest.
-///
-/// This is used by the daemon (which receives the manifest directly
-/// from the frame stream) and by the pull-mode client.
-///
-/// # Resumability
-///
-/// If the destination file already exists (even if partially),
-/// the receiver scans existing data to find fully-received chunks
-/// and requests only the truly missing ones from the sender.
-pub fn receive_file_from_manifest(
-    transport: &mut dyn Transport,
-    dest: &Path,
-    manifest: &FileInfo,
-    compress: bool,
-    compress_algo: CompressionAlgo,
-    compress_level: u8,
-    progress: Option<&FileProgress>,
-) -> Result<SyncStats> {
-    let full_dest = dest.to_path_buf();
+/// Outcome of planning a file receive — used both by the per-file
+/// path and the batch protocol path.
+pub struct ReceivePlan {
+    /// Hashes of chunks that exist on the receiver's local disk.
+    pub locally_present: Vec<[u8; 16]>,
+    /// Hashes of chunks carried inline in the manifest.
+    pub inline_hashes: std::collections::HashSet<[u8; 16]>,
+    /// Hashes to request from the sender (excludes inline).
+    pub request_hashes: Vec<[u8; 16]>,
+    /// Total chunk count from the manifest.
+    pub total_chunks: usize,
+}
 
-    // Determine which chunks are missing by inspecting local state
-    let (missing_hashes, _received_count) = if full_dest.exists() {
+impl ReceivePlan {
+    /// True if every chunk is already satisfied (local or inline).
+    pub fn all_present(&self) -> bool {
+        self.request_hashes.is_empty()
+    }
+}
+
+/// Compute what's needed for a file receive without sending any
+/// frames or doing any I/O (except stat).  Used by both the normal
+/// per-file path and the batch protocol path.
+pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan> {
+    let full_dest = dest.to_path_buf();
+    let total_chunks = manifest.chunks.len();
+
+    // ── Determine which chunks are missing locally ──────────────
+    let (all_missing_hashes, _received_count) = if full_dest.exists() {
         let meta = full_dest
             .metadata()
             .with_context(|| format!("failed to stat: {}", full_dest.display()))?;
@@ -94,20 +100,18 @@ pub fn receive_file_from_manifest(
             let n_missing = missing.len();
             (missing, manifest.chunks.len() - n_missing)
         } else if should_resume(local_len, manifest.size) {
-            // Partial file — verify checkpoint (if exists) then scan
+            // Partial file — verify checkpoint then scan
             if let Ok(Some(cp)) = super::checkpoint::load_checkpoint(&full_dest) {
                 if !super::checkpoint::verify_checkpoint(&full_dest, &cp) {
-                    // Checkpoint mismatch — ignore partial file, start fresh
                     let _all: Vec<_> = manifest.chunks.iter().map(|c| c.hash).collect();
-                    return Err(anyhow::anyhow!(
+                    anyhow::bail!(
                         "checkpoint mismatch for {}, size {} vs expected {}",
                         full_dest.display(),
                         local_len,
                         cp.file_size,
-                    ));
+                    );
                 }
             }
-            // Scan existing data for already-received chunks
             let received =
                 find_received_chunks(&full_dest, &manifest.chunks)
                     .with_context(|| format!("resume scan failed: {}", full_dest.display()))?;
@@ -121,32 +125,70 @@ pub fn receive_file_from_manifest(
                 .collect();
             (missing, received.len())
         } else {
-            // Partial file too small to justify resume — all chunks needed
             let all: Vec<_> = manifest.chunks.iter().map(|c| c.hash).collect();
             (all, 0)
         }
     } else {
-        // File doesn't exist — all chunks missing
         let all: Vec<_> = manifest.chunks.iter().map(|c| c.hash).collect();
         (all, 0)
     };
 
-    // ── Inline data handling ────────────────────────────────────
-    //
-    // Chunks that carry inline data in the manifest are already
-    // present — exclude them from the request and write them now.
+    // ── Separate inline data ───────────────────────────────────
     let inline_hashes: std::collections::HashSet<[u8; 16]> = manifest
         .chunks
         .iter()
         .filter_map(|c| c.data.as_ref().map(|_| c.hash))
         .collect();
 
-    let request_hashes: Vec<_> = missing_hashes
+    let request_hashes: Vec<_> = all_missing_hashes
         .iter()
         .filter(|&h| !inline_hashes.contains(h))
         .copied()
         .collect();
 
+    let locally_present: Vec<_> = manifest
+        .chunks
+        .iter()
+        .map(|c| c.hash)
+        .filter(|h| !all_missing_hashes.contains(h) || inline_hashes.contains(h))
+        .collect();
+
+    Ok(ReceivePlan {
+        locally_present,
+        inline_hashes,
+        request_hashes,
+        total_chunks,
+    })
+}
+
+/// Receive a file given a pre-decoded manifest.
+///
+/// When `batch_mode` is `true`, the initial ChunkRequest (or early
+/// Complete for already-present data) is *not* sent — the caller
+/// already included it in a [`Frame::BatchFileResponse`].  The final
+/// Complete is still sent after all chunks are received.
+///
+/// # Resumability
+///
+/// If the destination file already exists (even if partially),
+/// the receiver scans existing data to find fully-received chunks
+/// and requests only the truly missing ones from the sender.
+pub fn receive_file_from_manifest(
+    transport: &mut dyn Transport,
+    dest: &Path,
+    manifest: &FileInfo,
+    compress: bool,
+    compress_algo: CompressionAlgo,
+    compress_level: u8,
+    progress: Option<&FileProgress>,
+    batch_mode: bool,
+) -> Result<SyncStats> {
+    let full_dest = dest.to_path_buf();
+
+    // ── Plan: compute what's missing ────────────────────────────
+    let plan = compute_file_plan(&full_dest, manifest)?;
+    let missing_hashes = plan.request_hashes; // hashes we still need from sender
+    let inline_hashes = plan.inline_hashes;
     let has_inline_data = !inline_hashes.is_empty();
 
     // Create parent directories (needed regardless of inline data)
@@ -192,13 +234,15 @@ pub fn receive_file_from_manifest(
         }
         // Writer is dropped here, flushing/closing the file
 
-        // If all chunks are satisfied (either locally or via inline data),
-        // send Complete and return — no separate ChunkRequest needed.
-        if request_hashes.is_empty() {
-            let complete = Frame::Complete { status: 0 };
-            let encoded = encode_frame(&complete)?;
-            transport.write_all(&encoded)?;
-            transport.flush()?;
+        // If all chunks are satisfied (locally + inline), we're done.
+        if missing_hashes.is_empty() {
+            if !batch_mode {
+                // Non-batch: send Complete to acknowledge
+                let complete = Frame::Complete { status: 0 };
+                let encoded = encode_frame(&complete)?;
+                transport.write_all(&encoded)?;
+                transport.flush()?;
+            } // else: batch mode — Complete was already in BatchFileResponse
 
             return Ok(SyncStats {
                 total_chunks: manifest.chunks.len(),
@@ -208,25 +252,46 @@ pub fn receive_file_from_manifest(
             });
         }
         // Some chunks still need to be transferred — fall through
-        // to the normal ChunkRequest path below.  The file is already
-        // open and partially written.
+        // to the normal chunk-receive path below.
     }
 
-    // Send ChunkRequest with hashes of chunks we actually need
-    let request_frame = Frame::ChunkRequest {
-        chunk_hashes: request_hashes,
-    };
-    let encoded = encode_frame(&request_frame)?;
-    transport.write_all(&encoded)?;
-    transport.flush()?;
-
-    if missing_hashes.is_empty() {
-        // All chunks already present — nothing to transfer
-        let complete = Frame::Complete { status: 0 };
-        let encoded = encode_frame(&complete)?;
+    // ── Send request (skipped in batch mode — already in response) ─
+    if !batch_mode {
+        let request_frame = Frame::ChunkRequest {
+            chunk_hashes: missing_hashes.clone(),
+        };
+        let encoded = encode_frame(&request_frame)?;
         transport.write_all(&encoded)?;
         transport.flush()?;
 
+        if missing_hashes.is_empty() {
+            // All chunks already present — nothing to transfer
+            let complete = Frame::Complete { status: 0 };
+            let encoded = encode_frame(&complete)?;
+            transport.write_all(&encoded)?;
+            transport.flush()?;
+
+            return Ok(SyncStats {
+                total_chunks: manifest.chunks.len(),
+                missing_chunks: 0,
+                bytes_sent: 0,
+                total_bytes: manifest.size,
+            });
+        }
+    } else if missing_hashes.is_empty() {
+        // Batch mode, all present — nothing to do.
+        // However, for 0-byte files (no chunks) that don't exist
+        // on disk, create the empty file.
+        if full_dest.is_dir() {
+            // Should not happen, but skip to avoid errors
+        } else if !full_dest.exists() && manifest.size == 0 {
+            if let Some(parent) = full_dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create dir: {}", parent.display()))?;
+            }
+            std::fs::write(&full_dest, &[])
+                .with_context(|| format!("failed to create empty file: {}", full_dest.display()))?;
+        }
         return Ok(SyncStats {
             total_chunks: manifest.chunks.len(),
             missing_chunks: 0,

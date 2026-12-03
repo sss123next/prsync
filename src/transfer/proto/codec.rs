@@ -9,7 +9,7 @@ use std::io::Read;
 
 use anyhow::{bail, Context, Result};
 
-use super::frame::{ChunkInfo, FileInfo, Frame, FrameTag};
+use super::frame::{BatchEntry, ChunkInfo, FileInfo, Frame, FrameTag};
 
 /// Read a complete length-prefixed frame from any reader.
 ///
@@ -174,6 +174,33 @@ fn encode_payload(buf: &mut Vec<u8>, frame: &Frame) -> Result<()> {
             buf.extend_from_slice(&decompress_lz4_mbps.to_le_bytes());
             buf.extend_from_slice(&link_speed_mbps.to_le_bytes());
         }
+        Frame::BatchFileList { files } => {
+            let count = files.len() as u32;
+            buf.extend_from_slice(&count.to_le_bytes());
+            for file in files {
+                encode_file_info(buf, file);
+            }
+        }
+        Frame::BatchFileResponse { results } => {
+            let count = results.len() as u32;
+            buf.extend_from_slice(&count.to_le_bytes());
+            for result in results {
+                match result {
+                    BatchEntry::Complete { status } => {
+                        buf.push(0u8);
+                        buf.extend_from_slice(&status.to_le_bytes());
+                    }
+                    BatchEntry::ChunkRequest { chunk_hashes } => {
+                        buf.push(1u8);
+                        let hcount = chunk_hashes.len() as u32;
+                        buf.extend_from_slice(&hcount.to_le_bytes());
+                        for hash in chunk_hashes {
+                            buf.extend_from_slice(hash);
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -304,6 +331,39 @@ fn decode_payload(tag: FrameTag, data: &[u8]) -> Result<Frame> {
                 link_speed_mbps,
             })
         }
+        FrameTag::BatchFileList => {
+            let count = read_u32(&mut cursor)? as usize;
+            let mut files = Vec::with_capacity(count);
+            for _ in 0..count {
+                files.push(decode_file_info(&mut cursor)?);
+            }
+            Ok(Frame::BatchFileList { files })
+        }
+        FrameTag::BatchFileResponse => {
+            let count = read_u32(&mut cursor)? as usize;
+            let mut results = Vec::with_capacity(count);
+            for _ in 0..count {
+                let entry_tag = read_u8(&mut cursor)?;
+                match entry_tag {
+                    0 => {
+                        let status = read_u32(&mut cursor)?;
+                        results.push(BatchEntry::Complete { status });
+                    }
+                    1 => {
+                        let hcount = read_u32(&mut cursor)? as usize;
+                        let mut chunk_hashes = Vec::with_capacity(hcount);
+                        for _ in 0..hcount {
+                            let mut hash = [0u8; 16];
+                            cursor.read_exact(&mut hash)?;
+                            chunk_hashes.push(hash);
+                        }
+                        results.push(BatchEntry::ChunkRequest { chunk_hashes });
+                    }
+                    _ => bail!("invalid BatchEntry tag: {entry_tag}"),
+                }
+            }
+            Ok(Frame::BatchFileResponse { results })
+        }
     }
 }
 
@@ -350,15 +410,18 @@ fn encode_file_info(buf: &mut Vec<u8>, info: &FileInfo) {
         buf.extend_from_slice(value);
     }
 
-    // ── Inline data trailer (after xattrs, backward compatible) ──
+    // ── Inline data trailer (after xattrs) ──────────────────────
     //
     // Chunks with inline data store their content here rather than
-    // in the per-chunk section.  Old decoders stop after xattrs and
-    // never read this trailer.  New decoders check for it and apply
-    // the embedded data back to the corresponding chunks.
+    // in the per-chunk section.  The present flag is ALWAYS written
+    // (0 = no inline data, 1 = inline data follows) so the decoder
+    // can unambiguously find the next file in batch mode without
+    // guessing from cursor position.
     let inline_chunks: Vec<_> = info.chunks.iter().filter(|c| c.data.is_some()).collect();
-    if !inline_chunks.is_empty() {
-        buf.push(1); // trailer present flag
+    if inline_chunks.is_empty() {
+        buf.push(0u8); // trailer present flag = no data
+    } else {
+        buf.push(1u8); // trailer present flag = data follows
         let count = inline_chunks.len() as u32;
         buf.extend_from_slice(&count.to_le_bytes());
         for (idx, chunk) in info.chunks.iter().enumerate() {

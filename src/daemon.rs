@@ -490,6 +490,123 @@ fn handle_prsync_files(
                 }
                 break;
             }
+            Frame::BatchFileList { files } => {
+                // ── Batch mode: process all manifests at once ───
+                let batch_count = files.len();
+                let mut results = Vec::with_capacity(batch_count);
+
+                // Phase 1: plan every file, build response
+                for info in &files {
+                    // Track received path for --delete
+                    received_paths.insert(info.path.trim_start_matches('/').into());
+
+                    // Compute full destination path
+                    let dest_path = if info.path.starts_with('/') {
+                        let rel = info.path.trim_start_matches('/');
+                        dest_root.join(rel)
+                    } else {
+                        dest_root.join(&info.path)
+                    };
+
+                    // Compute what's needed for this file
+                    let plan = match prsync::transfer::receiver::compute_file_plan(&dest_path, info) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("prsync: error planning receive for {}: {e:#}", info.path);
+                            results.push(prsync::transfer::proto::frame::BatchEntry::Complete { status: 1 });
+                            continue;
+                        }
+                    };
+
+                    if plan.all_present() {
+                        results.push(prsync::transfer::proto::frame::BatchEntry::Complete { status: 0 });
+                    } else {
+                        results.push(prsync::transfer::proto::frame::BatchEntry::ChunkRequest {
+                            chunk_hashes: plan.request_hashes,
+                        });
+                    }
+                }
+
+                // Phase 2: send batch response (clone results — still needed below)
+                let response = prsync::transfer::proto::frame::Frame::BatchFileResponse { results: results.clone() };
+                let encoded = prsync::transfer::proto::codec::encode_frame(&response)
+                    .context("encode BatchFileResponse")?;
+                transport.write_all(&encoded)?;
+                transport.flush()?;
+
+                // Phase 3: receive files that need chunks
+                for (i, info) in files.iter().enumerate() {
+                    // Skip already-complete files (Complete entry in response).
+                    // For 0-byte files that don't exist on disk, create them.
+                    let needs_chunks = match results[i] {
+                        prsync::transfer::proto::frame::BatchEntry::ChunkRequest { .. } => true,
+                        prsync::transfer::proto::frame::BatchEntry::Complete { .. } => false,
+                    };
+                    if !needs_chunks {
+                        // Create empty files that don't exist yet
+                        if info.size == 0 && info.chunks.is_empty() {
+                            let dest_path = if info.path.starts_with('/') {
+                                let rel = info.path.trim_start_matches('/');
+                                dest_root.join(rel)
+                            } else {
+                                dest_root.join(&info.path)
+                            };
+                            if !dest_path.exists() {
+                                if let Some(parent) = dest_path.parent() {
+                                    std::fs::create_dir_all(parent).ok();
+                                }
+                                if let Err(e) = std::fs::write(&dest_path, &[]) {
+                                    eprintln!("prsync: error creating empty file {}: {e}", info.path);
+                                } else if args.verbose {
+                                    eprintln!("prsync: created empty file {}", info.path);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let dest_path = if info.path.starts_with('/') {
+                        let rel = info.path.trim_start_matches('/');
+                        dest_root.join(rel)
+                    } else {
+                        dest_root.join(&info.path)
+                    };
+
+                    if args.verbose {
+                        eprintln!(
+                            "prsync: receiving {} ({} chunks, {})",
+                            info.path,
+                            info.chunks.len(),
+                            bytes_human(info.size),
+                        );
+                    }
+
+                    let prog = prsync::utils::progress::FileProgress::start(
+                        args.progress,
+                        &info.path,
+                        info.size,
+                        file_count + 1,
+                        0,
+                        args.human_readable,
+                    );
+
+                    if let Err(e) = prsync::transfer::receiver::receive_file_from_manifest(
+                        transport,
+                        &dest_path,
+                        info,
+                        effective_compress,
+                        effective_algo,
+                        effective_level,
+                        prog.as_ref(),
+                        true, // batch_mode — skip initial response send
+                    ) {
+                        eprintln!("prsync: error receiving {}: {e:#}", info.path);
+                        break;
+                    }
+                    file_count += 1;
+                }
+                // Batch complete — main loop continues to expect EndOfTree
+            }
             Frame::FileManifest(info) => {
                 file_count += 1;
 
@@ -531,6 +648,7 @@ fn handle_prsync_files(
                     effective_algo,
                     effective_level,
                     prog.as_ref(),
+                    false,
                 ) {
                     eprintln!("prsync: error receiving {}: {e:#}", info.path);
                     break;

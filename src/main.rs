@@ -13,10 +13,8 @@ use std::process::ExitCode;
 use clap::Parser;
 use prsync::cli::args::Args;
 use prsync::cli::url::RemoteScheme;
-use prsync::io::mmap_io::MappedFile;
 use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
-use prsync::transfer::sender::{read_manifest_response, write_manifest_frame};
 use prsync::transfer::ssh_orchestrate::SshOrchestrator;
 use prsync::utils::progress::FileProgress;
 
@@ -801,40 +799,32 @@ fn run_sender(args: &Args) -> ExitCode {
         use std::collections::HashMap;
         let mut hard_link_map: HashMap<(u64, u64), String> = HashMap::new();
 
-        // ── Pipelined file transfer loop ─────────────────────────
+        // ── Batch file transfer ────────────────────────────────
         //
-        // To cut per-file round trips, we pipeline: after sending
-        // ChunkData for file N, we immediately send the FileManifest
-        // for file N+1 *before* reading Complete(N).  This overlaps
-        // the wait for Complete(N) with the receiver's processing of
-        // FileManifest(N+1), so ChunkRequest(N+1) is already in the
-        // TCP buffer when we finish reading Complete(N).
+        // Instead of one-at-a-time FileManifest→ChunkRequest→ChunkData→Complete
+        // per file (which costs ~1 RTT per file), we batch all manifests,
+        // get all responses, then send all chunk data consecutively.
+        // Completes arrive interleaved on the wire with zero extra RTT.
         //
-        // State machine: `prev` holds a file whose Phase 1 (manifest
-        // sent, response read) is done but Phase 2‑3 may not be
-        // finished.  Each iteration finishes Phase 2‑3 for `prev`
-        // while starting Phase 1 for the *current* entry, pipelining
-        // the current manifest when the previous file needed chunks.
-        //
-        // CRITICAL: each manifest is sent exactly once.  The old code
-        // sent it twice — once via send_manifest_read_request() and
-        // again via a raw Frame::FileManifest encode in the pipeline
-        // step — which desynced the protocol.
+        // Phase 1: send out-of-band frames (Symlink, HardLink) and
+        //          collect all regular file manifests.
+        // Phase 2: send BatchFileList, read BatchFileResponse.
+        // Phase 3: send all chunk data, read all Completes.
+        // Phase 4: send EndOfTree.
 
-        struct PrevState {
+        struct BatchEntryData {
             entry_path: std::path::PathBuf,
             manifest: prsync::transfer::proto::frame::FileInfo,
-            outcome: prsync::transfer::sender::ManifestOutcome,
-            progress: Option<FileProgress>,
-            ino_key: Option<(u64, u64)>,
             rel_path: std::path::PathBuf,
+            ino_key: (u64, u64),
             nlink: u64,
+            file_size: u64,
         }
 
-        let mut prev: Option<PrevState> = None;
+        let mut batch_data: Vec<BatchEntryData> = Vec::new();
 
-        for (idx, entry) in files.iter().enumerate() {
-            // ── Non-file frames  ─────────────────────────────────
+        // ── Phase 1: non-file frames + manifest collection ──────
+        for (_idx, entry) in files.iter().enumerate() {
             if entry.is_dir {
                 continue;
             }
@@ -917,7 +907,7 @@ fn run_sender(args: &Args) -> ExitCode {
                 }
             }
 
-            // ── Build manifest ──────────────────────────────────
+            // ── Build manifest (no inline data — batch mode) ────
             let target_size = if effective_chunk > 0 {
                 effective_chunk
             } else {
@@ -942,69 +932,95 @@ fn run_sender(args: &Args) -> ExitCode {
                 prsync::transfer::proto::manifest::fill_file_acls(&mut manifest, &entry.path);
             }
 
-            // Inline data for single-chunk uncompressed files
-            let total_chunks = manifest.chunks.len();
-            let inline_data = total_chunks == 1 && !effective_compress;
-            if inline_data {
-                let src_file: MappedFile = match MappedFile::open(&entry.path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        eprintln!("prsync: error mmap for inline data: {e:#}",);
-                        continue;
-                    }
-                };
-                let src_data = src_file.as_slice();
-                let chunk_len = manifest.chunks[0].length;
-                let chunk_off = manifest.chunks[0].offset;
-                manifest.chunks[0].data = Some(
-                    src_data[chunk_off as usize..][..chunk_len as usize].to_vec(),
-                );
+            // NB: inline data disabled in batch mode — the response
+            // already tells us what's missing, and chunks are streamed
+            // consecutively without RTT gaps, so there's no round-trip
+            // to eliminate.
+
+            batch_data.push(BatchEntryData {
+                entry_path: entry.path.clone(),
+                manifest,
+                rel_path: manifest_path,
+                ino_key,
+                nlink: entry.nlink,
+                file_size: entry.size,
+            });
+        }
+
+        // ── Phase 2: send batch, read response ──────────────────
+        if batch_data.is_empty() {
+            // No files to transfer — send EndOfTree directly
+            let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
+            let eot_encoded =
+                prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
+            if let Err(e) = transport.write_all(&eot_encoded).and_then(|_| transport.flush()) {
+                eprintln!("prsync: failed to send EndOfTree: {e:#}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
             }
+            return ExitCode::SUCCESS;
+        }
 
-            // Per-file progress
-            let prog = FileProgress::start(
-                args.progress,
-                &manifest.path,
-                entry.size,
-                idx + 1,
-                files.len(),
-                args.human_readable,
-            );
+        if args.verbose {
+            eprintln!("prsync: sending BatchFileList with {} files", batch_data.len());
+        }
+        let manifests: Vec<_> = batch_data.iter().map(|d| d.manifest.clone()).collect();
+        let batch_frame = prsync::transfer::proto::frame::Frame::BatchFileList { files: manifests };
+        let batch_encoded = prsync::transfer::proto::codec::encode_frame(&batch_frame)
+            .expect("encode BatchFileList");
+        if let Err(e) = transport.write_all(&batch_encoded).and_then(|_| transport.flush()) {
+            eprintln!("prsync: error sending BatchFileList: {e:#}");
+            transport.close().ok();
+            return ExitCode::FAILURE;
+        }
 
-            // ── Process previous file, pipeline current ─────────
-            if let Some(p) = prev.take() {
-                match p.outcome {
-                    prsync::transfer::sender::ManifestOutcome::ChunksNeeded { hashes } => {
-                        // Phase 2: send chunks for previous file
-                        let bytes_sent = match prsync::transfer::sender::send_chunks(
-                            &mut *transport,
-                            &p.entry_path,
-                            &p.manifest,
-                            &hashes,
-                            effective_compress,
-                            effective_algo,
-                            effective_level,
-                            p.progress.as_ref(),
-                        ) {
-                            Ok(b) => b,
-                            Err(e) => {
-                                eprintln!("prsync: error sending chunks for {}: {e:#}", p.manifest.path);
-                                let cancel = prsync::transfer::proto::frame::Frame::Cancel {
-                                    reason: format!("chunk error: {e:#}"),
-                                };
-                                if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
-                                    let _ = transport.write_all(&encoded);
-                                }
-                                transport.close().ok();
-                                return ExitCode::FAILURE;
-                            }
-                        };
+        let resp_buf = match prsync::transfer::proto::codec::read_frame(&mut *transport) {
+            Ok(buf) => buf,
+            Err(e) => {
+                eprintln!("prsync: error reading BatchFileResponse: {e:#}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
+            }
+        };
+        let (resp_frame, _) = match prsync::transfer::proto::codec::decode_frame(&resp_buf) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("prsync: error decoding BatchFileResponse: {e:#}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
+            }
+        };
+        let results = match resp_frame {
+            prsync::transfer::proto::frame::Frame::BatchFileResponse { results } => results,
+            other => {
+                eprintln!("prsync: expected BatchFileResponse, got: {other}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
+            }
+        };
 
-                        // Pipeline: send current manifest BEFORE reading Complete(prev)
-                        if let Err(e) = write_manifest_frame(&mut *transport, &manifest) {
-                            eprintln!("prsync: error sending manifest for {}: {e:#}", manifest.path);
+        // ── Phase 3: send all chunks ────────────────────────────
+        let mut stats_batch: Vec<(u64, u64, u64)> = Vec::new(); // (chunks_total, missing_chunks, bytes_sent)
+
+        for (i, result) in results.iter().enumerate() {
+            match result {
+                prsync::transfer::proto::frame::BatchEntry::ChunkRequest { chunk_hashes } => {
+                    let data = &batch_data[i];
+                    let bytes_sent = match prsync::transfer::sender::send_chunks(
+                        &mut *transport,
+                        &data.entry_path,
+                        &data.manifest,
+                        chunk_hashes,
+                        effective_compress,
+                        effective_algo,
+                        effective_level,
+                        None,
+                    ) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            eprintln!("prsync: error sending chunks for {}: {e:#}", data.manifest.path);
                             let cancel = prsync::transfer::proto::frame::Frame::Cancel {
-                                reason: format!("manifest error: {e:#}"),
+                                reason: format!("chunk error: {e:#}"),
                             };
                             if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
                                 let _ = transport.write_all(&encoded);
@@ -1012,201 +1028,60 @@ fn run_sender(args: &Args) -> ExitCode {
                             transport.close().ok();
                             return ExitCode::FAILURE;
                         }
-
-                        // Phase 3: read Complete for previous file
-                        // (RTT overlaps with receiver processing current manifest)
-                        if let Err(e) = prsync::transfer::sender::read_complete(&mut *transport) {
-                            eprintln!("prsync: error reading Complete for {}: {e:#}", p.manifest.path);
-                            transport.close().ok();
-                            return ExitCode::FAILURE;
-                        }
-
-                        // Read response for current file (already buffered)
-                        let outcome = match read_manifest_response(&mut *transport) {
-                            Ok(o) => o,
-                            Err(e) => {
-                                eprintln!("prsync: error reading response for {}: {e:#}", manifest.path);
-                                transport.close().ok();
-                                return ExitCode::FAILURE;
-                            }
-                        };
-
-                        // Record stats for previous file
-                        let chunk_count = p.manifest.chunks.len();
-                        total_stats.total_chunks += chunk_count;
-                        total_stats.missing_chunks += hashes.len();
-                        total_stats.bytes_sent += bytes_sent;
-                        total_stats.total_bytes += p.manifest.size;
-
-                        if args.hard_links && p.nlink > 1 {
-                            if let Some(key) = p.ino_key {
-                                hard_link_map.entry(key)
-                                    .or_insert_with(|| p.rel_path.to_string_lossy().to_string());
-                            }
-                        }
-
-                        if args.verbose || args.itemize_changes {
-                            eprintln!(
-                                "  {}  {} ({} chunks, {} missing)",
-                                if hashes.is_empty() { "up-to-date" } else { "sent" },
-                                p.rel_path.display(),
-                                chunk_count,
-                                hashes.len(),
-                            );
-                        }
-
-                        // Save current as prev
-                        prev = Some(PrevState {
-                            entry_path: entry.path.clone(),
-                            manifest,
-                            outcome,
-                            progress: prog,
-                            ino_key: Some(ino_key),
-                            rel_path: manifest_path,
-                            nlink: entry.nlink,
-                        });
-                    }
-                    prsync::transfer::sender::ManifestOutcome::AlreadyPresent => {
-                        // Previous file was already present — no pipelining.
-                        // Send current manifest normally and read response.
-                        let chunk_count = p.manifest.chunks.len();
-                        total_stats.total_chunks += chunk_count;
-                        total_stats.total_bytes += p.manifest.size;
-
-                        if args.hard_links && p.nlink > 1 {
-                            if let Some(key) = p.ino_key {
-                                hard_link_map.entry(key)
-                                    .or_insert_with(|| p.rel_path.to_string_lossy().to_string());
-                            }
-                        }
-
-                        if args.verbose || args.itemize_changes {
-                            eprintln!(
-                                "  up-to-date  {} ({} chunks, 0 missing)",
-                                p.rel_path.display(),
-                                chunk_count,
-                            );
-                        }
-
-                        // Phase 1 for current file: send manifest, read response
-                        let outcome = match prsync::transfer::sender::send_manifest_read_request(
-                            &mut *transport,
-                            &manifest,
-                        ) {
-                            Ok(o) => o,
-                            Err(e) => {
-                                eprintln!("prsync: error sending manifest for {}: {e:#}", manifest.path);
-                                let cancel = prsync::transfer::proto::frame::Frame::Cancel {
-                                    reason: format!("manifest error: {e:#}"),
-                                };
-                                if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
-                                    let _ = transport.write_all(&encoded);
-                                }
-                                transport.close().ok();
-                                return ExitCode::FAILURE;
-                            }
-                        };
-
-                        prev = Some(PrevState {
-                            entry_path: entry.path.clone(),
-                            manifest,
-                            outcome,
-                            progress: prog,
-                            ino_key: Some(ino_key),
-                            rel_path: manifest_path,
-                            nlink: entry.nlink,
-                        });
-                    }
+                    };
+                    stats_batch.push((
+                        data.manifest.chunks.len() as u64,
+                        chunk_hashes.len() as u64,
+                        bytes_sent,
+                    ));
                 }
-            } else {
-                // First file: Phase 1 (send manifest, read response)
-                let outcome = match prsync::transfer::sender::send_manifest_read_request(
-                    &mut *transport,
-                    &manifest,
-                ) {
-                    Ok(o) => o,
-                    Err(e) => {
-                        eprintln!("prsync: error sending manifest for {}: {e:#}", manifest.path);
-                        let cancel = prsync::transfer::proto::frame::Frame::Cancel {
-                            reason: format!("manifest error: {e:#}"),
-                        };
-                        if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
-                            let _ = transport.write_all(&encoded);
-                        }
-                        transport.close().ok();
-                        return ExitCode::FAILURE;
-                    }
-                };
-
-                prev = Some(PrevState {
-                    entry_path: entry.path.clone(),
-                    manifest,
-                    outcome,
-                    progress: prog,
-                    ino_key: Some(ino_key),
-                    rel_path: manifest_path,
-                    nlink: entry.nlink,
-                });
+                prsync::transfer::proto::frame::BatchEntry::Complete { .. } => {
+                    stats_batch.push((batch_data[i].manifest.chunks.len() as u64, 0, 0));
+                }
             }
         }
 
-        // ── Finish the last file ────────────────────────────────
-        if let Some(p) = prev.take() {
-            match p.outcome {
-                prsync::transfer::sender::ManifestOutcome::ChunksNeeded { hashes } => {
-                    let bytes_sent = match prsync::transfer::sender::send_chunks(
-                        &mut *transport,
-                        &p.entry_path,
-                        &p.manifest,
-                        &hashes,
-                        effective_compress,
-                        effective_algo,
-                        effective_level,
-                        p.progress.as_ref(),
-                    ) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            eprintln!("prsync: error sending chunks for {}: {e:#}", p.manifest.path);
-                            transport.close().ok();
-                            return ExitCode::FAILURE;
-                        }
-                    };
-
-                    if let Err(e) = prsync::transfer::sender::read_complete(&mut *transport) {
-                        eprintln!("prsync: error reading Complete for {}: {e:#}", p.manifest.path);
-                        transport.close().ok();
-                        return ExitCode::FAILURE;
-                    }
-
-                    if args.hard_links && p.nlink > 1 {
-                        if let Some(key) = p.ino_key {
-                            hard_link_map.entry(key)
-                                .or_insert_with(|| p.rel_path.to_string_lossy().to_string());
-                        }
-                    }
-
-                    total_stats.total_chunks += p.manifest.chunks.len();
-                    total_stats.missing_chunks += hashes.len();
-                    total_stats.bytes_sent += bytes_sent;
-                    total_stats.total_bytes += p.manifest.size;
-
-                    if args.verbose || args.itemize_changes {
-                        eprintln!(
-                            "  sent  {} ({} chunks, {} missing)",
-                            p.rel_path.display(),
-                            p.manifest.chunks.len(),
-                            hashes.len(),
-                        );
-                    }
+        // ── Read all Completes (already buffered, zero RTT) ─────
+        for (i, result) in results.iter().enumerate() {
+            if let prsync::transfer::proto::frame::BatchEntry::ChunkRequest { .. } = result {
+                if let Err(e) = prsync::transfer::sender::read_complete(&mut *transport) {
+                    eprintln!("prsync: error reading Complete for {}: {e:#}", batch_data[i].manifest.path);
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
                 }
-                prsync::transfer::sender::ManifestOutcome::AlreadyPresent => {
-                    total_stats.total_chunks += p.manifest.chunks.len();
-                    total_stats.total_bytes += p.manifest.size;
-                    if args.verbose || args.itemize_changes {
+            }
+        }
+
+        // ── Record stats, update hardlink map ───────────────────
+        for (i, result) in results.iter().enumerate() {
+            let data = &batch_data[i];
+            let (chunks_total, missing, bytes_sent) = stats_batch[i];
+            total_stats.total_chunks += chunks_total as usize;
+            total_stats.missing_chunks += missing as usize;
+            total_stats.bytes_sent += bytes_sent;
+            total_stats.total_bytes += data.file_size;
+
+            if args.hard_links && data.nlink > 1 {
+                hard_link_map.entry(data.ino_key)
+                    .or_insert_with(|| data.rel_path.to_string_lossy().to_string());
+            }
+
+            if args.verbose || args.itemize_changes {
+                match result {
+                    prsync::transfer::proto::frame::BatchEntry::Complete { .. } => {
                         eprintln!(
                             "  up-to-date  {} ({} chunks, 0 missing)",
-                            p.rel_path.display(),
-                            p.manifest.chunks.len(),
+                            data.rel_path.display(),
+                            chunks_total,
+                        );
+                    }
+                    prsync::transfer::proto::frame::BatchEntry::ChunkRequest { chunk_hashes } => {
+                        eprintln!(
+                            "  {}  {} ({} chunks, {} missing)",
+                            if chunk_hashes.is_empty() { "up-to-date" } else { "sent" },
+                            data.rel_path.display(),
+                            chunks_total,
+                            missing,
                         );
                     }
                 }
@@ -1524,6 +1399,7 @@ fn run_receiver(args: &Args) -> ExitCode {
                     effective_algo,
                     effective_level,
                     prog.as_ref(),
+                    false,
                 ) {
                     Ok(stats) => {
                         total_stats.total_chunks += stats.total_chunks;
