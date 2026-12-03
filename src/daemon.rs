@@ -513,7 +513,7 @@ fn handle_prsync_files(
                     args.human_readable,
                 );
 
-                prsync::transfer::receiver::receive_file_from_manifest(
+                if let Err(e) = prsync::transfer::receiver::receive_file_from_manifest(
                     transport,
                     &dest_path,
                     &info,
@@ -521,7 +521,10 @@ fn handle_prsync_files(
                     effective_algo,
                     effective_level,
                     prog.as_ref(),
-                )?;
+                ) {
+                    eprintln!("prsync: error receiving {}: {e:#}", info.path);
+                    break;
+                }
             }
             Frame::HardLink { path, link_target } => {
                 // Track for --delete
@@ -582,6 +585,10 @@ fn handle_prsync_files(
                 } else if args.verbose {
                     eprintln!("prsync: symlink {} <- {}", dest_path.display(), target);
                 }
+            }
+            Frame::Cancel { reason } => {
+                eprintln!("prsync: transfer cancelled by peer: {reason}");
+                break;
             }
             Frame::Error { code, message } => {
                 eprintln!("prsync: peer error {code}: {message}");

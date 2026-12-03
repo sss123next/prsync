@@ -832,11 +832,13 @@ fn run_sender(args: &Args) -> ExitCode {
                         prsync::transfer::proto::codec::encode_frame(&sym).expect("encode Symlink");
                     if let Err(e) = transport.write_all(&sym_encoded) {
                         eprintln!("prsync: error writing Symlink frame: {e:#}");
-                        continue;
+                        transport.close().ok();
+                        return ExitCode::FAILURE;
                     }
                     if let Err(e) = transport.flush() {
                         eprintln!("prsync: error flushing Symlink frame: {e:#}");
-                        continue;
+                        transport.close().ok();
+                        return ExitCode::FAILURE;
                     }
 
                     total_stats.total_bytes += entry.size;
@@ -868,11 +870,13 @@ fn run_sender(args: &Args) -> ExitCode {
                         prsync::transfer::proto::codec::encode_frame(&hl).expect("encode HardLink");
                     if let Err(e) = transport.write_all(&hl_encoded) {
                         eprintln!("prsync: error writing HardLink frame: {e:#}");
-                        continue;
+                        transport.close().ok();
+                        return ExitCode::FAILURE;
                     }
                     if let Err(e) = transport.flush() {
                         eprintln!("prsync: error flushing HardLink frame: {e:#}");
-                        continue;
+                        transport.close().ok();
+                        return ExitCode::FAILURE;
                     }
 
                     total_stats.total_bytes += entry.size;
@@ -955,6 +959,15 @@ fn run_sender(args: &Args) -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("prsync: error sending {}: {e:#}", manifest_path.display());
+                    // Send Cancel to inform the peer that transfer is aborted
+                    let cancel = prsync::transfer::proto::frame::Frame::Cancel {
+                        reason: format!("send error: {e:#}"),
+                    };
+                    if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
+                        let _ = transport.write_all(&encoded);
+                    }
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
                 }
             }
         }
@@ -1279,6 +1292,15 @@ fn run_receiver(args: &Args) -> ExitCode {
                     }
                     Err(e) => {
                         eprintln!("prsync: error receiving {}: {e:#}", info.path);
+                        // Send Cancel to inform the peer that transfer is aborted
+                        let cancel = prsync::transfer::proto::frame::Frame::Cancel {
+                            reason: format!("receive error: {e:#}"),
+                        };
+                        if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
+                            let _ = transport.write_all(&encoded);
+                        }
+                        transport.close().ok();
+                        return ExitCode::FAILURE;
                     }
                 }
             }
@@ -1354,6 +1376,10 @@ fn run_receiver(args: &Args) -> ExitCode {
                             dest_path.display(), target);
                     }
                 }
+            }
+            prsync::transfer::proto::frame::Frame::Cancel { reason } => {
+                eprintln!("prsync: transfer cancelled by peer: {reason}");
+                break;
             }
             other => {
                 if args.verbose {
