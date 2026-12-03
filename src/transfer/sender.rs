@@ -9,13 +9,178 @@ use anyhow::{Context, Result};
 use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
 use crate::io::mmap_io::MappedFile;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
-use crate::transfer::proto::frame::{ChunkInfo, Frame};
+use crate::transfer::proto::frame::{ChunkInfo, FileInfo, Frame};
 use crate::transfer::proto::manifest::build_file_manifest;
 use crate::transfer::transport::{ConnType, Transport, TransportConfig};
 use crate::transfer::workpool::WorkPool;
 use crate::utils::progress::FileProgress;
 
 use super::pipeline::SyncStats;
+
+/// Outcome of sending a FileManifest and reading the receiver's response.
+pub enum ManifestOutcome {
+    /// Receiver needs these chunk hashes — send them.
+    ChunksNeeded {
+        hashes: Vec<[u8; 16]>,
+    },
+    /// Receiver already has every chunk (Complete received immediately).
+    AlreadyPresent,
+}
+
+/// Phase 1: send a FileManifest and read the receiver's response.
+///
+/// Returns the hashes the receiver needs, or `AlreadyPresent` if
+/// every chunk was already on the far side.
+pub fn send_manifest_read_request(
+    transport: &mut dyn Transport,
+    manifest: &FileInfo,
+) -> Result<ManifestOutcome> {
+    let frame = Frame::FileManifest(manifest.clone());
+    let encoded = encode_frame(&frame)?;
+    transport.write_all(&encoded)?;
+    transport.flush()?;
+
+    let resp_buf = read_frame(transport)?;
+    let (resp_frame, _) = decode_frame(&resp_buf)?;
+
+    match resp_frame {
+        Frame::ChunkRequest { chunk_hashes } => {
+            Ok(ManifestOutcome::ChunksNeeded { hashes: chunk_hashes })
+        }
+        Frame::Complete { status: _ } => {
+            Ok(ManifestOutcome::AlreadyPresent)
+        }
+        other => {
+            anyhow::bail!("unexpected response frame: {other}");
+        }
+    }
+}
+
+/// Phase 2: send chunk-data frames for every hash in `requested_hashes`.
+///
+/// Memory-maps `source`, compresses if configured, writes each chunk
+/// as a single buffer (wire header + payload), and flushes at the end.
+pub fn send_chunks(
+    transport: &mut dyn Transport,
+    source: &Path,
+    manifest: &FileInfo,
+    requested_hashes: &[[u8; 16]],
+    compress: bool,
+    compress_algo: CompressionAlgo,
+    compress_level: u8,
+    progress: Option<&FileProgress>,
+) -> Result<u64> {
+    // Build hash → ChunkInfo map for fast lookup
+    let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> = manifest
+        .chunks
+        .iter()
+        .map(|c| (c.hash, c))
+        .collect();
+
+    // Memory-map source for zero-copy reads
+    let src_file = MappedFile::open(source)
+        .with_context(|| format!("failed to mmap source: {}", source.display()))?;
+    let src_data = src_file.as_slice();
+
+    // Create compressor if compression is enabled
+    let compressor: Option<Box<dyn Compressor>> = if compress {
+        Some(compress::create_compressor(
+            compress_algo,
+            CompressionLevel::clamp(compress_algo, compress_level),
+        ))
+    } else {
+        None
+    };
+
+    let mut bytes_sent: u64 = 0;
+
+    for hash in requested_hashes.iter() {
+        let info = hash_to_chunk
+            .get(hash)
+            .with_context(|| format!("requested unknown chunk hash"))?;
+
+        let start = info.offset as usize;
+        let end = start + info.length as usize;
+        let chunk_data = &src_data[start..end];
+
+        if let Some(ref comp) = compressor {
+            let compressed = comp.compress(chunk_data);
+            let frame_len = 1 + 8 + 4 + 16 + compressed.len();
+            bytes_sent += compressed.len() as u64;
+
+            let mut buf = Vec::with_capacity(33 + compressed.len());
+            buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+            buf.push(0x12); // CompressedChunkData tag
+            buf.extend_from_slice(&info.offset.to_le_bytes());
+            buf.extend_from_slice(&info.length.to_le_bytes());
+            buf.extend_from_slice(&info.hash);
+            buf.extend_from_slice(&compressed);
+            transport.write_all(&buf)?;
+
+            if let Some(p) = progress {
+                p.update(info.length as u64);
+            }
+        } else {
+            let frame_len = 1 + 8 + 4 + 16 + info.length;
+            bytes_sent += info.length as u64;
+
+            let mut buf = Vec::with_capacity(33 + info.length as usize);
+            buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+            buf.push(0x04); // ChunkData tag
+            buf.extend_from_slice(&info.offset.to_le_bytes());
+            buf.extend_from_slice(&info.length.to_le_bytes());
+            buf.extend_from_slice(&info.hash);
+            buf.extend_from_slice(chunk_data);
+            transport.write_all(&buf)?;
+            if let Some(p) = progress {
+                p.update(info.length as u64);
+            }
+        }
+    }
+
+    transport.flush()?;
+    Ok(bytes_sent)
+}
+
+/// Phase 3: read the receiver's Complete frame after sending chunks.
+pub fn read_complete(transport: &mut dyn Transport) -> Result<()> {
+    let final_buf = read_frame(transport)?;
+    let (final_frame, _) = decode_frame(&final_buf)?;
+    match final_frame {
+        Frame::Complete { status } => {
+            if status != 0 {
+                anyhow::bail!("receiver reported error status: {status}");
+            }
+            Ok(())
+        }
+        other => anyhow::bail!("expected Complete, got: {other}"),
+    }
+}
+
+/// Read the pipelined response after sending the next file's manifest.
+///
+/// Called after [`read_complete`] when the current file's chunks were
+/// sent and the next file's manifest was already written to the wire.
+/// The receiver's ChunkRequest (or Complete) for the next file is
+/// already in the TCP receive buffer, so this read is non-blocking
+/// in practice.
+pub fn read_pipelined_response(transport: &mut dyn Transport) -> Result<ManifestOutcome> {
+    let resp_buf = read_frame(transport)?;
+    let (resp_frame, _) = decode_frame(&resp_buf)?;
+    match resp_frame {
+        Frame::ChunkRequest { chunk_hashes } => {
+            Ok(ManifestOutcome::ChunksNeeded { hashes: chunk_hashes })
+        }
+        Frame::Complete { status: _ } => {
+            Ok(ManifestOutcome::AlreadyPresent)
+        }
+        other => {
+            anyhow::bail!("unexpected pipelined response frame: {other}");
+        }
+    }
+}
+
+// ── Convenience wrappers (non-pipelined) ─────────────────────────
 
 /// Send a single file to the receiver over the given transport.
 ///
@@ -96,135 +261,28 @@ pub fn send_file_with_manifest(
         }
     }
 
-    // Send FileManifest
-    let frame = Frame::FileManifest(manifest.clone());
-    let encoded = encode_frame(&frame)?;
-    transport.write_all(&encoded)?;
-    transport.flush()?;
-
-    // Receive response: ChunkRequest or Complete
-    let resp_buf = read_frame(transport)?;
-    let (resp_frame, _) = decode_frame(&resp_buf)?;
-
-    let requested_hashes = match resp_frame {
-        Frame::ChunkRequest { chunk_hashes } => chunk_hashes,
-        Frame::Complete { status: _ } => {
+    // Phase 1: send manifest, read request
+    let outcome = send_manifest_read_request(transport, &manifest)?;
+    let requested_hashes = match outcome {
+        ManifestOutcome::ChunksNeeded { hashes } => hashes,
+        ManifestOutcome::AlreadyPresent => {
             return Ok(SyncStats {
                 total_chunks,
                 missing_chunks: 0,
-                // When data was inlined, report the file size as sent bytes
                 bytes_sent: if inline_data { manifest.size } else { 0 },
                 total_bytes: manifest.size,
             });
         }
-        other => {
-            anyhow::bail!("unexpected response frame: {other}");
-        }
     };
 
-    // Build hash → ChunkInfo map for fast lookup
-    let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> = manifest
-        .chunks
-        .iter()
-        .map(|c| (c.hash, c))
-        .collect();
+    // Phase 2: send chunks
+    let bytes_sent = send_chunks(
+        transport, source, &manifest, &requested_hashes,
+        compress, compress_algo, compress_level, progress,
+    )?;
 
-    // Memory-map source for zero-copy reads
-    let src_file = MappedFile::open(source)
-        .with_context(|| format!("failed to mmap source: {}", source.display()))?;
-    let src_data = src_file.as_slice();
-
-    // Create compressor if compression is enabled
-    let compressor: Option<Box<dyn Compressor>> = if compress {
-        Some(compress::create_compressor(
-            compress_algo,
-            CompressionLevel::clamp(compress_algo, compress_level),
-        ))
-    } else {
-        None
-    };
-
-    // Send requested chunks — encode each chunk and write to the transport.
-    // The transport (especially QUIC) may buffer internally and defer the
-    // actual send until the final `.flush()` to minimise expensive `block_on`
-    // calls into the async runtime.
-    //
-    // Uses write_vectored to avoid copying chunk_data into batch_buf:
-    // the header (33 bytes) is built on the stack, then sent alongside
-    // the data slice in a single writev syscall.
-    let mut bytes_sent: u64 = 0;
-
-    for hash in requested_hashes.iter() {
-        let info = hash_to_chunk
-            .get(hash)
-            .with_context(|| format!("requested unknown chunk hash"))?;
-
-        let start = info.offset as usize;
-        let end = start + info.length as usize;
-        let chunk_data = &src_data[start..end];
-
-        if let Some(ref comp) = compressor {
-            let compressed = comp.compress(chunk_data);
-            let frame_len = 1 + 8 + 4 + 16 + compressed.len(); // tag+offset+len+hash+data
-            bytes_sent += compressed.len() as u64;
-
-            // Build a single buffer: 33-byte header + compressed data.
-            // One write_all instead of two — halves the syscall count
-            // and avoids splitting over SSH pipe boundaries.
-            let mut buf = Vec::with_capacity(33 + compressed.len());
-            buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-            buf.push(0x12); // CompressedChunkData tag
-            buf.extend_from_slice(&info.offset.to_le_bytes());
-            buf.extend_from_slice(&info.length.to_le_bytes()); // uncompressed
-            buf.extend_from_slice(&info.hash);
-            buf.extend_from_slice(&compressed);
-            transport.write_all(&buf)?;
-
-            if let Some(p) = progress {
-                p.update(info.length as u64); // track uncompressed file bytes
-            }
-        } else {
-            let frame_len = 1 + 8 + 4 + 16 + info.length; // tag+offset+len+hash+data
-            bytes_sent += info.length as u64;
-
-            // Single buffer: 33-byte header + raw data.
-            let mut buf = Vec::with_capacity(33 + info.length as usize);
-            buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
-            buf.push(0x04); // ChunkData tag
-            buf.extend_from_slice(&info.offset.to_le_bytes());
-            buf.extend_from_slice(&info.length.to_le_bytes());
-            buf.extend_from_slice(&info.hash);
-            buf.extend_from_slice(chunk_data);
-            transport.write_all(&buf)?;
-            if let Some(p) = progress {
-                p.update(info.length as u64);
-            }
-        }
-    }
-
-    // Final flush — triggers the actual send for buffered transports
-    // (e.g. QUIC with flush_threshold=usize::MAX).
-    transport.flush()?;
-
-    // ── Read Complete frame ────────────────────────────────────
-    //
-    // Always wait for the receiver's confirmation.  Skipping this
-    // read when every chunk was sent (requested_hashes.len() ==
-    // total_chunks) would desynchronise the protocol: the receiver
-    // always sends Complete, and a future FileManifest read would
-    // consume the stale frame, silently skipping a file or, worse,
-    // causing a "requested unknown chunk hash" error on the next
-    // file because the protocol is off by one.
-    let final_buf = read_frame(transport)?;
-    let (final_frame, _) = decode_frame(&final_buf)?;
-    let final_status = match final_frame {
-        Frame::Complete { status } => status,
-        other => anyhow::bail!("expected Complete, got: {other}"),
-    };
-
-    if final_status != 0 {
-        anyhow::bail!("receiver reported error status: {final_status}");
-    }
+    // Phase 3: read Complete
+    read_complete(transport)?;
 
     Ok(SyncStats {
         total_chunks,
