@@ -66,6 +66,21 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
         });
     }
 
+    // Start progress before any heavy work so elapsed time reflects the
+    // full wall-clock duration from read to write completion.
+    let file_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let prog = FileProgress::start(
+        args.progress,
+        &file_name,
+        file_size,     // total = full file size — percentage reflects progress
+        0,
+        0,
+        args.human_readable,
+    );
+
     // Phase 2: chunk source
     let target_size = args.effective_chunk_size(file_size);
     let chunker = Chunker::new(file_size, target_size);
@@ -126,20 +141,6 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
     // For incremental sync, we OPEN the existing dest (no truncate)
     // and overwrite only the changed regions.
     let bytes_to_write: u64 = missing.iter().map(|c| c.length as u64).sum();
-    let file_name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-
-    // Start progress display if requested
-    let prog = FileProgress::start(
-        args.progress,
-        &file_name,
-        bytes_to_write,
-        0,
-        0,
-        args.human_readable,
-    );
 
     if bytes_to_write > 0 {
         if dest.exists() {
