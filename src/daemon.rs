@@ -330,16 +330,11 @@ fn handle_connection(
         anyhow::bail!("expected Hello or Negotiate, got tag {:#04x}", tag);
     }
 
-    // Send Hello response (always, even after negotiation)
-    let hello_resp = Frame::Hello {
-        version: 1,
-        capabilities: vec!["native-v1".to_string(), "negotiate".to_string()],
-    };
-    let encoded = encode_frame(&hello_resp)?;
-    transport.write_all(&encoded)?;
-    transport.flush()?;
-
-    // Process native prsync protocol with negotiated settings
+    // Process native prsync protocol with negotiated settings.
+    // Note: we do NOT send a Hello response back — the receiver (push)
+    // path never reads it, and the receiver (pull) path gets its initial
+    // Hello from the first frame read in run_receiver directly.
+    // Sending an unsolicited Hello response would confuse the sender.
     handle_prsync_files(transport, args, negotiated.as_ref())
 }
 

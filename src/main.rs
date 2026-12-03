@@ -957,8 +957,11 @@ fn run_sender(args: &Args) -> ExitCode {
         let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
         let eot_encoded =
             prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
-        transport.write_all(&eot_encoded).expect("write EOT");
-        transport.flush().expect("flush EOT");
+        if let Err(e) = transport.write_all(&eot_encoded).and_then(|_| transport.flush()) {
+            eprintln!("prsync: failed to send EndOfTree: {e:#}");
+            transport.close().ok();
+            return ExitCode::FAILURE;
+        }
     } else {
         // Single file push
         let target_size = if effective_chunk > 0 {
@@ -1023,8 +1026,11 @@ fn run_sender(args: &Args) -> ExitCode {
         let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
         let eot_encoded =
             prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
-        transport.write_all(&eot_encoded).expect("write EOT");
-        transport.flush().expect("flush EOT");
+        if let Err(e) = transport.write_all(&eot_encoded).and_then(|_| transport.flush()) {
+            eprintln!("prsync: failed to send EndOfTree: {e:#}");
+            transport.close().ok();
+            return ExitCode::FAILURE;
+        }
     }
 
     if args.verbose || args.stats {
@@ -1066,9 +1072,24 @@ fn run_receiver(args: &Args) -> ExitCode {
     // ── Read first frame: could be Negotiate or Hello ──────────
     let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
 
-    let first_buf = read_frame(&mut *transport).expect("read first frame");
-    let (first_frame, _) =
-        prsync::transfer::proto::codec::decode_frame(&first_buf).expect("decode first frame");
+    let first_buf = match read_frame(&mut *transport) {
+        Ok(buf) => buf,
+        Err(e) => {
+            eprintln!("prsync: failed to read first frame: {e:#}");
+            transport.close().ok();
+            return ExitCode::FAILURE;
+        }
+    };
+    let first_frame = match
+        prsync::transfer::proto::codec::decode_frame(&first_buf)
+    {
+        Ok((f, _)) => f,
+        Err(e) => {
+            eprintln!("prsync: failed to decode first frame: {e:#}");
+            transport.close().ok();
+            return ExitCode::FAILURE;
+        }
+    };
 
     match &first_frame {
         prsync::transfer::proto::frame::Frame::Negotiate { .. } => {
@@ -1097,9 +1118,24 @@ fn run_receiver(args: &Args) -> ExitCode {
             }
 
             // After negotiation, expect Hello
-            let hello_buf = read_frame(&mut *transport).expect("read hello after negotiate");
-            let (hello_frame, _) =
-                prsync::transfer::proto::codec::decode_frame(&hello_buf).expect("decode hello");
+            let hello_buf = match read_frame(&mut *transport) {
+                Ok(buf) => buf,
+                Err(e) => {
+                    eprintln!("prsync: failed to read Hello after negotiate: {e:#}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+            };
+            let hello_frame = match
+                prsync::transfer::proto::codec::decode_frame(&hello_buf)
+            {
+                Ok((f, _)) => f,
+                Err(e) => {
+                    eprintln!("prsync: failed to decode Hello frame: {e:#}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+            };
             if args.verbose {
                 eprintln!(
                     "prsync: peer {} v{}",
@@ -1165,8 +1201,15 @@ fn run_receiver(args: &Args) -> ExitCode {
             None => break, // connection closed
         };
 
-        let (frame, _) =
-            prsync::transfer::proto::codec::decode_frame(&frame_buf).expect("decode frame");
+        let frame = match
+            prsync::transfer::proto::codec::decode_frame(&frame_buf)
+        {
+            Ok((f, _)) => f,
+            Err(e) => {
+                eprintln!("prsync: failed to decode frame: {e:#}");
+                break;
+            }
+        };
 
         match frame {
             prsync::transfer::proto::frame::Frame::EndOfTree => {
