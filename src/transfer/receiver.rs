@@ -131,9 +131,90 @@ pub fn receive_file_from_manifest(
         (all, 0)
     };
 
+    // ── Inline data handling ────────────────────────────────────
+    //
+    // Chunks that carry inline data in the manifest are already
+    // present — exclude them from the request and write them now.
+    let inline_hashes: std::collections::HashSet<[u8; 16]> = manifest
+        .chunks
+        .iter()
+        .filter_map(|c| c.data.as_ref().map(|_| c.hash))
+        .collect();
+
+    let request_hashes: Vec<_> = missing_hashes
+        .iter()
+        .filter(|&h| !inline_hashes.contains(h))
+        .copied()
+        .collect();
+
+    let has_inline_data = !inline_hashes.is_empty();
+
+    // Create parent directories (needed regardless of inline data)
+    if let Some(parent) = full_dest.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create dir: {}", parent.display()))?;
+    }
+
+    if has_inline_data {
+        // Open/create file and write inline chunks now
+        let writer = if full_dest.exists() {
+            let meta = full_dest.metadata()?;
+            if meta.len() < manifest.size {
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .read(true)
+                    .open(&full_dest)
+                    .with_context(|| format!("failed to open partial: {}", full_dest.display()))?;
+                file.set_len(manifest.size)
+                    .with_context(|| format!("failed to extend partial file: {}", full_dest.display()))?;
+                PositionalWriter::from_file(file, full_dest.display().to_string())?
+            } else {
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&full_dest)
+                    .with_context(|| format!("failed to open: {}", full_dest.display()))?;
+                PositionalWriter::from_file(file, full_dest.display().to_string())?
+            }
+        } else {
+            PositionalWriter::new(&full_dest, manifest.size)?
+        };
+
+        let mut bytes_sent: u64 = 0;
+        for chunk in &manifest.chunks {
+            if let Some(ref data) = chunk.data {
+                writer.write_at_pwrite(chunk.offset, data)
+                    .with_context(|| format!("failed to write inline data at offset {}", chunk.offset))?;
+                bytes_sent += data.len() as u64;
+                if let Some(p) = progress {
+                    p.update(data.len() as u64);
+                }
+            }
+        }
+        // Writer is dropped here, flushing/closing the file
+
+        // If all chunks are satisfied (either locally or via inline data),
+        // send Complete and return — no separate ChunkRequest needed.
+        if request_hashes.is_empty() {
+            let complete = Frame::Complete { status: 0 };
+            let encoded = encode_frame(&complete)?;
+            transport.write_all(&encoded)?;
+            transport.flush()?;
+
+            return Ok(SyncStats {
+                total_chunks: manifest.chunks.len(),
+                missing_chunks: 0,
+                bytes_sent,
+                total_bytes: manifest.size,
+            });
+        }
+        // Some chunks still need to be transferred — fall through
+        // to the normal ChunkRequest path below.  The file is already
+        // open and partially written.
+    }
+
     // Send ChunkRequest with hashes of chunks we actually need
     let request_frame = Frame::ChunkRequest {
-        chunk_hashes: missing_hashes.clone(),
+        chunk_hashes: request_hashes,
     };
     let encoded = encode_frame(&request_frame)?;
     transport.write_all(&encoded)?;
@@ -154,12 +235,6 @@ pub fn receive_file_from_manifest(
         });
     }
 
-    // Create parent directories
-    if let Some(parent) = full_dest.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create dir: {}", parent.display()))?;
-    }
-
     // Save a checkpoint to track this transfer's progress
     let checkpoint = super::checkpoint::TransferCheckpoint::new(
         manifest.size,
@@ -170,10 +245,29 @@ pub fn receive_file_from_manifest(
         .with_context(|| format!("failed to save checkpoint for {}", full_dest.display()))?;
 
     // Open (or create) the destination file with appropriate strategy
-    let mut writer = if full_dest.exists() {
+    // (if not already opened for inline data above)
+    let mut writer = if has_inline_data {
+        // File was already opened for inline data — reopen for remaining chunks
         let meta = full_dest.metadata()?;
         if meta.len() < manifest.size {
-            // Partial file: open without truncation and extend to full size
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .open(&full_dest)
+                .with_context(|| format!("failed to reopen partial: {}", full_dest.display()))?;
+            file.set_len(manifest.size)
+                .with_context(|| format!("failed to extend partial file: {}", full_dest.display()))?;
+            PositionalWriter::from_file(file, full_dest.display().to_string())?
+        } else {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&full_dest)
+                .with_context(|| format!("failed to reopen: {}", full_dest.display()))?;
+            PositionalWriter::from_file(file, full_dest.display().to_string())?
+        }
+    } else if full_dest.exists() {
+        let meta = full_dest.metadata()?;
+        if meta.len() < manifest.size {
             let file = std::fs::OpenOptions::new()
                 .write(true)
                 .read(true)
@@ -183,7 +277,6 @@ pub fn receive_file_from_manifest(
                 .with_context(|| format!("failed to extend partial file: {}", full_dest.display()))?;
             PositionalWriter::from_file(file, full_dest.display().to_string())?
         } else {
-            // Full-size file (e.g. for incremental overwrite)
             let file = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&full_dest)

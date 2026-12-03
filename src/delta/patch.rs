@@ -112,6 +112,7 @@ pub fn build_partial_manifest(partial_path: &Path) -> Result<Vec<ChunkInfo>> {
             offset: c.offset,
             length: c.length,
             hash,
+            data: None,
         });
     }
 
@@ -160,6 +161,7 @@ mod tests {
                 offset: c.offset,
                 length: c.length,
                 hash,
+                data: None,
             });
         }
 

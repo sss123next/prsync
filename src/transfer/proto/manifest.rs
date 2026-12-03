@@ -60,6 +60,7 @@ pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
             offset: c.offset,
             length: c.length,
             hash: c.hash,
+            data: None,
         })
         .collect();
 

@@ -72,24 +72,48 @@ pub fn send_file_with_manifest(
     };
     let total_chunks = manifest.chunks.len();
 
+    // ── Inline data for single-chunk files ──────────────────────
+    //
+    // When a file fits in one chunk, read its data now and embed it
+    // in the FileManifest frame.  The receiver then has everything it
+    // needs without a ChunkRequest→ChunkData round trip.
+    //
+    // Compression is incompatible with inlining because compression
+    // happens per-chunk and the compressor hasn't been created yet.
+    let mut manifest = manifest;
+    let inline_data: bool = total_chunks == 1 && !compress;
+    if inline_data {
+        let src_file = MappedFile::open(source)
+            .with_context(|| format!("failed to mmap source: {}", source.display()))?;
+        let src_data = src_file.as_slice();
+        let chunk_len = manifest.chunks[0].length;
+        let chunk_off = manifest.chunks[0].offset;
+        let start = chunk_off as usize;
+        let end = start + chunk_len as usize;
+        manifest.chunks[0].data = Some(src_data[start..end].to_vec());
+        if let Some(p) = progress {
+            p.update(chunk_len as u64);
+        }
+    }
+
     // Send FileManifest
     let frame = Frame::FileManifest(manifest.clone());
     let encoded = encode_frame(&frame)?;
     transport.write_all(&encoded)?;
     transport.flush()?;
 
-    // Receive ChunkRequest
+    // Receive response: ChunkRequest or Complete
     let resp_buf = read_frame(transport)?;
     let (resp_frame, _) = decode_frame(&resp_buf)?;
 
     let requested_hashes = match resp_frame {
         Frame::ChunkRequest { chunk_hashes } => chunk_hashes,
         Frame::Complete { status: _ } => {
-            // All chunks matched — no transfer needed
             return Ok(SyncStats {
                 total_chunks,
                 missing_chunks: 0,
-                bytes_sent: 0,
+                // When data was inlined, report the file size as sent bytes
+                bytes_sent: if inline_data { manifest.size } else { 0 },
                 total_bytes: manifest.size,
             });
         }
@@ -593,7 +617,7 @@ mod tests {
                     .expect("decode data");
                 match frame {
                     Frame::ChunkData { offset, length, hash, data } => {
-                        received.push((ChunkInfo { offset, length, hash }, data));
+                        received.push((ChunkInfo { offset, length, hash, data: None }, data));
                     }
                     Frame::Complete { .. } => break,
                     Frame::Error { code, message } => panic!("Error({code}): {message}"),

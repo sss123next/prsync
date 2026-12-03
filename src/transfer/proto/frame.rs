@@ -82,6 +82,13 @@ pub struct ChunkInfo {
     pub length: u32,
     /// xxh128 hash of chunk content.
     pub hash: [u8; 16],
+    /// Optional inline chunk data.
+    ///
+    /// When `Some`, the chunk content is embedded directly in the
+    /// FileManifest frame, eliminating the ChunkRequest→ChunkData
+    /// round trip.  Set by the sender for single-chunk files;
+    /// the receiver uses this data instead of requesting it.
+    pub data: Option<Vec<u8>>,
 }
 
 /// File metadata for manifest exchange.

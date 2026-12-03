@@ -336,6 +336,14 @@ fn encode_file_info(buf: &mut Vec<u8>, info: &FileInfo) {
         buf.extend_from_slice(&chunk.offset.to_le_bytes());
         buf.extend_from_slice(&chunk.length.to_le_bytes());
         buf.extend_from_slice(&chunk.hash);
+        // Inline data: presence flag + optional length + bytes
+        if let Some(ref data) = chunk.data {
+            buf.push(1);
+            buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            buf.extend_from_slice(data);
+        } else {
+            buf.push(0);
+        }
     }
 
     // Extended attributes: count, then (name_len, name_bytes, value_len, value_bytes)*
@@ -398,7 +406,21 @@ fn decode_file_info(cursor: &mut std::io::Cursor<&[u8]>) -> Result<FileInfo> {
         let length = read_u32(cursor)?;
         let mut hash = [0u8; 16];
         cursor.read_exact(&mut hash)?;
-        chunks.push(ChunkInfo { offset, length, hash });
+        // Inline data: presence flag
+        let data = if cursor.position() < cursor.get_ref().len() as u64 {
+            let present = read_u8(cursor)?;
+            if present != 0 {
+                let data_len = read_u32(cursor)? as usize;
+                let mut data_buf = vec![0u8; data_len];
+                cursor.read_exact(&mut data_buf)?;
+                Some(data_buf)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        chunks.push(ChunkInfo { offset, length, hash, data });
     }
 
     // Extended attributes: present only when there is remaining payload data.
@@ -417,4 +439,10 @@ fn decode_file_info(cursor: &mut std::io::Cursor<&[u8]>) -> Result<FileInfo> {
     }
 
     Ok(FileInfo { path, size, mtime, mode, chunks, xattrs })
+}
+
+fn read_u8(cursor: &mut std::io::Cursor<&[u8]>) -> Result<u8> {
+    let mut buf = [0u8; 1];
+    cursor.read_exact(&mut buf)?;
+    Ok(buf[0])
 }
