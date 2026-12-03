@@ -693,15 +693,17 @@ fn run_sender(args: &Args) -> ExitCode {
             &connect_addr,
         ) {
             Ok(settings) => {
-                eprintln!(
-                    "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
-                    settings.parallel,
-                    settings.compress,
-                    settings.compress_algo,
-                    settings.compress_level,
-                    settings.hash_algo,
-                    settings.chunk_target,
-                );
+                if args.verbose {
+                    eprintln!(
+                        "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
+                        settings.parallel,
+                        settings.compress,
+                        settings.compress_algo,
+                        settings.compress_level,
+                        settings.hash_algo,
+                        settings.chunk_target,
+                    );
+                }
                 negotiated = Some(settings);
             }
             Err(e) => {
@@ -1105,15 +1107,17 @@ fn run_receiver(args: &Args) -> ExitCode {
                 &peer_addr,
             ) {
                 Ok(settings) => {
-                    eprintln!(
-                        "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
-                        settings.parallel,
-                        settings.compress,
-                        settings.compress_algo,
-                        settings.compress_level,
-                        settings.hash_algo,
-                        settings.chunk_target,
-                    );
+                    if args.verbose {
+                        eprintln!(
+                            "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
+                            settings.parallel,
+                            settings.compress,
+                            settings.compress_algo,
+                            settings.compress_level,
+                            settings.hash_algo,
+                            settings.chunk_target,
+                        );
+                    }
                     negotiated = Some(settings);
                 }
                 Err(e) => {
@@ -1428,15 +1432,6 @@ fn maybe_print_stats(
             bytes_human(stats.bytes_sent),
             verb,
         );
-        if stats.total_bytes > 0 {
-            let pct = stats.bytes_sent as f64 / stats.total_bytes as f64 * 100.0;
-            eprintln!(
-                "prsync: efficiency — {:.1}% of file transferred ({}/{})",
-                pct,
-                bytes_human(stats.bytes_sent),
-                bytes_human(stats.total_bytes),
-            );
-        }
     }
 }
 

@@ -3,7 +3,6 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::time::Instant;
 
 use anyhow::{Context, Result};
 
@@ -65,8 +64,6 @@ pub fn send_file_with_manifest(
     compress_level: u8,
     progress: Option<&FileProgress>,
 ) -> Result<SyncStats> {
-    let t0 = Instant::now();
-
     // Build manifest (or use pre-built)
     let manifest = if let Some(m) = prebuilt {
         m
@@ -84,8 +81,6 @@ pub fn send_file_with_manifest(
     // Receive ChunkRequest
     let resp_buf = read_frame(transport)?;
     let (resp_frame, _) = decode_frame(&resp_buf)?;
-
-    let t_handshake = t0.elapsed();
 
     let requested_hashes = match resp_frame {
         Frame::ChunkRequest { chunk_hashes } => chunk_hashes,
@@ -134,7 +129,6 @@ pub fn send_file_with_manifest(
     // the header (33 bytes) is built on the stack, then sent alongside
     // the data slice in a single writev syscall.
     let mut bytes_sent: u64 = 0;
-    let t_prep = t0.elapsed();
 
     for hash in requested_hashes.iter() {
         let info = hash_to_chunk
@@ -187,7 +181,6 @@ pub fn send_file_with_manifest(
     // Final flush — triggers the actual send for buffered transports
     // (e.g. QUIC with flush_threshold=usize::MAX).
     transport.flush()?;
-    let t_transfer = t0.elapsed();
 
     // ── Skip Complete round trip when all chunks were sent ──────
     //
@@ -198,45 +191,20 @@ pub fn send_file_with_manifest(
     // This cuts one round trip per file, which is significant over
     // SSH pipes (where each round trip costs ~RTT) and helps even on
     // fast LANs by removing a serialisation point.
-    //
-    // The receiver still sends the Complete frame — it accumulates in
-    // the transport's receive buffer and is drained when we read the
-    // next response (ChunkRequest for the next file, or EndOfTree
-    // acknowledgment).  Modern TCP stacks handle this buffering
-    // transparently.
     let all_chunks_sent = requested_hashes.len() == total_chunks && total_chunks > 0;
-    let (t_finish, final_status) = if all_chunks_sent {
-        // Skip Complete wait — receiver will confirm implicitly
-        // via success/failure of the next interaction.
-        (t_transfer, 0)
+    let final_status = if all_chunks_sent {
+        0
     } else {
-        // Some chunks were already present — wait for confirmation
-        // that the remaining transfer was error-free.
         let final_buf = read_frame(transport)?;
         let (final_frame, _) = decode_frame(&final_buf)?;
         match final_frame {
-            Frame::Complete { status } => (t0.elapsed(), status),
-            other => {
-                anyhow::bail!("expected Complete, got: {other}");
-            }
+            Frame::Complete { status } => status,
+            other => anyhow::bail!("expected Complete, got: {other}"),
         }
     };
 
     if final_status != 0 {
         anyhow::bail!("receiver reported error status: {final_status}");
-    }
-
-    if all_chunks_sent {
-        eprintln!("  send timing: handshake={:.3}ms  prep={:.3}ms  transfer={:.3}ms  finish=<skip>",
-            t_handshake.as_secs_f64() * 1000.0,
-            t_prep.as_secs_f64() * 1000.0,
-            t_transfer.as_secs_f64() * 1000.0);
-    } else {
-        eprintln!("  send timing: handshake={:.3}ms  prep={:.3}ms  transfer={:.3}ms  finish={:.3}ms",
-            t_handshake.as_secs_f64() * 1000.0,
-            t_prep.as_secs_f64() * 1000.0,
-            t_transfer.as_secs_f64() * 1000.0,
-            t_finish.as_secs_f64() * 1000.0);
     }
 
     Ok(SyncStats {

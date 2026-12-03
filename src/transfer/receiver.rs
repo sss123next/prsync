@@ -4,8 +4,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
-
 use anyhow::{Context, Result};
 
 use xattr;
@@ -78,7 +76,6 @@ pub fn receive_file_from_manifest(
     compress_level: u8,
     progress: Option<&FileProgress>,
 ) -> Result<SyncStats> {
-    let t0 = Instant::now();
     let full_dest = dest.to_path_buf();
 
     // Determine which chunks are missing by inspecting local state
@@ -345,12 +342,6 @@ pub fn receive_file_from_manifest(
     transport.write_all(&encoded)?;
     transport.flush()?;
 
-    let t_recv = t0.elapsed();
-    eprintln!("  recv timing: {:.3}ms  ({} chunks, {:.1} MiB)",
-        t_recv.as_secs_f64() * 1000.0,
-        missing_hashes.len(),
-        bytes_sent as f64 / 1_048_576.0);
-
     Ok(SyncStats {
         total_chunks: manifest.chunks.len(),
         missing_chunks: missing_hashes.len(),
@@ -383,7 +374,6 @@ pub fn receive_file_parallel(
         anyhow::bail!("at least one transport required");
     }
 
-    let t0 = Instant::now();
     let full_dest = dest.to_path_buf();
     let total_chunks = manifest.chunks.len();
 
@@ -612,14 +602,6 @@ pub fn receive_file_parallel(
     control.flush()?;
 
     let total_bytes = bytes_sent.load(Ordering::Relaxed);
-    let t_recv = t0.elapsed();
-    eprintln!(
-        "  recv parallel timing: {:.3}ms  ({} chunks across {} threads, {:.1} MiB)",
-        t_recv.as_secs_f64() * 1000.0,
-        total_chunks_received,
-        num_data,
-        total_bytes as f64 / 1_048_576.0,
-    );
 
     Ok(SyncStats {
         total_chunks,

@@ -3,8 +3,6 @@
 //! The daemon accepts TCP or TLS connections and acts as a receiver,
 //! handling file manifests and chunk data from remote senders.
 
-use std::path::PathBuf;
-
 use anyhow::{Context, Result};
 
 use prsync::cli::args::Args;
