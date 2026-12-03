@@ -336,14 +336,8 @@ fn encode_file_info(buf: &mut Vec<u8>, info: &FileInfo) {
         buf.extend_from_slice(&chunk.offset.to_le_bytes());
         buf.extend_from_slice(&chunk.length.to_le_bytes());
         buf.extend_from_slice(&chunk.hash);
-        // Inline data: presence flag + optional length + bytes
-        if let Some(ref data) = chunk.data {
-            buf.push(1);
-            buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            buf.extend_from_slice(data);
-        } else {
-            buf.push(0);
-        }
+        // NOTE: inline data is NOT encoded per-chunk for backward compatibility.
+        // Instead, it's appended as a trailer after the xattrs section below.
     }
 
     // Extended attributes: count, then (name_len, name_bytes, value_len, value_bytes)*
@@ -354,6 +348,26 @@ fn encode_file_info(buf: &mut Vec<u8>, info: &FileInfo) {
         let value_len = value.len() as u32;
         buf.extend_from_slice(&value_len.to_le_bytes());
         buf.extend_from_slice(value);
+    }
+
+    // ── Inline data trailer (after xattrs, backward compatible) ──
+    //
+    // Chunks with inline data store their content here rather than
+    // in the per-chunk section.  Old decoders stop after xattrs and
+    // never read this trailer.  New decoders check for it and apply
+    // the embedded data back to the corresponding chunks.
+    let inline_chunks: Vec<_> = info.chunks.iter().filter(|c| c.data.is_some()).collect();
+    if !inline_chunks.is_empty() {
+        buf.push(1); // trailer present flag
+        let count = inline_chunks.len() as u32;
+        buf.extend_from_slice(&count.to_le_bytes());
+        for (idx, chunk) in info.chunks.iter().enumerate() {
+            if let Some(ref data) = chunk.data {
+                buf.extend_from_slice(&(idx as u32).to_le_bytes());
+                buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                buf.extend_from_slice(data);
+            }
+        }
     }
 }
 
@@ -406,21 +420,7 @@ fn decode_file_info(cursor: &mut std::io::Cursor<&[u8]>) -> Result<FileInfo> {
         let length = read_u32(cursor)?;
         let mut hash = [0u8; 16];
         cursor.read_exact(&mut hash)?;
-        // Inline data: presence flag
-        let data = if cursor.position() < cursor.get_ref().len() as u64 {
-            let present = read_u8(cursor)?;
-            if present != 0 {
-                let data_len = read_u32(cursor)? as usize;
-                let mut data_buf = vec![0u8; data_len];
-                cursor.read_exact(&mut data_buf)?;
-                Some(data_buf)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        chunks.push(ChunkInfo { offset, length, hash, data });
+        chunks.push(ChunkInfo { offset, length, hash, data: None });
     }
 
     // Extended attributes: present only when there is remaining payload data.
@@ -435,6 +435,28 @@ fn decode_file_info(cursor: &mut std::io::Cursor<&[u8]>) -> Result<FileInfo> {
             let mut value = vec![0u8; value_len];
             cursor.read_exact(&mut value)?;
             xattrs.push((name, value));
+        }
+    }
+
+    // ── Inline data trailer (backward compatible) ───────────────
+    //
+    // After the xattrs block, a new-style sender may append inline
+    // chunk data.  Old decoders stop after xattrs because position
+    // ≥ len at this point (xattrs consumed all remaining data).
+    // New decoders check for one more byte.
+    if cursor.position() < cursor.get_ref().len() as u64 {
+        let present = read_u8(cursor)?;
+        if present != 0 {
+            let count = read_u32(cursor)? as usize;
+            for _ in 0..count {
+                let idx = read_u32(cursor)? as usize;
+                let data_len = read_u32(cursor)? as usize;
+                let mut data_buf = vec![0u8; data_len];
+                cursor.read_exact(&mut data_buf)?;
+                if idx < chunks.len() {
+                    chunks[idx].data = Some(data_buf);
+                }
+            }
         }
     }
 
