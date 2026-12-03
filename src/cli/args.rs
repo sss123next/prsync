@@ -39,92 +39,136 @@ pub struct Args {
 
     /// Archive mode: -rlptgoD (recursive, links, perms, times, group,
     /// owner, devices). Equivalent to -rlptgoD.
-    #[arg(short = 'a', long)]
+    #[arg(short = 'a', long, overrides_with = "no_archive")]
     pub archive: bool,
+    #[arg(long = "no-archive", hide = true, overrides_with = "archive")]
+    pub no_archive: bool,
 
     /// Recurse into directories
-    #[arg(short = 'r', long)]
+    #[arg(short = 'r', long, overrides_with = "no_recursive")]
     pub recursive: bool,
+    #[arg(long = "no-recursive", hide = true, overrides_with = "recursive")]
+    pub no_recursive: bool,
 
     /// Verbose output
-    #[arg(short = 'v', long)]
+    #[arg(short = 'v', long, overrides_with = "no_verbose")]
     pub verbose: bool,
+    #[arg(long = "no-verbose", hide = true, overrides_with = "verbose")]
+    pub no_verbose: bool,
 
     /// Compress data during transfer
-    #[arg(short = 'z', long)]
+    #[arg(short = 'z', long, overrides_with = "no_compress")]
     pub compress: bool,
+    #[arg(long = "no-compress", hide = true, overrides_with = "compress")]
+    pub no_compress: bool,
 
     /// Preserve modification times
-    #[arg(short = 't', long)]
+    #[arg(short = 't', long, overrides_with = "no_times")]
     pub times: bool,
+    #[arg(long = "no-times", hide = true, overrides_with = "times")]
+    pub no_times: bool,
 
     /// Delete extraneous files from destination directories
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_delete")]
     pub delete: bool,
+    #[arg(long = "no-delete", hide = true, overrides_with = "delete")]
+    pub no_delete: bool,
 
     /// Show progress during transfer
-    #[arg(short = 'P', long)]
+    #[arg(short = 'P', long, overrides_with = "no_progress")]
     pub progress: bool,
+    #[arg(long = "no-progress", hide = true, overrides_with = "progress")]
+    pub no_progress: bool,
 
     /// Perform a trial run with no changes made
-    #[arg(short = 'n', long)]
+    #[arg(short = 'n', long, overrides_with = "no_dry_run")]
     pub dry_run: bool,
+    #[arg(long = "no-dry-run", hide = true, overrides_with = "dry_run")]
+    pub no_dry_run: bool,
 
     /// Output numbers in human-readable format
-    #[arg(short = 'h', long = "human-readable")]
+    #[arg(short = 'h', long = "human-readable", overrides_with = "no_human_readable")]
     pub human_readable: bool,
+    #[arg(long = "no-human-readable", hide = true, overrides_with = "human_readable")]
+    pub no_human_readable: bool,
 
     /// Print file-change summary
-    #[arg(short = 'i', long = "itemize-changes")]
+    #[arg(short = 'i', long = "itemize-changes", overrides_with = "no_itemize_changes")]
     pub itemize_changes: bool,
+    #[arg(long = "no-itemize-changes", hide = true, overrides_with = "itemize_changes")]
+    pub no_itemize_changes: bool,
 
     /// Output statistics at the end
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_stats")]
     pub stats: bool,
+    #[arg(long = "no-stats", hide = true, overrides_with = "stats")]
+    pub no_stats: bool,
 
     /// Handle sparse files efficiently (mapped from rsync -S)
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, overrides_with = "no_sparse")]
     pub sparse: bool,
+    #[arg(long = "no-sparse", hide = true, overrides_with = "sparse")]
+    pub no_sparse: bool,
 
     /// Suppress non-error messages (mapped from rsync -q)
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, overrides_with = "no_quiet")]
     pub quiet: bool,
+    #[arg(long = "no-quiet", hide = true, overrides_with = "quiet")]
+    pub no_quiet: bool,
 
     /// Skip based on checksum, not mod-time & size (mapped from rsync -c)
-    #[arg(long = "checksum-skip", hide = true)]
+    #[arg(long = "checksum-skip", hide = true, overrides_with = "no_checksum_skip")]
     pub checksum_skip: bool,
+    #[arg(long = "no-checksum-skip", hide = true, overrides_with = "checksum_skip")]
+    pub no_checksum_skip: bool,
 
     /// One file system: don't cross filesystem boundaries (-x)
-    #[arg(short = 'x', long = "one-file-system")]
+    #[arg(short = 'x', long = "one-file-system", overrides_with = "no_one_file_system")]
     pub one_file_system: bool,
+    #[arg(long = "no-one-file-system", hide = true, overrides_with = "one_file_system")]
+    pub no_one_file_system: bool,
 
     /// Preserve hard links (-H)
-    #[arg(short = 'H')]
+    #[arg(short = 'H', overrides_with = "no_hard_links")]
     pub hard_links: bool,
+    #[arg(long = "no-hard-links", hide = true, overrides_with = "hard_links")]
+    pub no_hard_links: bool,
 
     /// Preserve extended attributes (-X)
-    #[arg(short = 'X', long)]
+    #[arg(short = 'X', long, overrides_with = "no_xattrs")]
     pub xattrs: bool,
+    #[arg(long = "no-xattrs", hide = true, overrides_with = "xattrs")]
+    pub no_xattrs: bool,
 
     /// Copy symlinks as symlinks (-l)
-    #[arg(short = 'l', long)]
+    #[arg(short = 'l', long, overrides_with = "no_links")]
     pub links: bool,
+    #[arg(long = "no-links", hide = true, overrides_with = "links")]
+    pub no_links: bool,
 
     /// Preserve ACLs (-A, implies --xattrs for POSIX ACL xattrs)
-    #[arg(short = 'A', long)]
+    #[arg(short = 'A', long, overrides_with = "no_acls")]
     pub acls: bool,
+    #[arg(long = "no-acls", hide = true, overrides_with = "acls")]
+    pub no_acls: bool,
 
     /// Preserve owner (super-user only, -o)
-    #[arg(short = 'o', long)]
+    #[arg(short = 'o', long, overrides_with = "no_owner")]
     pub owner: bool,
+    #[arg(long = "no-owner", hide = true, overrides_with = "owner")]
+    pub no_owner: bool,
 
     /// Preserve group (-g)
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, overrides_with = "no_group")]
     pub group: bool,
+    #[arg(long = "no-group", hide = true, overrides_with = "group")]
+    pub no_group: bool,
 
     /// Preserve device files (character and block specials, -D)
-    #[arg(short = 'D', long)]
+    #[arg(short = 'D', long, overrides_with = "no_devices")]
     pub devices: bool,
+    #[arg(long = "no-devices", hide = true, overrides_with = "devices")]
+    pub no_devices: bool,
 
     // ── Filter rules ───────────────────────────────────────────────
 
@@ -169,11 +213,27 @@ pub struct Args {
     #[arg(long = "batch-buf")]
     pub batch_buf: Option<usize>,
 
+    /// Max files per BatchFileList batch (default: 1000).
+    /// Controls how many file manifests are sent together; higher
+    /// values reduce per-batch overhead but increase memory for
+    /// in-flight manifests.
+    #[arg(long = "batch-files", default_value = "1000")]
+    pub batch_files: usize,
+
+    /// Max estimated manifest memory per batch in MiB (default: 256).
+    /// Batch is cut when accumulated manifest memory exceeds this
+    /// value (estimated from file size / chunk size × 28 bytes per
+    /// chunk).  Prevents OOM when transferring repos with huge files.
+    #[arg(long = "batch-memory", default_value = "256")]
+    pub batch_memory_mb: usize,
+
     // ── Advanced options ────────────────────────────────────────────
 
     /// Enable rsync-compatible mode
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_rsync_compat")]
     pub rsync_compat: bool,
+    #[arg(long = "no-rsync-compat", hide = true, overrides_with = "rsync_compat")]
+    pub no_rsync_compat: bool,
 
     /// Run in daemon mode (listen for incoming connections)
     #[arg(long)]
@@ -193,16 +253,22 @@ pub struct Args {
     /// Used implicitly by SSH orchestration so the daemon doesn't
     /// outlive the SSH control connection.  A dangling daemon holds
     /// the listen port and causes "port busy" on subsequent runs.
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_oneshot")]
     pub oneshot: bool,
+    #[arg(long = "no-oneshot", hide = true, overrides_with = "oneshot")]
+    pub no_oneshot: bool,
 
     /// Enable TLS for native protocol (default: plain TCP for max speed)
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_tls")]
     pub tls: bool,
+    #[arg(long = "no-tls", hide = true, overrides_with = "tls")]
+    pub no_tls: bool,
 
     /// Use QUIC transport (UDP, always encrypted, multiplexed streams)
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_quic")]
     pub quic: bool,
+    #[arg(long = "no-quic", hide = true, overrides_with = "quic")]
+    pub no_quic: bool,
 
     /// QUIC performance preset: fast, gigabit, internet.
     ///
@@ -278,8 +344,10 @@ pub struct Args {
     pub bench_size: Option<String>,
 
     /// Enable compression in benchmark mode
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_bench_compress")]
     pub bench_compress: bool,
+    #[arg(long = "no-bench-compress", hide = true, overrides_with = "bench_compress")]
+    pub no_bench_compress: bool,
 
     /// Hash algorithm for benchmark: xxh128, blake3 (default: xxh128)
     #[arg(long, default_value = "xxh128")]
@@ -304,8 +372,10 @@ pub struct Args {
     /// Without this flag, SSH is used only to orchestrate: it starts a
     /// prsync daemon on the remote side, then the client connects
     /// directly via native TCP (LAN) or TLS (WAN).
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_ssh")]
     pub ssh: bool,
+    #[arg(long = "no-ssh", hide = true, overrides_with = "ssh")]
+    pub no_ssh: bool,
 
     /// Target link speed in Mbps for auto-tuning (e.g. "10000" for 10GbE).
     /// Only used when --parallel=0.  Default: detected from ethtool/sysfs.
@@ -384,40 +454,64 @@ pub enum QuicPreset {
 }
 
 impl Args {
+    // ── Negation-aware flag helpers ─────────────────────────────
+
+    /// Evaluate a flag that can be negated via `--no-*`.
+    ///
+    /// Returns `false` when the negation flag is set, otherwise
+    /// returns `value`.  Use this for stand-alone boolean flags.
+    #[inline]
+    fn flag(&self, value: bool, negated: bool) -> bool {
+        !negated && value
+    }
+
+    /// Evaluate a flag that is also implied by another flag (e.g.
+    /// archive) and can be negated via `--no-*`.
+    ///
+    /// Returns `false` when the negation flag is set, otherwise
+    /// returns `value || implied`.  This lets `--no-times` override
+    /// `--archive`'s implication.
+    #[inline]
+    fn flag_or(&self, value: bool, implied: bool, negated: bool) -> bool {
+        if negated { false } else { value || implied }
+    }
+
+    // ── Flag helpers ────────────────────────────────────────────
+
     /// Whether archive mode is active (sets -rlptgoD).
     #[inline]
     pub fn is_archive(&self) -> bool {
-        self.archive
+        self.flag(self.archive, self.no_archive)
     }
 
     /// Whether to preserve owner (-o or -a).
     #[inline]
     pub fn should_preserve_owner(&self) -> bool {
-        self.owner || self.archive
+        self.flag_or(self.owner, self.archive, self.no_owner)
     }
 
     /// Whether to preserve group (-g or -a).
     #[inline]
     pub fn should_preserve_group(&self) -> bool {
-        self.group || self.archive
+        self.flag_or(self.group, self.archive, self.no_group)
     }
 
     /// Whether to preserve device files (-D or -a).
     #[inline]
     pub fn should_preserve_devices(&self) -> bool {
-        self.devices || self.archive
+        self.flag_or(self.devices, self.archive, self.no_devices)
     }
 
     /// Whether to preserve modification times (-t or -a).
     #[inline]
     pub fn should_preserve_times(&self) -> bool {
-        self.times || self.archive
+        self.flag_or(self.times, self.archive, self.no_times)
     }
 
     /// Whether to preserve symlinks as symlinks (-l or -a).
     #[inline]
     pub fn should_preserve_links(&self) -> bool {
-        self.links || self.archive
+        self.flag_or(self.links, self.archive, self.no_links)
     }
 
     /// Resolve effective chunk size based on profile, args, and file size.
@@ -537,22 +631,31 @@ impl Args {
     }
 
     /// Effective compression: explicit `-z` or profile default.
+    /// `--no-compress` explicitly disables compression.
     pub fn effective_compress(&self) -> bool {
-        self.compress || self.profile_compression()
+        self.flag_or(self.compress, self.profile_compression(), self.no_compress)
     }
 
     /// Effective transport: explicit `--quic` / `--tls` or profile default.
+    /// `--no-quic` and `--no-tls` explicitly negate their respective transports.
     /// Returns `Some(true)` for QUIC, `Some(false)` for TLS, `None` for TCP.
     pub fn effective_transport(&self) -> Option<bool> {
-        if self.quic {
-            Some(true)
-        } else if self.tls {
-            Some(false)
-        } else if self.profile_uses_quic() {
-            Some(true)
-        } else {
-            None // plain TCP
+        // --no-quic overrides both explicit --quic and profile default
+        let want_quic = self.quic || self.profile_uses_quic();
+        let want_quic = if self.no_quic { false } else { want_quic };
+
+        if want_quic {
+            return Some(true);
         }
+
+        // --no-tls overrides explicit --tls
+        let want_tls = if self.no_tls { false } else { self.tls };
+
+        if want_tls {
+            return Some(false);
+        }
+
+        None // plain TCP
     }
 
     // ── QUIC tuning helpers ─────────────────────────────────────
@@ -732,14 +835,14 @@ impl Args {
     /// For remote hosts on private networks, `None` (TCP) is used unless
     /// `--tls` or `--quic` is explicitly set.
     pub fn transport_for_host(&self, host: &str) -> Option<bool> {
-        // Explicit flags take precedence
-        if self.quic {
+        // Explicit flags take precedence, respecting --no-* negation
+        if self.quic && !self.no_quic {
             return Some(true);
         }
-        if self.tls {
+        if self.tls && !self.no_tls {
             return Some(false);
         }
-        if self.profile_uses_quic() {
+        if !self.no_quic && self.profile_uses_quic() {
             return Some(true);
         }
 

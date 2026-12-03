@@ -13,20 +13,37 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::hash;
-use crate::io::mmap_io::MappedFile;
 use crate::scan::chunker::Chunker;
 
 use super::frame::{ChunkInfo, FileInfo};
+
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 
 /// Build a chunk manifest for a single file.
 ///
 /// Memory-maps the file, chunks it, hashes each chunk, and returns
 /// a `FileInfo` with the full chunk list.
 pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
-    let file = MappedFile::open(path)
-        .with_context(|| format!("failed to mmap for manifest: {}", path.display()))?;
-    let data = file.as_slice();
-    let file_size = data.len() as u64;
+    build_file_manifest_impl(path, target_size, true)
+}
+
+/// Build a chunk manifest using streaming reads (no mmap).
+///
+/// Same as [`build_file_manifest`] but reads the file sequentially
+/// with a sliding window instead of memory-mapping it.  Avoids
+/// filling the page cache with large files, at the cost of losing
+/// parallel chunk hashing.
+pub fn build_file_manifest_streaming(path: &Path, target_size: u64) -> Result<FileInfo> {
+    build_file_manifest_impl(path, target_size, false)
+}
+
+/// Internal implementation: if `use_mmap` is true, memory-map the file
+/// and hash chunks in parallel; otherwise stream it sequentially.
+fn build_file_manifest_impl(path: &Path, target_size: u64, use_mmap: bool) -> Result<FileInfo> {
+    let file_size = std::fs::metadata(path)
+        .with_context(|| format!("failed to stat: {}", path.display()))?
+        .len();
 
     if file_size == 0 {
         return Ok(FileInfo {
@@ -39,7 +56,8 @@ pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
         });
     }
 
-    let metadata = std::fs::metadata(path)?;
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("failed to stat: {}", path.display()))?;
     let mtime = metadata
         .modified()
         .ok()
@@ -47,13 +65,38 @@ pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
         .map_or(0, |d| d.as_secs());
     let mode = mode_from_metadata(&metadata);
 
+    if use_mmap && file_size <= 64 * 1024 * 1024 {
+        // Small files: mmap + parallel hash.
+        return build_file_manifest_mmap(path, target_size, file_size, mtime, mode);
+    }
+
+    // Large files or streaming mode: sequential read, one chunk at a time.
+    build_file_manifest_read(path, target_size, file_size, mtime, mode)
+}
+
+/// mmap-based manifest builder for small files (< 64 MiB).
+fn build_file_manifest_mmap(
+    path: &Path,
+    target_size: u64,
+    file_size: u64,
+    mtime: u64,
+    mode: u32,
+) -> Result<FileInfo> {
+    use crate::io::mmap_io::MappedFile;
+
+    let file = MappedFile::open(path)
+        .with_context(|| format!("failed to mmap for manifest: {}", path.display()))?;
+    let data = file.as_slice();
+
     let chunker = Chunker::new(file_size, target_size);
     let mut raw_chunks = chunker.chunk_all(data);
 
-    // Hash all chunks in parallel using rayon — embarrassingly parallel.
+    // Hash all chunks in parallel using rayon.
     hash::hash_chunks_parallel(&mut raw_chunks, data);
 
-    // Convert scanner Chunks to protocol ChunkInfos (same fields).
+    // Done reading — hint kernel to reclaim pages.
+    file.drop_pages();
+
     let chunks: Vec<ChunkInfo> = raw_chunks
         .into_iter()
         .map(|c| ChunkInfo {
@@ -63,6 +106,101 @@ pub fn build_file_manifest(path: &Path, target_size: u64) -> Result<FileInfo> {
             data: None,
         })
         .collect();
+
+    Ok(FileInfo {
+        path: path.to_string_lossy().to_string(),
+        size: file_size,
+        mtime,
+        mode,
+        chunks,
+        xattrs: Vec::new(),
+    })
+}
+
+/// Streaming manifest builder — no mmap, minimal page cache impact.
+fn build_file_manifest_read(
+    path: &Path,
+    target_size: u64,
+    file_size: u64,
+    mtime: u64,
+    mode: u32,
+) -> Result<FileInfo> {
+    use std::os::unix::fs::FileExt;
+
+    let chunker = Chunker::new(file_size, target_size);
+    let max_chunk = chunker.max_size as usize; // 2 × target
+    let mut buf = vec![0u8; max_chunk];
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open: {}", path.display()))?;
+    let fd = file.as_raw_fd();
+
+    let mut file_pos: u64 = 0;
+    let mut buf_valid: usize = 0;
+    let mut chunks: Vec<ChunkInfo> = Vec::new();
+
+    while file_pos < file_size {
+        // Fill the sliding window via pread.
+        if buf_valid < max_chunk {
+            let remaining = (file_size - file_pos) as usize;
+            let want = max_chunk - buf_valid;
+            let to_read = want.min(remaining);
+            if to_read == 0 {
+                break;
+            }
+            if buf_valid > 0 && buf_valid < max_chunk {
+                buf.copy_within(0..buf_valid, 0);
+            }
+            let n = file
+                .read_at(&mut buf[buf_valid..buf_valid + to_read], file_pos)
+                .with_context(|| format!("failed to read: {}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            buf_valid += n;
+        }
+
+        if buf_valid == 0 {
+            break;
+        }
+
+        let remaining_in_file = file_size - file_pos;
+        let window_data = &buf[..buf_valid];
+        let chunk_len = chunker.find_boundary(window_data, 0, remaining_in_file);
+
+        let actual_len = (chunk_len as usize).min(buf_valid);
+        if actual_len == 0 {
+            break;
+        }
+
+        // Hash this chunk's content from the buffer.
+        let hash = hash::hash_default(&buf[..actual_len]);
+
+        chunks.push(ChunkInfo {
+            offset: file_pos,
+            length: actual_len as u32,
+            hash,
+            data: None,
+        });
+
+        // Drop the just-read region from kernel page cache immediately.
+        // This prevents tmpfs page cache from filling up in sandboxed env.
+        unsafe {
+            libc::posix_fadvise(
+                fd,
+                file_pos as i64,
+                actual_len as i64,
+                libc::POSIX_FADV_DONTNEED,
+            );
+        }
+
+        // Slide window: move unconsumed tail data to front.
+        let keep = buf_valid.saturating_sub(actual_len);
+        if keep > 0 {
+            buf.copy_within(actual_len..buf_valid, 0);
+        }
+        buf_valid = keep;
+        file_pos += actual_len as u64;
+    }
 
     Ok(FileInfo {
         path: path.to_string_lossy().to_string(),

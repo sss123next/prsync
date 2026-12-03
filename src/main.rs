@@ -799,31 +799,32 @@ fn run_sender(args: &Args) -> ExitCode {
         use std::collections::HashMap;
         let mut hard_link_map: HashMap<(u64, u64), String> = HashMap::new();
 
-        // ── Batch file transfer ────────────────────────────────
+        // ── Batch + Tiny file transfer ──────────────────────────
         //
-        // Instead of one-at-a-time FileManifest→ChunkRequest→ChunkData→Complete
-        // per file (which costs ~1 RTT per file), we batch all manifests,
-        // get all responses, then send all chunk data consecutively.
-        // Completes arrive interleaved on the wire with zero extra RTT.
-        //
-        // Phase 1: send out-of-band frames (Symlink, HardLink) and
-        //          collect all regular file manifests.
-        // Phase 2: send BatchFileList, read BatchFileResponse.
-        // Phase 3: send all chunk data, read all Completes.
+        // Phase 1: send Symlink/HardLink frames inline; collect
+        //          file metadata (NO manifest building yet) +
+        //          read tiny file content directly.
+        // Phase 2: in batches, build manifests for batch_size files,
+        //          send BatchFileList, stream chunks, read Completes.
+        // Phase 3: send TinyBatch (all tiny files, single fsync).
         // Phase 4: send EndOfTree.
 
-        struct BatchEntryData {
+        /// Lightweight file metadata collected before manifests are built.
+        #[derive(Debug, Clone)]
+        struct FileMeta {
             entry_path: std::path::PathBuf,
-            manifest: prsync::transfer::proto::frame::FileInfo,
             rel_path: std::path::PathBuf,
-            ino_key: (u64, u64),
-            nlink: u64,
+            manifest_path: String,
             file_size: u64,
+            dev: u64,
+            ino: u64,
+            nlink: u64,
         }
 
-        let mut batch_data: Vec<BatchEntryData> = Vec::new();
+        let mut file_metas: Vec<FileMeta> = Vec::new();
+        let mut tiny_files: Vec<prsync::transfer::proto::frame::TinyEntry> = Vec::new();
 
-        // ── Phase 1: non-file frames + manifest collection ──────
+        // ── Phase 1: non-file frames + metadata collection ──────
         for (_idx, entry) in files.iter().enumerate() {
             if entry.is_dir {
                 continue;
@@ -907,77 +908,114 @@ fn run_sender(args: &Args) -> ExitCode {
                 }
             }
 
-            // ── Build manifest (no inline data — batch mode) ────
-            let target_size = if effective_chunk > 0 {
-                effective_chunk
-            } else {
-                args.effective_chunk_size(entry.size)
-            };
-            let mut manifest = match prsync::transfer::proto::manifest::build_file_manifest(
-                &entry.path,
-                target_size,
-            ) {
-                Ok(m) => m,
-                Err(e) => {
-                    eprintln!("prsync: error building manifest for {}: {e:#}", entry.path.display());
-                    continue;
+            // ── Tiny file: read directly, skip chunked transfer ──
+            if entry.size > 0 && entry.size <= prsync::transfer::proto::frame::TINY_THRESHOLD {
+                let content = match std::fs::read(&entry.path) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("prsync: error reading tiny file {}: {e}", entry.path.display());
+                        continue;
+                    }
+                };
+                let mtime = entry.modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+
+                tiny_files.push(prsync::transfer::proto::frame::TinyEntry {
+                    path: manifest_path_str,
+                    mode: entry.mode,
+                    mtime,
+                    data: content,
+                });
+                total_stats.total_bytes += entry.size;
+                if args.verbose || args.itemize_changes {
+                    eprintln!("  tiny  {}", entry.relative_path.display());
                 }
-            };
-            manifest.path = manifest_path_str;
-
-            if args.xattrs {
-                prsync::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &entry.path);
-            }
-            if args.acls {
-                prsync::transfer::proto::manifest::fill_file_acls(&mut manifest, &entry.path);
+                continue;
             }
 
-            // NB: inline data disabled in batch mode — the response
-            // already tells us what's missing, and chunks are streamed
-            // consecutively without RTT gaps, so there's no round-trip
-            // to eliminate.
-
-            batch_data.push(BatchEntryData {
+            // ── Regular file: store metadata (manifest built later) ─
+            file_metas.push(FileMeta {
                 entry_path: entry.path.clone(),
-                manifest,
-                rel_path: manifest_path,
-                ino_key,
-                nlink: entry.nlink,
+                rel_path: entry.relative_path.clone(),
+                manifest_path: manifest_path_str,
                 file_size: entry.size,
+                dev: entry.dev,
+                ino: entry.ino,
+                nlink: entry.nlink,
             });
         }
 
-        // ── Phase 2: send batch, read response ──────────────────
-        if batch_data.is_empty() {
-            // No files to transfer — send EndOfTree directly
-            let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
-            let eot_encoded =
-                prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
-            if let Err(e) = transport.write_all(&eot_encoded).and_then(|_| transport.flush()) {
-                eprintln!("prsync: failed to send EndOfTree: {e:#}");
-                transport.close().ok();
-                return ExitCode::FAILURE;
+        // ── Phase 1b: DirBatch — lightweight changed-file detection ──
+        //
+        // Send a metadata-only directory listing to the receiver.
+        // The receiver compares mtime+size against local files and
+        // responds with a boolean vector (true = changed/absent).
+        // We then only build manifests (expensive!) for files that
+        // actually need updating.
+        let dir_entries: Vec<prsync::transfer::proto::frame::DirBatchEntry> = {
+            let mut entries = Vec::with_capacity(tiny_files.len() + file_metas.len());
+            for te in &tiny_files {
+                entries.push(prsync::transfer::proto::frame::DirBatchEntry {
+                    path: te.path.clone(),
+                    size: te.data.len() as u64,
+                    mtime: te.mtime,
+                    mode: te.mode,
+                });
             }
-            return ExitCode::SUCCESS;
-        }
+            for fm in &file_metas {
+                // We need mtime and mode — read them from metadata.
+                // This is a cheap stat(), not a manifest build.
+                let meta = match std::fs::metadata(&fm.entry_path) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("prsync: stat failed for {}: {e}", fm.entry_path.display());
+                        continue;
+                    }
+                };
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                #[cfg(unix)] {
+                    use std::os::unix::fs::PermissionsExt;
+                    entries.push(prsync::transfer::proto::frame::DirBatchEntry {
+                        path: fm.manifest_path.clone(),
+                        size: fm.file_size,
+                        mtime,
+                        mode: meta.permissions().mode(),
+                    });
+                }
+                #[cfg(not(unix))] {
+                    entries.push(prsync::transfer::proto::frame::DirBatchEntry {
+                        path: fm.manifest_path.clone(),
+                        size: fm.file_size,
+                        mtime,
+                        mode: 0o644,
+                    });
+                }
+            }
+            entries
+        };
 
-        if args.verbose {
-            eprintln!("prsync: sending BatchFileList with {} files", batch_data.len());
-        }
-        let manifests: Vec<_> = batch_data.iter().map(|d| d.manifest.clone()).collect();
-        let batch_frame = prsync::transfer::proto::frame::Frame::BatchFileList { files: manifests };
-        let batch_encoded = prsync::transfer::proto::codec::encode_frame(&batch_frame)
-            .expect("encode BatchFileList");
-        if let Err(e) = transport.write_all(&batch_encoded).and_then(|_| transport.flush()) {
-            eprintln!("prsync: error sending BatchFileList: {e:#}");
+        // Send DirBatch
+        let dir_frame = prsync::transfer::proto::frame::Frame::DirBatch { entries: dir_entries.clone() };
+        let dir_encoded = prsync::transfer::proto::codec::encode_frame(&dir_frame)
+            .expect("encode DirBatch");
+        if let Err(e) = transport.write_all(&dir_encoded).and_then(|_| transport.flush()) {
+            eprintln!("prsync: error sending DirBatch: {e:#}");
             transport.close().ok();
             return ExitCode::FAILURE;
         }
 
+        // Read DirBatchResponse
         let resp_buf = match prsync::transfer::proto::codec::read_frame(&mut *transport) {
             Ok(buf) => buf,
             Err(e) => {
-                eprintln!("prsync: error reading BatchFileResponse: {e:#}");
+                eprintln!("prsync: error reading DirBatchResponse: {e:#}");
                 transport.close().ok();
                 return ExitCode::FAILURE;
             }
@@ -985,108 +1023,292 @@ fn run_sender(args: &Args) -> ExitCode {
         let (resp_frame, _) = match prsync::transfer::proto::codec::decode_frame(&resp_buf) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("prsync: error decoding BatchFileResponse: {e:#}");
+                eprintln!("prsync: error decoding DirBatchResponse: {e:#}");
                 transport.close().ok();
                 return ExitCode::FAILURE;
             }
         };
-        let results = match resp_frame {
-            prsync::transfer::proto::frame::Frame::BatchFileResponse { results } => results,
+        let changed = match resp_frame {
+            prsync::transfer::proto::frame::Frame::DirBatchResponse { changed } => changed,
             other => {
-                eprintln!("prsync: expected BatchFileResponse, got: {other}");
+                eprintln!("prsync: expected DirBatchResponse, got: {other}");
                 transport.close().ok();
                 return ExitCode::FAILURE;
             }
         };
 
-        // ── Phase 3: send all chunks ────────────────────────────
-        let mut stats_batch: Vec<(u64, u64, u64)> = Vec::new(); // (chunks_total, missing_chunks, bytes_sent)
-
-        for (i, result) in results.iter().enumerate() {
-            match result {
-                prsync::transfer::proto::frame::BatchEntry::ChunkRequest { chunk_hashes } => {
-                    let data = &batch_data[i];
-                    let bytes_sent = match prsync::transfer::sender::send_chunks(
-                        &mut *transport,
-                        &data.entry_path,
-                        &data.manifest,
-                        chunk_hashes,
-                        effective_compress,
-                        effective_algo,
-                        effective_level,
-                        None,
-                    ) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            eprintln!("prsync: error sending chunks for {}: {e:#}", data.manifest.path);
-                            let cancel = prsync::transfer::proto::frame::Frame::Cancel {
-                                reason: format!("chunk error: {e:#}"),
-                            };
-                            if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
-                                let _ = transport.write_all(&encoded);
-                            }
-                            transport.close().ok();
-                            return ExitCode::FAILURE;
-                        }
-                    };
-                    stats_batch.push((
-                        data.manifest.chunks.len() as u64,
-                        chunk_hashes.len() as u64,
-                        bytes_sent,
-                    ));
-                }
-                prsync::transfer::proto::frame::BatchEntry::Complete { .. } => {
-                    stats_batch.push((batch_data[i].manifest.chunks.len() as u64, 0, 0));
-                }
-            }
+        if args.verbose {
+            let total = dir_entries.len();
+            let n_changed = changed.iter().filter(|&&c| c).count();
+            eprintln!("prsync: DirBatch: {total} entries, {n_changed} changed");
         }
 
-        // ── Read all Completes (already buffered, zero RTT) ─────
-        for (i, result) in results.iter().enumerate() {
-            if let prsync::transfer::proto::frame::BatchEntry::ChunkRequest { .. } = result {
-                if let Err(e) = prsync::transfer::sender::read_complete(&mut *transport) {
-                    eprintln!("prsync: error reading Complete for {}: {e:#}", batch_data[i].manifest.path);
+        // ── Filter file_metas and tiny_files to changed only ──
+        let tiny_count = tiny_files.len();
+        let changed_tiny: Vec<bool> = changed[..tiny_count].to_vec();
+        let changed_meta: Vec<bool> = changed[tiny_count..].to_vec();
+
+        tiny_files = tiny_files.into_iter()
+            .enumerate()
+            .filter(|(i, _)| changed_tiny[*i])
+            .map(|(_, e)| e)
+            .collect();
+
+        let original_meta_len = file_metas.len();
+        file_metas = file_metas.into_iter()
+            .enumerate()
+            .filter(|(i, _)| changed_meta[*i])
+            .map(|(_, e)| e)
+            .collect();
+
+        if args.verbose {
+            eprintln!(
+                "prsync: filtered: {} tiny files → {}, {} meta files → {}",
+                tiny_count, tiny_files.len(),
+                original_meta_len, file_metas.len(),
+            );
+        }
+
+        // ── Phase 1c: send TinyBatch (only changed tiny files) ──
+        if !tiny_files.is_empty() {
+            let max_tiny_payload = prsync::transfer::proto::codec::MAX_FRAME_SIZE as usize - 4096;
+            let mut tiny_offset = 0;
+            while tiny_offset < tiny_files.len() {
+                let mut sub_entries: Vec<prsync::transfer::proto::frame::TinyEntry> = Vec::new();
+                let mut estimated_size: usize = 0;
+
+                for entry in tiny_files[tiny_offset..].iter() {
+                    let entry_size = entry.path.len() + 20 + entry.data.len();
+                    let frame_overhead = 5;
+                    if estimated_size + entry_size + frame_overhead > max_tiny_payload {
+                        break;
+                    }
+                    estimated_size += entry_size;
+                    sub_entries.push(entry.clone());
+                }
+
+                if sub_entries.is_empty() {
+                    sub_entries.push(tiny_files[tiny_offset].clone());
+                }
+
+                let sub_count = sub_entries.len();
+                let tb = prsync::transfer::proto::frame::Frame::TinyBatch { files: sub_entries };
+                let encoded = prsync::transfer::proto::codec::encode_frame(&tb)
+                    .expect("encode TinyBatch");
+                if let Err(e) = transport.write_all(&encoded).and_then(|_| transport.flush()) {
+                    eprintln!("prsync: error sending TinyBatch: {e:#}");
                     transport.close().ok();
                     return ExitCode::FAILURE;
                 }
+
+                tiny_offset += sub_count;
             }
+            // Free the tiny buffer immediately
+            tiny_files.clear();
         }
 
-        // ── Record stats, update hardlink map ───────────────────
-        for (i, result) in results.iter().enumerate() {
-            let data = &batch_data[i];
-            let (chunks_total, missing, bytes_sent) = stats_batch[i];
-            total_stats.total_chunks += chunks_total as usize;
-            total_stats.missing_chunks += missing as usize;
-            total_stats.bytes_sent += bytes_sent;
-            total_stats.total_bytes += data.file_size;
+        // ── Phase 2: batch protocol — build manifests on-the-fly ──
+        let batch_files_limit = args.batch_files;
+        let batch_memory_limit = (args.batch_memory_mb as u64) * 1024 * 1024;
+        // Also cap at MAX_FRAME_SIZE minus overhead so the encoded BatchFileList
+        // frame never exceeds the decoder's size limit.
+        let max_frame_payload = prsync::transfer::proto::codec::MAX_FRAME_SIZE as u64;
+        let batch_payload_limit = batch_memory_limit.min(max_frame_payload.saturating_sub(4096));
+        let mut meta_offset = 0;
 
-            if args.hard_links && data.nlink > 1 {
-                hard_link_map.entry(data.ino_key)
-                    .or_insert_with(|| data.rel_path.to_string_lossy().to_string());
+        while meta_offset < file_metas.len() {
+            // Determine batch slice: bounded by file count AND estimated memory
+            let slice_start = meta_offset;
+            let mut accumulated_manifest_est: u64 = 0;
+            let mut slice_end = meta_offset;
+
+            for meta in file_metas[meta_offset..].iter() {
+                // Estimate manifest memory:
+                //   path.len() + overhead(40) + chunks * 28
+                let chunk_size_est = if effective_chunk > 0 { effective_chunk } else { 256 * 1024 };
+                let est_chunks = (meta.file_size / chunk_size_est).max(1);
+                let est_bytes = meta.manifest_path.len() as u64 + 40 + est_chunks * 28;
+
+                if (slice_end - slice_start) >= batch_files_limit
+                    || (accumulated_manifest_est + est_bytes > batch_payload_limit)
+                {
+                    break;
+                }
+                accumulated_manifest_est += est_bytes;
+                slice_end += 1;
             }
 
-            if args.verbose || args.itemize_changes {
-                match result {
-                    prsync::transfer::proto::frame::BatchEntry::Complete { .. } => {
-                        eprintln!(
-                            "  up-to-date  {} ({} chunks, 0 missing)",
-                            data.rel_path.display(),
-                            chunks_total,
-                        );
+            if slice_end == slice_start {
+                // Safety: should not happen; at least one file per batch
+                slice_end = slice_start + 1;
+            }
+
+            let slice = &file_metas[slice_start..slice_end];
+
+            if args.verbose {
+                eprintln!(
+                    "prsync: batch {}/{} — {} files, ~{} KB manifest est",
+                    meta_offset / batch_files_limit.max(1) + 1,
+                    (file_metas.len() + batch_files_limit - 1) / batch_files_limit.max(1),
+                    slice.len(),
+                    accumulated_manifest_est / 1024,
+                );
+            }
+
+            // ── Build manifests for this batch ────────────────────
+            struct BatchEntry {
+                entry_path: std::path::PathBuf,
+                manifest: prsync::transfer::proto::frame::FileInfo,
+                rel_path: std::path::PathBuf,
+                ino_key: (u64, u64),
+                nlink: u64,
+                file_size: u64,
+            }
+
+            let mut batch_entries: Vec<BatchEntry> = Vec::with_capacity(slice.len());
+
+            for meta in slice {
+                let target_size = if effective_chunk > 0 {
+                    effective_chunk
+                } else {
+                    args.effective_chunk_size(meta.file_size)
+                };
+
+                let mut manifest = match prsync::transfer::proto::manifest::build_file_manifest(
+                    &meta.entry_path,
+                    target_size,
+                ) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("prsync: error building manifest for {}: {e:#}", meta.entry_path.display());
+                        continue;
                     }
+                };
+                manifest.path = meta.manifest_path.clone();
+
+                if args.xattrs {
+                    prsync::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &meta.entry_path);
+                }
+                if args.acls {
+                    prsync::transfer::proto::manifest::fill_file_acls(&mut manifest, &meta.entry_path);
+                }
+
+                batch_entries.push(BatchEntry {
+                    entry_path: meta.entry_path.clone(),
+                    manifest,
+                    rel_path: meta.rel_path.clone(),
+                    ino_key: (meta.dev, meta.ino),
+                    nlink: meta.nlink,
+                    file_size: meta.file_size,
+                });
+            }
+
+            if batch_entries.is_empty() {
+                meta_offset = slice_end;
+                continue;
+            }
+
+            // ── Send BatchFileList ───────────────────────────────
+            let manifests: Vec<_> = batch_entries.iter().map(|e| e.manifest.clone()).collect();
+            let batch_frame = prsync::transfer::proto::frame::Frame::BatchFileList { files: manifests };
+            let batch_encoded = prsync::transfer::proto::codec::encode_frame(&batch_frame)
+                .expect("encode BatchFileList");
+            if let Err(e) = transport.write_all(&batch_encoded).and_then(|_| transport.flush()) {
+                eprintln!("prsync: error sending BatchFileList: {e:#}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
+            }
+
+            let resp_buf = match prsync::transfer::proto::codec::read_frame(&mut *transport) {
+                Ok(buf) => buf,
+                Err(e) => {
+                    eprintln!("prsync: error reading BatchFileResponse: {e:#}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+            };
+            let (resp_frame, _) = match prsync::transfer::proto::codec::decode_frame(&resp_buf) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("prsync: error decoding BatchFileResponse: {e:#}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+            };
+            let results = match resp_frame {
+                prsync::transfer::proto::frame::Frame::BatchFileResponse { results } => results,
+                other => {
+                    eprintln!("prsync: expected BatchFileResponse, got: {other}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            // ── Send chunks for requested files ──────────────────
+            for (i, result) in results.iter().enumerate() {
+                let be = &batch_entries[i];
+                match result {
                     prsync::transfer::proto::frame::BatchEntry::ChunkRequest { chunk_hashes } => {
-                        eprintln!(
-                            "  {}  {} ({} chunks, {} missing)",
-                            if chunk_hashes.is_empty() { "up-to-date" } else { "sent" },
-                            data.rel_path.display(),
-                            chunks_total,
-                            missing,
-                        );
+                        let bytes_sent = match prsync::transfer::sender::send_chunks(
+                            &mut *transport,
+                            &be.entry_path,
+                            &be.manifest,
+                            chunk_hashes,
+                            effective_compress,
+                            effective_algo,
+                            effective_level,
+                            None,
+                        ) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                eprintln!("prsync: error sending chunks for {}: {e:#}", be.manifest.path);
+                                let cancel = prsync::transfer::proto::frame::Frame::Cancel {
+                                    reason: format!("chunk error: {e:#}"),
+                                };
+                                if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
+                                    let _ = transport.write_all(&encoded);
+                                }
+                                transport.close().ok();
+                                return ExitCode::FAILURE;
+                            }
+                        };
+                        total_stats.total_chunks += be.manifest.chunks.len();
+                        total_stats.missing_chunks += chunk_hashes.len();
+                        total_stats.bytes_sent += bytes_sent;
+                        total_stats.total_bytes += be.file_size;
+                    }
+                    prsync::transfer::proto::frame::BatchEntry::Complete { .. } => {
+                        total_stats.total_chunks += be.manifest.chunks.len();
+                        total_stats.bytes_sent += 0;
+                        total_stats.total_bytes += be.file_size;
                     }
                 }
             }
+
+            // ── Read all Completes (already buffered, zero RTT) ──
+            for (i, result) in results.iter().enumerate() {
+                if let prsync::transfer::proto::frame::BatchEntry::ChunkRequest { .. } = result {
+                    if let Err(e) = prsync::transfer::sender::read_complete(&mut *transport) {
+                        eprintln!("prsync: error reading Complete for {}: {e:#}", batch_entries[i].manifest.path);
+                        transport.close().ok();
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+
+            // ── Update hardlink map ──────────────────────────────
+            for be in &batch_entries {
+                if args.hard_links && be.nlink > 1 {
+                    hard_link_map.entry(be.ino_key)
+                        .or_insert_with(|| be.rel_path.to_string_lossy().to_string());
+                }
+            }
+
+            // batch_entries and their manifests are dropped here
+            meta_offset = slice_end;
         }
+
+        // TinyBatch was already sent before Phase 2 (tiny_files cleared).
 
         // Send EndOfTree
         let eot = prsync::transfer::proto::frame::Frame::EndOfTree;

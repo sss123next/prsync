@@ -79,6 +79,37 @@ impl MappedFile {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// Hint the kernel to reclaim file-backed pages immediately.
+    ///
+    /// Call this after all reads from the mapping are complete to avoid
+    /// clogging the page cache (and cgroup memory accounting) with data
+    /// that won't be needed again.  Uses `MADV_DONTNEED` on the mapped
+    /// range; subsequent accesses will fault the data back from disk.
+    ///
+    /// Safe to call multiple times, though only the first call has effect
+    /// (subsequent calls are no-ops since the pages are already gone).
+    #[inline]
+    pub fn drop_pages(&self) {
+        if self.len == 0 {
+            return;
+        }
+        unsafe {
+            // SAFETY:
+            // - `ptr` is page-aligned (guaranteed by mmap).
+            // - `len` is a multiple of page size (rounded up by mmap)
+            //   or the file size, both valid for madvise.
+            // - The mapping is still alive (Mmap is still held).
+            // - MADV_DONTNEED on a shared read-only mapping discards
+            //   clean pages; dirty pages (none here) would be written
+            //   back first.
+            libc::madvise(
+                self.ptr as *mut libc::c_void,
+                self.len,
+                libc::MADV_DONTNEED,
+            );
+        }
+    }
 }
 
 #[cfg(test)]

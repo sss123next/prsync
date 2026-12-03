@@ -92,13 +92,26 @@ pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan
         let local_len = meta.len();
 
         if local_len == manifest.size {
-            // Full-size file — normal delta comparison via re-chunking
-            let target_size = adaptive_target(manifest.size);
-            let local_manifest =
-                super::proto::manifest::build_file_manifest(&full_dest, target_size)?;
-            let missing = find_missing_chunks(manifest, &local_manifest);
-            let n_missing = missing.len();
-            (missing, manifest.chunks.len() - n_missing)
+            // Fast path: mtime + size match — file is likely identical.
+            // Avoid re-chunking and re-hashing the entire local file.
+            let local_mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if local_mtime == manifest.mtime {
+                // All chunks are present — no transfer needed.
+                (Vec::new(), manifest.chunks.len())
+            } else {
+                // Size matches but mtime differs — full delta comparison.
+                let target_size = adaptive_target(manifest.size);
+                let local_manifest =
+                    super::proto::manifest::build_file_manifest(&full_dest, target_size)?;
+                let missing = find_missing_chunks(manifest, &local_manifest);
+                let n_missing = missing.len();
+                (missing, manifest.chunks.len() - n_missing)
+            }
         } else if should_resume(local_len, manifest.size) {
             // Partial file — verify checkpoint then scan
             if let Ok(Some(cp)) = super::checkpoint::load_checkpoint(&full_dest) {
@@ -244,6 +257,9 @@ pub fn receive_file_from_manifest(
                 transport.flush()?;
             } // else: batch mode — Complete was already in BatchFileResponse
 
+            // Preserve source mtime on the destination file.
+            set_file_mtime(&full_dest, manifest.mtime).ok();
+
             return Ok(SyncStats {
                 total_chunks: manifest.chunks.len(),
                 missing_chunks: 0,
@@ -271,6 +287,9 @@ pub fn receive_file_from_manifest(
             transport.write_all(&encoded)?;
             transport.flush()?;
 
+            // Fix mtime so subsequent syncs can skip via mtime+size.
+            set_file_mtime(&full_dest, manifest.mtime).ok();
+
             return Ok(SyncStats {
                 total_chunks: manifest.chunks.len(),
                 missing_chunks: 0,
@@ -292,6 +311,9 @@ pub fn receive_file_from_manifest(
             std::fs::write(&full_dest, &[])
                 .with_context(|| format!("failed to create empty file: {}", full_dest.display()))?;
         }
+        // Fix mtime so subsequent syncs can skip via mtime+size.
+        set_file_mtime(&full_dest, manifest.mtime).ok();
+
         return Ok(SyncStats {
             total_chunks: manifest.chunks.len(),
             missing_chunks: 0,
@@ -494,6 +516,10 @@ pub fn receive_file_from_manifest(
     super::checkpoint::remove_checkpoint(&full_dest)
         .with_context(|| format!("failed to remove checkpoint for {}", full_dest.display()))?;
 
+    // Preserve source mtime on the destination file so subsequent
+    // syncs can skip it via mtime+size comparison.
+    set_file_mtime(&full_dest, manifest.mtime).ok();
+
     // Send Complete
     let complete = Frame::Complete { status: 0 };
     let encoded = encode_frame(&complete)?;
@@ -506,6 +532,29 @@ pub fn receive_file_from_manifest(
         bytes_sent,
         total_bytes: manifest.size,
     })
+}
+
+/// Set a file's modification time (mtime) from a Unix epoch seconds value.
+#[cfg(unix)]
+fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
+    let secs = mtime_secs as i64;
+    let times = [
+        libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        libc::timespec { tv_sec: secs, tv_nsec: 0 },
+    ];
+    let path_c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))?;
+    let ret = unsafe { libc::utimensat(libc::AT_FDCWD, path_c.as_ptr(), times.as_ptr(), 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn set_file_mtime(_path: &Path, _mtime_secs: u64) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Receive a file using multiple parallel transport streams.
@@ -752,6 +801,9 @@ pub fn receive_file_parallel(
         .expect("all pool tasks completed")
         .finalize()
         .with_context(|| format!("failed to fsync: {}", full_dest.display()))?;
+
+    // Preserve source mtime on the destination file.
+    set_file_mtime(&full_dest, manifest.mtime).ok();
 
     // Send Complete on control stream
     let complete = Frame::Complete { status: 0 };

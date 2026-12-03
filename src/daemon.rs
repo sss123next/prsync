@@ -277,7 +277,13 @@ fn handle_connection(
         transport.write_all(&resp_encoded)?;
         transport.flush()?;
 
-        let settings = prsync::transfer::negotiate::negotiate(&local, &remote, &link, args);
+        // Effective link speed = min(local iface, peer iface, user override)
+        let effective_link_mbps = match args.target_speed {
+            Some(s) => s,
+            None => link.mbps.min(remote.link_speed_mbps),
+        };
+
+        let settings = prsync::transfer::negotiate::negotiate(&local, &remote, effective_link_mbps, args);
 
         eprintln!(
             "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
@@ -606,6 +612,130 @@ fn handle_prsync_files(
                     file_count += 1;
                 }
                 // Batch complete — main loop continues to expect EndOfTree
+            }
+            Frame::DirBatch { entries } => {
+                // ── DirBatch: compare metadata, respond with change vector ──
+                let mut changed = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    let clean = entry.path.trim_start_matches('/');
+                    let dest_path = dest_root.join(clean);
+
+                    let is_changed = match dest_path.metadata() {
+                        Ok(meta) => {
+                            let local_size = meta.len();
+                            let local_mtime = meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            // Changed if size or mtime differ
+                            local_size != entry.size || local_mtime != entry.mtime
+                        }
+                        Err(_) => true, // file does not exist → changed
+                    };
+                    changed.push(is_changed);
+                }
+
+                let response = prsync::transfer::proto::frame::Frame::DirBatchResponse { changed };
+                let encoded = prsync::transfer::proto::codec::encode_frame(&response)
+                    .context("encode DirBatchResponse")?;
+                transport.write_all(&encoded)?;
+                transport.flush()?;
+            }
+            Frame::TinyBatch { files } => {
+                // ── Tiny batch: write all tiny files, one fsync at end ───
+                if args.verbose {
+                    eprintln!("prsync: processing TinyBatch with {} files", files.len());
+                }
+
+                // Track created parent directories to avoid redundant syscalls
+                let mut created_dirs: std::collections::HashSet<std::path::PathBuf> =
+                    std::collections::HashSet::new();
+
+                for entry in &files {
+                    // Resolve destination path
+                    let clean = entry.path.trim_start_matches('/');
+                    let dest_path = dest_root.join(clean);
+
+                    // Track for --delete
+                    received_paths.insert(entry.path.trim_start_matches('/').into());
+
+                    // Check if file already has matching mtime + size
+                    if let Ok(meta) = dest_path.metadata() {
+                        let local_mtime = meta.modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        if local_mtime == entry.mtime && meta.len() == entry.data.len() as u64 {
+                            if args.verbose {
+                                eprintln!("prsync:   up-to-date {}", entry.path);
+                            }
+                            continue;
+                        }
+                    }
+
+                    // Create parent directory (once per unique parent)
+                    if let Some(parent) = dest_path.parent() {
+                        if created_dirs.insert(parent.to_path_buf()) {
+                            std::fs::create_dir_all(parent).ok();
+                        }
+                    }
+
+                    // Write file content
+                    if let Err(e) = std::fs::write(&dest_path, &entry.data) {
+                        eprintln!("prsync: error writing tiny file {}: {e}", entry.path);
+                        continue;
+                    }
+
+                    // Set permissions
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if let Err(e) = std::fs::set_permissions(
+                            &dest_path,
+                            std::fs::Permissions::from_mode(entry.mode),
+                        ) {
+                            eprintln!("prsync: warning: failed to set mode for {}: {e}", entry.path);
+                        }
+                    }
+
+                    // Set mtime via utimensat
+                    let secs = entry.mtime as i64;
+                    let times = [
+                        libc::timespec {
+                            tv_sec: 0,
+                            tv_nsec: libc::UTIME_OMIT, // atime unchanged
+                        },
+                        libc::timespec {
+                            tv_sec: secs,
+                            tv_nsec: 0,
+                        },
+                    ];
+                    let cpath = std::ffi::CString::new(dest_path.as_os_str().as_encoded_bytes())
+                        .unwrap_or_default();
+                    if !cpath.as_bytes().is_empty() {
+                        let ret = unsafe {
+                            libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0)
+                        };
+                        if ret != 0 && args.verbose {
+                            eprintln!("prsync: warning: failed to set mtime for {}: {}",
+                                entry.path, std::io::Error::last_os_error());
+                        }
+                    }
+
+                    if args.verbose || args.itemize_changes {
+                        eprintln!("  tiny  {}", entry.path);
+                    }
+                }
+
+                // Single fsync on destination root for all tiny files
+                if !files.is_empty() {
+                    if let Ok(dir) = std::fs::File::open(&dest_root) {
+                        dir.sync_all().ok();
+                    }
+                }
             }
             Frame::FileManifest(info) => {
                 file_count += 1;

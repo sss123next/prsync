@@ -92,6 +92,9 @@ pub fn send_chunks(
     compress_level: u8,
     progress: Option<&FileProgress>,
 ) -> Result<u64> {
+    use std::os::unix::fs::FileExt;
+    use std::os::unix::io::AsRawFd;
+
     // Build hash → ChunkInfo map for fast lookup
     let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> = manifest
         .chunks
@@ -99,10 +102,9 @@ pub fn send_chunks(
         .map(|c| (c.hash, c))
         .collect();
 
-    // Memory-map source for zero-copy reads
-    let src_file = MappedFile::open(source)
-        .with_context(|| format!("failed to mmap source: {}", source.display()))?;
-    let src_data = src_file.as_slice();
+    // Open file for positional reads (no mmap — avoids filling page cache).
+    let file = std::fs::File::open(source)
+        .with_context(|| format!("failed to open source: {}", source.display()))?;
 
     // Create compressor if compression is enabled
     let compressor: Option<Box<dyn Compressor>> = if compress {
@@ -121,12 +123,23 @@ pub fn send_chunks(
             .get(hash)
             .with_context(|| format!("requested unknown chunk hash"))?;
 
-        let start = info.offset as usize;
-        let end = start + info.length as usize;
-        let chunk_data = &src_data[start..end];
+        // Read exactly one chunk from disk — avoids mapping the entire file.
+        let mut chunk_data = vec![0u8; info.length as usize];
+        file.read_at(&mut chunk_data, info.offset)
+            .with_context(|| format!("failed to read chunk at offset {}", info.offset))?;
+
+        // Drop this file region from kernel page cache immediately.
+        unsafe {
+            libc::posix_fadvise(
+                file.as_raw_fd(),
+                info.offset as i64,
+                info.length as i64,
+                libc::POSIX_FADV_DONTNEED,
+            );
+        }
 
         if let Some(ref comp) = compressor {
-            let compressed = comp.compress(chunk_data);
+            let compressed = comp.compress(&chunk_data);
             let frame_len = 1 + 8 + 4 + 16 + compressed.len();
             bytes_sent += compressed.len() as u64;
 
@@ -152,7 +165,7 @@ pub fn send_chunks(
             buf.extend_from_slice(&info.offset.to_le_bytes());
             buf.extend_from_slice(&info.length.to_le_bytes());
             buf.extend_from_slice(&info.hash);
-            buf.extend_from_slice(chunk_data);
+            buf.extend_from_slice(&chunk_data);
             transport.write_all(&buf)?;
             if let Some(p) = progress {
                 p.update(info.length as u64);

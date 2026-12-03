@@ -39,6 +39,12 @@ pub enum FrameTag {
     BatchFileList = 0x15,
     /// Batch response (receiver → sender): per-file Complete or ChunkRequest.
     BatchFileResponse = 0x16,
+    /// Tiny file batch: packed {path, mode, mtime, data} entries.
+    TinyBatch = 0x17,
+    /// Lightweight directory batch (sender → receiver): path + mtime + size + mode only.
+    DirBatch = 0x18,
+    /// Response to DirBatch (receiver → sender): one bool per entry (true = changed).
+    DirBatchResponse = 0x19,
 }
 
 impl FrameTag {
@@ -68,6 +74,9 @@ impl FrameTag {
             0x14 => Some(Self::HardLink),
             0x15 => Some(Self::BatchFileList),
             0x16 => Some(Self::BatchFileResponse),
+            0x17 => Some(Self::TinyBatch),
+            0x18 => Some(Self::DirBatch),
+            0x19 => Some(Self::DirBatchResponse),
             _ => None,
         }
     }
@@ -250,6 +259,58 @@ pub enum Frame {
     BatchFileResponse {
         results: Vec<BatchEntry>,
     },
+    /// Batch of tiny files (sender → receiver): packed {path, mode, mtime, data}.
+    ///
+    /// Files below [`TINY_THRESHOLD`] bytes are sent in this frame
+    /// instead of going through chunked transfer, avoiding per-file
+    /// mmap/hash/fsync syscall overhead.
+    TinyBatch {
+        files: Vec<TinyEntry>,
+    },
+    /// Lightweight directory listing (sender → receiver): metadata only, no content.
+    DirBatch {
+        entries: Vec<DirBatchEntry>,
+    },
+    /// Response to DirBatch (receiver → sender).
+    DirBatchResponse {
+        /// One bool per entry: `true` = file is changed or absent, needs transfer.
+        changed: Vec<bool>,
+    },
+}
+
+/// Threshold for tiny file batching — files at or below this size
+/// are packed into [`Frame::TinyBatch`] instead of the normal
+/// chunked protocol.
+pub const TINY_THRESHOLD: u64 = 4096;
+
+/// A single file entry in a [`Frame::TinyBatch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TinyEntry {
+    /// Relative path from sync root.
+    pub path: String,
+    /// Unix permission bits.
+    pub mode: u32,
+    /// Modification time (UNIX epoch seconds).
+    pub mtime: u64,
+    /// Full file content (≤ TINY_THRESHOLD bytes).
+    pub data: Vec<u8>,
+}
+
+/// A single file entry in a [`Frame::DirBatch`].
+///
+/// Carries only metadata — no chunk information or file content.
+/// The receiver uses this to determine which files have changed
+/// since the last sync, avoiding unnecessary manifest building.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirBatchEntry {
+    /// Relative path from sync root.
+    pub path: String,
+    /// File size in bytes.
+    pub size: u64,
+    /// Modification time (UNIX epoch seconds).
+    pub mtime: u64,
+    /// Unix permission bits.
+    pub mode: u32,
 }
 
 impl Frame {
@@ -279,6 +340,9 @@ impl Frame {
             Self::Negotiate { .. } => FrameTag::Negotiate,
             Self::BatchFileList { .. } => FrameTag::BatchFileList,
             Self::BatchFileResponse { .. } => FrameTag::BatchFileResponse,
+            Self::TinyBatch { .. } => FrameTag::TinyBatch,
+            Self::DirBatch { .. } => FrameTag::DirBatch,
+            Self::DirBatchResponse { .. } => FrameTag::DirBatchResponse,
         }
     }
 
@@ -308,6 +372,9 @@ impl Frame {
             Self::Negotiate { .. } => "Negotiate",
             Self::BatchFileList { .. } => "BatchFileList",
             Self::BatchFileResponse { .. } => "BatchFileResponse",
+            Self::TinyBatch { .. } => "TinyBatch",
+            Self::DirBatch { .. } => "DirBatch",
+            Self::DirBatchResponse { .. } => "DirBatchResponse",
         }
     }
 }

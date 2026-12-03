@@ -53,6 +53,8 @@ pub struct CpuBenchResult {
     pub compress_lz4_mbps: f64,
     /// lz4 decompress throughput (MB/s).
     pub decompress_lz4_mbps: f64,
+    /// Detected (or user-specified) link speed (Mbps).
+    pub link_speed_mbps: f64,
 }
 
 /// Link-speed estimate.
@@ -117,6 +119,7 @@ pub fn run_cpu_benchmarks() -> CpuBenchResult {
         decompress_zstd_mbps,
         compress_lz4_mbps,
         decompress_lz4_mbps,
+        link_speed_mbps: 0.0, // filled in by detect_link_speed later
     }
 }
 
@@ -239,35 +242,42 @@ pub fn detect_link_speed(connect_addr: &str, user_speed_mbps: Option<f64>) -> Li
 }
 
 /// Resolve the egress interface name for a given destination address.
+///
+/// Uses `ip route get <host>` to find the actual interface that
+/// the kernel would use for packets to this destination.
 fn resolve_route_interface(dest: &str) -> Option<String> {
-    // Parse the destination to extract host/IP
     let host = dest.split(':').next()?;
     if host.is_empty() || host == "0.0.0.0" || host == "127.0.0.1" || host == "::1" {
         return Some("lo".to_string());
     }
 
-    // Try reading /proc/net/route or using `ip route get`
-    // Simple approach: check /sys/class/net for non-loopback interfaces
-    let sys_net = std::path::Path::new("/sys/class/net");
-    if !sys_net.is_dir() {
+    // Use `ip route get` — the most reliable way to find the egress
+    // interface for a given destination.  Works with hostnames too
+    // (the kernel resolves them via getaddrinfo).
+    let output = std::process::Command::new("ip")
+        .args(["route", "get", host])
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
         return None;
     }
 
-    let mut candidates: Vec<(String, u64)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(sys_net) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name == "lo" { continue; }
-            if let Some(speed) = read_sysfs_speed(&name) {
-                let speed_bps = (speed * 1_000_000.0) as u64;
-                candidates.push((name, speed_bps));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Typical output: "192.168.1.1 dev enp2s0 src 192.168.1.100 uid 1000"
+    // Extract the interface name after "dev "
+    for line in stdout.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for (i, word) in words.iter().enumerate() {
+            if *word == "dev" {
+                if let Some(iface) = words.get(i + 1) {
+                    return Some((*iface).to_string());
+                }
             }
         }
     }
 
-    // Return the slowest non-loopback interface (bottleneck link)
-    candidates.sort_by_key(|(_, speed)| *speed);
-    candidates.first().map(|(name, _)| name.clone())
+    None
 }
 
 /// Read interface speed from sysfs (Mbps).
@@ -304,23 +314,25 @@ fn read_sysfs_speed(iface: &str) -> Option<f64> {
 pub fn negotiate(
     local: &CpuBenchResult,
     remote: &CpuBenchResult,
-    link: &LinkSpeed,
+    link_mbps: f64,
     args: &Args,
 ) -> NegotiatedSettings {
     // ── Parallel connections ──
     //
-    // How many connections can each side sustain?
+    // How many connections can the SLOWER machine sustain?
     // Based on AES-GCM per-connection throughput ~250 MB/s on Zen 3
     // (from QUIC benchmarks), scale by CPU cores and hash throughput.
+    // We take the MIN of both sides — the slower machine is the
+    // bottleneck, and both sides must use the same connection count.
     let per_conn_mbps = 2000.0; // ~2 GB/s per connection (raw hash throughput)
     let local_max_conns = ((local.hash_xxh128_mbps / per_conn_mbps).ceil() as usize) * local.cpu_cores as usize;
     let remote_max_conns = ((remote.hash_xxh128_mbps / per_conn_mbps).ceil() as usize) * remote.cpu_cores as usize;
 
-    // Take the larger value (extra connections don't hurt much)
-    let cpu_parallel = local_max_conns.max(remote_max_conns).clamp(1, 32);
+    // Take the smaller value — the weaker side determines how many
+    // connections it can sustain at full wire speed.
+    let cpu_parallel = local_max_conns.min(remote_max_conns).clamp(1, 32);
 
-    // Clamp by link bandwidth: at 250 MB/s per conn on slow link
-    let link_mbps = link.mbps;
+    // Clamp by link bandwidth: at 2000 Mbps per conn
     let link_conns = if link_mbps > 0.0 {
         ((link_mbps / 2000.0).ceil() as usize) // 2000 Mbps ≈ 250 MB/s per conn
             .max(1)
@@ -332,26 +344,80 @@ pub fn negotiate(
 
     // ── Compression ──
     //
-    // Enable compression if CPU decompress throughput exceeds link speed
-    // (compression is worth it when we can keep up with the wire).
-    let link_mb_s = link_mbps / 8.0; // convert Mbps to MB/s
-    let zstd_ok = local.decompress_zstd_mbps > link_mb_s && remote.decompress_zstd_mbps > link_mb_s;
-    let lz4_ok = local.decompress_lz4_mbps > link_mb_s && remote.decompress_lz4_mbps > link_mb_s;
+    // Enable compression if the SENDER can compress faster than the
+    // link AND the RECEIVER can decompress faster than the link.
+    //
+    // Since we don't know statically which side sends bulk data,
+    // we require at least one side capable of compressing (that side
+    // will act as sender) AND at least one side capable of decompressing
+    // (that side will act as receiver).  This is symmetric and produces
+    // the same result on both peers.
+    //
+    // Single-threaded benchmarks are scaled by `parallel` because each
+    // parallel connection runs its own compress/decompress pipeline via
+    // the work pool (sender.rs, receiver.rs).  Effective throughput ≈
+    // bench_result × parallel.
+    let link_mb_s = link_mbps / 8.0; // Mbps → MB/s (bytes, not bits)
+    let scale = parallel.max(1) as f64;
 
-    let (compress, compress_algo, compress_level) = if args.effective_compress() {
-        // User explicitly wants compression
-        (true, args.compress_choice.clone(), args.compress_level)
-    } else if link_mbps >= 1000.0 && lz4_ok {
-        // Fast link, lz4 can keep up — enable light compression
-        (true, "lz4".to_string(), 1)
-    } else if link_mbps < 1000.0 && zstd_ok {
-        // Slow link — use stronger compression
-        (true, "zstd".to_string(), 3)
-    } else if link_mbps < 100.0 && zstd_ok {
-        // Very slow link — max compression
-        (true, "zstd".to_string(), 6)
-    } else {
+    // lz4 viability: at least one side compresses faster than link
+    //               AND at least one side decompresses faster
+    let lz4_compress_ok =
+        local.compress_lz4_mbps * scale > link_mb_s
+        || remote.compress_lz4_mbps * scale > link_mb_s;
+    let lz4_decompress_ok =
+        local.decompress_lz4_mbps * scale > link_mb_s
+        || remote.decompress_lz4_mbps * scale > link_mb_s;
+    let lz4_ok = lz4_compress_ok && lz4_decompress_ok;
+
+    // zstd viability (same logic)
+    let zstd_compress_ok =
+        local.compress_zstd_mbps * scale > link_mb_s
+        || remote.compress_zstd_mbps * scale > link_mb_s;
+    let zstd_decompress_ok =
+        local.decompress_zstd_mbps * scale > link_mb_s
+        || remote.decompress_zstd_mbps * scale > link_mb_s;
+    let zstd_ok = zstd_compress_ok && zstd_decompress_ok;
+
+    // Profile hint: Internet/Lossy profiles prefer compression,
+    // LAN profile doesn't.  This lowers (or raises) the threshold
+    // but doesn't override benchmarks.
+    let profile_prefers_compress = match args.profile {
+        crate::cli::args::NetworkProfile::Lan => false,
+        _ => true,
+    };
+
+    let (compress, compress_algo, compress_level) = if args.no_compress {
+        // --no-compress: user explicitly disables, highest priority
         (false, "none".to_string(), 0)
+    } else if args.compress {
+        // -z / --compress: user explicitly enables
+        (true, args.compress_choice.clone(), args.compress_level)
+    } else if profile_prefers_compress || link_mbps >= 1000.0 {
+        // Auto: link fast enough that compression overhead is amortised
+        if lz4_ok {
+            (true, "lz4".to_string(), 1)
+        } else if zstd_ok && (link_mbps < 1000.0 || !lz4_ok) {
+            if link_mbps < 100.0 {
+                (true, "zstd".to_string(), 6)
+            } else {
+                (true, "zstd".to_string(), 3)
+            }
+        } else {
+            // CPU can't keep up with the wire — compression would hurt
+            (false, "none".to_string(), 0)
+        }
+    } else {
+        // Slow link but CPU can't keep up either — no compression
+        if zstd_ok {
+            if link_mbps < 100.0 {
+                (true, "zstd".to_string(), 6)
+            } else {
+                (true, "zstd".to_string(), 3)
+            }
+        } else {
+            (false, "none".to_string(), 0)
+        }
     };
 
     // ── Hash algorithm ──
@@ -412,7 +478,7 @@ pub fn parse_negotiate_frame(frame: &super::proto::frame::Frame) -> Option<CpuBe
             decompress_zstd_mbps,
             compress_lz4_mbps,
             decompress_lz4_mbps,
-            link_speed_mbps: _,
+            link_speed_mbps,
         } => Some(CpuBenchResult {
             cpu_cores: *cpu_cores,
             hash_xxh128_mbps: *hash_xxh128_mbps,
@@ -421,6 +487,7 @@ pub fn parse_negotiate_frame(frame: &super::proto::frame::Frame) -> Option<CpuBe
             decompress_zstd_mbps: *decompress_zstd_mbps,
             compress_lz4_mbps: *compress_lz4_mbps,
             decompress_lz4_mbps: *decompress_lz4_mbps,
+            link_speed_mbps: *link_speed_mbps,
         }),
         _ => None,
     }
@@ -468,14 +535,21 @@ pub fn negotiate_initiate(
 
     if args.verbose {
         eprintln!(
-            "  negotiate: peer {} cores, xxh128 {} MB/s, blake3 {} MB/s",
+            "  negotiate: peer {} cores, xxh128 {} MB/s, blake3 {} MB/s, {} Mbps link",
             remote.cpu_cores,
             remote.hash_xxh128_mbps as u64,
             remote.hash_blake3_mbps as u64,
+            remote.link_speed_mbps as u64,
         );
     }
 
-    let settings = negotiate(&local, &remote, &link, args);
+    // Effective link speed = min(sender iface, receiver iface, user override)
+    let effective_link_mbps = match args.target_speed {
+        Some(s) => s,
+        None => link.mbps.min(remote.link_speed_mbps),
+    };
+
+    let settings = negotiate(&local, &remote, effective_link_mbps, args);
 
     if args.verbose {
         eprintln!(
@@ -516,10 +590,11 @@ pub fn negotiate_respond(
 
     if args.verbose {
         eprintln!(
-            "  negotiate: respond — {} cores, {} Mbps link, peer {} cores",
+            "  negotiate: respond — {} cores, {} Mbps link, peer {} cores, {} Mbps link",
             local.cpu_cores,
             link.mbps as u64,
             remote.cpu_cores,
+            remote.link_speed_mbps as u64,
         );
     }
 
@@ -529,7 +604,13 @@ pub fn negotiate_respond(
     transport.write_all(&encoded)?;
     transport.flush()?;
 
-    let settings = negotiate(&local, &remote, &link, args);
+    // Effective link speed = min(responder iface, peer iface, user override)
+    let effective_link_mbps = match args.target_speed {
+        Some(s) => s,
+        None => link.mbps.min(remote.link_speed_mbps),
+    };
+
+    let settings = negotiate(&local, &remote, effective_link_mbps, args);
 
     if args.verbose {
         eprintln!(
@@ -587,6 +668,7 @@ mod tests {
             decompress_zstd_mbps: 3000.0,
             compress_lz4_mbps: 8000.0,
             decompress_lz4_mbps: 10000.0,
+            link_speed_mbps: 10000.0,
         };
         let remote = CpuBenchResult {
             cpu_cores: 8,
@@ -596,11 +678,11 @@ mod tests {
             decompress_zstd_mbps: 2500.0,
             compress_lz4_mbps: 6000.0,
             decompress_lz4_mbps: 8000.0,
+            link_speed_mbps: 10000.0,
         };
-        let link = LinkSpeed { mbps: 10000.0, source: SpeedSource::AutoDetected };
         let args = Args::try_parse_from(["prsync", "a", "b"]).unwrap();
 
-        let settings = negotiate(&local, &remote, &link, &args);
+        let settings = negotiate(&local, &remote, 10000.0, &args);
         eprintln!("  parallel={} compress={} {} l{} hash={} chunk={}",
             settings.parallel, settings.compress, settings.compress_algo,
             settings.compress_level, settings.hash_algo, settings.chunk_target);

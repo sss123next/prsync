@@ -9,7 +9,7 @@ use std::io::Read;
 
 use anyhow::{bail, Context, Result};
 
-use super::frame::{BatchEntry, ChunkInfo, FileInfo, Frame, FrameTag};
+use super::frame::{BatchEntry, ChunkInfo, FileInfo, Frame, FrameTag, TinyEntry};
 
 /// Read a complete length-prefixed frame from any reader.
 ///
@@ -201,6 +201,35 @@ fn encode_payload(buf: &mut Vec<u8>, frame: &Frame) -> Result<()> {
                 }
             }
         }
+        Frame::TinyBatch { files } => {
+            let count = files.len() as u32;
+            buf.extend_from_slice(&count.to_le_bytes());
+            for entry in files {
+                encode_string(buf, &entry.path);
+                buf.extend_from_slice(&entry.mode.to_le_bytes());
+                buf.extend_from_slice(&entry.mtime.to_le_bytes());
+                let data_len = entry.data.len() as u32;
+                buf.extend_from_slice(&data_len.to_le_bytes());
+                buf.extend_from_slice(&entry.data);
+            }
+        }
+        Frame::DirBatch { entries } => {
+            let count = entries.len() as u32;
+            buf.extend_from_slice(&count.to_le_bytes());
+            for entry in entries {
+                encode_string(buf, &entry.path);
+                buf.extend_from_slice(&entry.size.to_le_bytes());
+                buf.extend_from_slice(&entry.mtime.to_le_bytes());
+                buf.extend_from_slice(&entry.mode.to_le_bytes());
+            }
+        }
+        Frame::DirBatchResponse { changed } => {
+            let count = changed.len() as u32;
+            buf.extend_from_slice(&count.to_le_bytes());
+            for &is_changed in changed {
+                buf.push(if is_changed { 1u8 } else { 0u8 });
+            }
+        }
     }
     Ok(())
 }
@@ -363,6 +392,41 @@ fn decode_payload(tag: FrameTag, data: &[u8]) -> Result<Frame> {
                 }
             }
             Ok(Frame::BatchFileResponse { results })
+        }
+        FrameTag::TinyBatch => {
+            let count = read_u32(&mut cursor)? as usize;
+            let mut files = Vec::with_capacity(count);
+            for _ in 0..count {
+                let path = decode_string(&mut cursor)?;
+                let mode = read_u32(&mut cursor)?;
+                let mtime = read_u64(&mut cursor)?;
+                let data_len = read_u32(&mut cursor)? as usize;
+                let mut data = vec![0u8; data_len];
+                cursor.read_exact(&mut data)?;
+                files.push(TinyEntry { path, mode, mtime, data });
+            }
+            Ok(Frame::TinyBatch { files })
+        }
+        FrameTag::DirBatch => {
+            let count = read_u32(&mut cursor)? as usize;
+            let mut entries = Vec::with_capacity(count);
+            for _ in 0..count {
+                let path = decode_string(&mut cursor)?;
+                let size = read_u64(&mut cursor)?;
+                let mtime = read_u64(&mut cursor)?;
+                let mode = read_u32(&mut cursor)?;
+                entries.push(super::frame::DirBatchEntry { path, size, mtime, mode });
+            }
+            Ok(Frame::DirBatch { entries })
+        }
+        FrameTag::DirBatchResponse => {
+            let count = read_u32(&mut cursor)? as usize;
+            let mut changed = Vec::with_capacity(count);
+            for _ in 0..count {
+                let byte = read_u8(&mut cursor)?;
+                changed.push(byte != 0);
+            }
+            Ok(Frame::DirBatchResponse { changed })
         }
     }
 }

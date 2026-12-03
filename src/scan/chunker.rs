@@ -51,7 +51,7 @@ pub struct Chunker {
     /// Minimum chunk size (= target_size / 2).
     min_size: u64,
     /// Maximum chunk size (= target_size * 2).
-    max_size: u64,
+    pub max_size: u64,
     /// Gear table for the rolling hash.
     gear: [u64; 256],
     /// Mask for minimum-size boundary detection.
@@ -156,7 +156,7 @@ impl Chunker {
     /// Find the next content-defined chunk boundary starting at `pos`.
     ///
     /// Returns the length of the chunk (distance to boundary).
-    fn find_boundary(&self, data: &[u8], pos: u64, remaining: u64) -> u64 {
+    pub fn find_boundary(&self, data: &[u8], pos: u64, remaining: u64) -> u64 {
         // If remaining data is less than or equal to max_size, return all of it.
         if remaining <= self.min_size {
             return remaining;
