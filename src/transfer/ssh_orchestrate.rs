@@ -69,6 +69,7 @@ impl SshOrchestrator {
         ssh.arg(host_full)
             .arg("prsync")
             .arg("--daemon")
+            .arg("--oneshot")
             .arg("--listen")
             .arg(&listen_addr);
 

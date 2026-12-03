@@ -99,6 +99,11 @@ fn run_tcp_daemon(addr: &str, args: &Args) -> Result<()> {
             );
         }
         transport.close().ok();
+
+        if args.oneshot {
+            eprintln!("prsync: oneshot — exiting after one connection");
+            break;
+        }
     }
 
     Ok(())
@@ -192,6 +197,11 @@ fn run_tls_daemon(addr: &str, args: &Args) -> Result<()> {
             );
         }
         transport.close().ok();
+
+        if args.oneshot {
+            eprintln!("prsync: oneshot — exiting after one connection");
+            break;
+        }
     }
 
     Ok(())

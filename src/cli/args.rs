@@ -188,6 +188,14 @@ pub struct Args {
     #[arg(long, default_value = "0.0.0.0:8731")]
     pub listen: String,
 
+    /// Exit after handling one connection (daemon mode).
+    ///
+    /// Used implicitly by SSH orchestration so the daemon doesn't
+    /// outlive the SSH control connection.  A dangling daemon holds
+    /// the listen port and causes "port busy" on subsequent runs.
+    #[arg(long)]
+    pub oneshot: bool,
+
     /// Enable TLS for native protocol (default: plain TCP for max speed)
     #[arg(long)]
     pub tls: bool,
