@@ -65,7 +65,7 @@ fn run_server_mode(args: &Args) -> Result<()> {
 
 /// Run a plain TCP daemon.
 fn run_tcp_daemon(addr: &str, args: &Args) -> Result<()> {
-    let listener = std::net::TcpListener::bind(addr)
+    let listener = bind_tcp_first_available(addr)
         .with_context(|| format!("failed to bind to {addr}"))?;
 
     let local_addr = listener.local_addr()?;
@@ -106,13 +106,46 @@ fn run_tcp_daemon(addr: &str, args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Try to bind a TCP listener to the requested address; on EADDRINUSE
+/// fall back to port 0 (OS-assigned) on the same interface.
+///
+/// This avoids failing when a previous daemon instance is still holding
+/// the port.  The caller reads the actual port from `listener.local_addr()`.
+fn bind_tcp_first_available(addr: &str) -> std::io::Result<std::net::TcpListener> {
+    match std::net::TcpListener::bind(addr) {
+        Ok(listener) => return Ok(listener),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            eprintln!("prsync: port {addr} is busy, trying OS-assigned port");
+        }
+        Err(e) => return Err(e),
+    }
+
+    // Parse the address to extract host part, replace port with 0.
+    // If parsing fails, try binding to 0.0.0.0:0 as a last resort.
+    let host = if let Some(host_end) = addr.rfind(':') {
+        let host_part = &addr[..host_end];
+        // Handle IPv6: the last colon might be inside brackets or not.
+        // If host_part starts with '[', keep the brackets.
+        if host_part.contains(':') {
+            // IPv6 without brackets — wrap it
+            format!("[{host_part}]:0")
+        } else {
+            format!("{host_part}:0")
+        }
+    } else {
+        "0.0.0.0:0".to_string()
+    };
+
+    std::net::TcpListener::bind(&host)
+}
+
 /// Run a TLS daemon (self-signed cert generated on first run).
 fn run_tls_daemon(addr: &str, args: &Args) -> Result<()> {
     // Generate or load a self-signed certificate
     let (cert, key) = load_or_generate_cert()?;
 
-    let listener = std::net::TcpListener::bind(addr)
-        .with_context(|| format!("failed to bind to {addr}"))?;
+    let listener = bind_tcp_first_available(addr)
+        .with_context(|| format!("failed to bind TLS listener to {addr}"))?;
 
     let local_addr = listener.local_addr()?;
     eprintln!("prsync: listening on tls://{}", local_addr);
