@@ -15,6 +15,7 @@ pub mod quic;
 pub mod tcp;
 pub mod tls;
 pub mod ssh;
+pub mod stdio;
 
 /// Abstract transport trait: a bidirectional byte stream.
 ///

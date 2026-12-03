@@ -48,10 +48,12 @@ pub struct SshOrchestrator {
 impl SshOrchestrator {
     /// Start a prsync daemon on the remote host via SSH.
     ///
-    /// Spawns `ssh <host_full> prsync --daemon --listen 0.0.0.0:<port_hint>`,
+    /// Spawns `ssh <host_full> prsync --daemon --listen 0.0.0.0:<port_hint> [--dest <path>]`,
     /// waits for the `PRSYNC_PORT: <N>` line on stdout, and returns a handle.
     ///
     /// If `port_hint` is 0, the OS assigns a free port.
+    /// If `dest` is `Some(path)`, the daemon uses it as the destination root
+    /// for received files. Otherwise the daemon defaults to the remote CWD.
     ///
     /// # Errors
     ///
@@ -60,7 +62,7 @@ impl SshOrchestrator {
     /// - The remote `prsync` binary is not found
     /// - The daemon fails to bind (port in use, permissions, …)
     /// - The port line is not received within the timeout
-    pub fn start(host_full: &str, port_hint: u16) -> Result<Self> {
+    pub fn start(host_full: &str, port_hint: u16, dest: Option<&str>) -> Result<Self> {
         let listen_addr = format!("0.0.0.0:{port_hint}");
 
         let mut ssh = Command::new("ssh");
@@ -68,8 +70,16 @@ impl SshOrchestrator {
             .arg("prsync")
             .arg("--daemon")
             .arg("--listen")
-            .arg(&listen_addr)
-            .stdin(Stdio::null())     // we don't send data via SSH
+            .arg(&listen_addr);
+
+        // Pass destination path to the remote daemon so it knows where
+        // to write received files. Without --dest, the daemon uses CWD.
+        if let Some(dest_path) = dest {
+            ssh.arg("--dest");
+            ssh.arg(dest_path);
+        }
+
+        ssh.stdin(Stdio::null())     // we don't send data via SSH
             .stdout(Stdio::piped())   // capture PRSYNC_PORT line
             .stderr(Stdio::inherit()); // let user see daemon errors
 

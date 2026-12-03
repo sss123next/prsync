@@ -16,12 +16,18 @@ pub struct Args {
     // ── Positional arguments ────────────────────────────────────────
 
     /// Source path (file or directory); use `host:path` for remote source
-    #[arg(value_name = "SOURCE", required_unless_present_any = &["bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
+    #[arg(value_name = "SOURCE", required_unless_present_any = &["daemon", "server", "bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
     pub source: Option<String>,
 
-    /// Destination path (file or directory); use `host:path` for remote dest
-    #[arg(value_name = "DEST", required_unless_present_any = &["bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
+    /// Destination path (file or directory); use `host:path` for remote dest.
+    /// In daemon/server mode, defaults to current directory if omitted.
+    #[arg(value_name = "DEST", required_unless_present_any = &["daemon", "server", "bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
     pub dest: Option<String>,
+
+    /// Explicit destination path (hidden). Used by SSH orchestration/server
+    /// mode to pass the dest path as a named argument instead of positional.
+    #[arg(long = "dest", hide = true)]
+    pub dest_explicit: Option<String>,
 
     // ── Help (manual, since we use -h for --human-readable) ──────────
 
@@ -169,9 +175,14 @@ pub struct Args {
     #[arg(long)]
     pub rsync_compat: bool,
 
-    /// Run in daemon/server mode (listen for incoming connections)
+    /// Run in daemon mode (listen for incoming connections)
     #[arg(long)]
     pub daemon: bool,
+
+    /// Run in server mode (read/write prsync protocol via stdin/stdout).
+    /// Used internally over SSH tunnels; not intended for direct use.
+    #[arg(long, hide = true)]
+    pub server: bool,
 
     /// Listen address for daemon mode (default: 0.0.0.0:8731)
     #[arg(long, default_value = "0.0.0.0:8731")]
@@ -628,6 +639,24 @@ impl Args {
     /// Get dest as `PathBuf` (for local paths only).
     pub fn dest_path(&self) -> Option<PathBuf> {
         if self.is_remote_dest() { None } else { self.dest.as_ref().map(|s| PathBuf::from(s)) }
+    }
+
+    /// Resolve effective destination path: checks `--dest` (explicit named),
+    /// then positional DEST, then falls back to current directory.
+    ///
+    /// Used in daemon/server mode where the dest may come via `--dest` from
+    /// SSH orchestration or SSH tunnel commands.
+    pub fn effective_dest(&self) -> String {
+        self.dest_explicit
+            .as_deref()
+            .or(self.dest.as_deref())
+            .unwrap_or(".")
+            .to_string()
+    }
+
+    /// Resolve effective destination as `PathBuf`.
+    pub fn effective_dest_path(&self) -> PathBuf {
+        PathBuf::from(self.effective_dest())
     }
 
     /// Resolve a remote path into a hostname and path.

@@ -91,6 +91,36 @@ impl SshTransport {
             .spawn()
             .with_context(|| format!("failed to spawn ssh: {} {}", ssh_host, remote))?;
 
+        // ── Quick health check: did the remote command exit immediately? ──
+        // The remote command (prsync --server --daemon) may fail to start
+        // if the binary is missing, doesn't support the flags, or errors
+        // during argument parsing.  In that case the SSH child exits right
+        // away with a non-zero status.  We detect this by waiting a short
+        // time and checking if the child has already exited.
+        //
+        // This avoids the confusing scenario where the caller writes a
+        // Hello frame only to get BrokenPipe because nobody is listening.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // Child exited immediately => remote command failed.
+                // Kill the process group to clean up, then bail.
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!(
+                    "remote command exited with {status} — is prsync installed \
+                     and compatible on the remote host?"
+                );
+            }
+            Ok(None) => {
+                // Still running — good.
+            }
+            Err(e) => {
+                // try_wait error — not expected, log and proceed
+                eprintln!("prsync: warning: ssh try_wait: {e}");
+            }
+        }
+
         let stdin = child
             .stdin
             .take()

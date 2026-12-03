@@ -55,8 +55,8 @@ fn main() -> ExitCode {
 
     let args = Args::parse_from(&sanitized);
 
-    // ── Daemon mode ─────────────────────────────────────────────
-    if args.daemon {
+    // ── Daemon / Server mode ─────────────────────────────────────
+    if args.server || args.daemon {
         if let Err(e) = daemon::run_daemon(&args) {
             eprintln!("prsync: daemon error: {e:#}");
             return ExitCode::FAILURE;
@@ -488,7 +488,7 @@ fn connect_native_transport(
 /// when `--ssh` is explicitly requested.
 fn connect_ssh_tunnel_transport(
     target: &prsync::cli::url::ParsedUrl,
-    _args: &Args,
+    args: &Args,
 ) -> anyhow::Result<Box<dyn prsync::transfer::transport::Transport>> {
     // Build the full host string (user@host) for SSH
     let host_full = match &target.user {
@@ -496,13 +496,16 @@ fn connect_ssh_tunnel_transport(
         None => target.host.clone(),
     };
 
-    // For now, use existing SshTransport with prsync in server mode.
-    // When `--server` mode is implemented, this will invoke `prsync --server`
-    // on the remote and carry the protocol over the SSH pipe.
+    // Build remote command: prsync --server --daemon [--dest <path>]
+    // We use --dest explicitly so clap assigns it correctly (positional
+    // arg would be parsed as SOURCE instead of DEST).
+    let dest = args.effective_dest();
+    let remote_cmd = vec!["--server", "--daemon", "--dest", &dest];
+
     let transport = prsync::transfer::transport::ssh::SshTransport::connect(
         &host_full,
         "prsync",
-        &["--server", "--daemon"],
+        &remote_cmd,
     )?;
     Ok(Box::new(transport))
 }
@@ -539,7 +542,7 @@ fn resolve_sender_transport(
                     None => target.host.clone(),
                 };
 
-                match SshOrchestrator::start(&host_full, target.port) {
+                match SshOrchestrator::start(&host_full, target.port, Some(&target.path)) {
                     Ok(orch) => {
                         if args.verbose {
                             eprintln!(
@@ -665,6 +668,17 @@ fn run_sender(args: &Args) -> ExitCode {
         Ok((t, o)) => (t, o),
         Err(e) => {
             eprintln!("prsync: {e:#}");
+
+            // For SSH-orchestrated targets, try rsync fallback when
+            // transport resolution fails (e.g., remote binary missing
+            // or incompatible).
+            if target.scheme == RemoteScheme::SshOrchestrated {
+                eprintln!(
+                    "prsync: prsync not available on remote — falling back to rsync subprocess"
+                );
+                return run_rsync_fallback(args);
+            }
+
             return ExitCode::FAILURE;
         }
     };

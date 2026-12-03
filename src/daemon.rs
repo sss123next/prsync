@@ -11,9 +11,17 @@ use prsync::cli::args::Args;
 use prsync::transfer::proto::codec::{decode_frame, encode_frame};
 use prsync::transfer::proto::frame::Frame;
 use prsync::transfer::transport::Transport;
+use prsync::transfer::transport::stdio::StdioTransport;
 
 /// Run the daemon: bind to listen address, accept connections, handle sync.
+///
+/// In `--server` mode, runs over stdin/stdout (SSH tunnel).
+/// In normal daemon mode, binds to a TCP/TLS address.
 pub fn run_daemon(args: &Args) -> Result<()> {
+    if args.server {
+        return run_server_mode(args);
+    }
+
     let listen_addr = &args.listen;
 
     eprintln!("prsync: daemon starting on {listen_addr}");
@@ -26,6 +34,33 @@ pub fn run_daemon(args: &Args) -> Result<()> {
     } else {
         run_tcp_daemon(listen_addr, args)
     }
+}
+
+/// Run in server mode: read/write prsync protocol over stdin/stdout.
+///
+/// This is the SSH tunnel equivalent of `rsync --server`. The process
+/// reads prsync frames from stdin, processes them (receives files,
+/// writes to disk), and writes response frames to stdout.
+///
+/// The destination path defaults to the current directory when not
+/// specified via the DEST positional argument.
+fn run_server_mode(args: &Args) -> Result<()> {
+    let mut transport = StdioTransport::new("stdio");
+
+    eprintln!("prsync: server mode — handling connection via stdin/stdout");
+
+    // Resolve destination path from --dest or positional DEST, fallback to CWD.
+    // The dest may come via --dest from SSH tunnel command, or as positional DEST
+    // if the user invoked `prsync --server --daemon /path` directly.
+    let dest = args.effective_dest_path();
+    let server_args = Args {
+        dest: Some(dest.to_string_lossy().to_string()),
+        ..args.clone()
+    };
+
+    // Handle a single connection — same logic as the daemon's
+    // connection handler but with a StdioTransport.
+    handle_connection(&mut transport, &server_args)
 }
 
 /// Run a plain TCP daemon.
@@ -388,8 +423,8 @@ fn handle_prsync_files(
         .map(|s| s.compress_level)
         .unwrap_or(args.compress_level);
 
-    // Create destination root directory
-    let dest_root = PathBuf::from(args.dest());
+    // Create destination root directory using effective dest
+    let dest_root = args.effective_dest_path();
     if !dest_root.exists() {
         std::fs::create_dir_all(&dest_root)
             .with_context(|| format!("failed to create dest root: {}", dest_root.display()))?;
