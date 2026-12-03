@@ -582,6 +582,68 @@ fn resolve_receiver_transport(
 
 // ── Sender mode (push to remote) ────────────────────────────────
 
+/// Fallback: run `rsync` as a subprocess with equivalent arguments.
+///
+/// Used when the remote host does not have `prsync` installed but
+/// `rsync` is available.  Converts prsync-native Args into rsync
+/// CLI flags and spawns `rsync` directly.
+fn run_rsync_fallback(args: &Args) -> ExitCode {
+    let source = args.source();
+    let dest = args.dest();
+
+    if args.verbose {
+        eprintln!("prsync: rsync fallback: {} → {}", source, dest);
+    }
+
+    let mut cmd = std::process::Command::new("rsync");
+
+    // Map prsync flags to rsync flags
+    if args.archive { cmd.arg("-a"); }
+    if args.recursive { cmd.arg("-r"); }
+    if args.verbose { cmd.arg("-v"); }
+    if args.compress { cmd.arg("-z"); }
+    if args.times || args.archive { cmd.arg("-t"); }
+    if args.delete { cmd.arg("--delete"); }
+    if args.progress { cmd.arg("-P"); }
+    if args.dry_run { cmd.arg("-n"); }
+    if args.human_readable { cmd.arg("-h"); }
+    if args.itemize_changes { cmd.arg("-i"); }
+    if args.stats { cmd.arg("--stats"); }
+    if args.one_file_system { cmd.arg("-x"); }
+    if args.hard_links { cmd.arg("-H"); }
+    if args.xattrs { cmd.arg("-X"); }
+    if args.links || args.archive { cmd.arg("-l"); }
+    if args.acls { cmd.arg("-A"); }
+    if args.owner || args.archive { cmd.arg("-o"); }
+    if args.group || args.archive { cmd.arg("-g"); }
+    if args.devices || args.archive { cmd.arg("-D"); }
+
+    // Source and destination
+    cmd.arg(source);
+    cmd.arg(dest);
+
+    if args.verbose {
+        eprintln!("prsync: spawning rsync: {:?}", cmd);
+    }
+
+    match cmd.status() {
+        Ok(status) => {
+            if status.success() {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("prsync: rsync exited with: {}", status);
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            eprintln!("prsync: failed to run rsync: {e}");
+            eprintln!("prsync: install rsync or install prsync on the remote host");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+
 /// Run sender: push local source to remote dest.
 fn run_sender(args: &Args) -> ExitCode {
     let target = match args.parsed_dest() {
@@ -672,10 +734,17 @@ fn run_sender(args: &Args) -> ExitCode {
     };
     let hello_encoded =
         prsync::transfer::proto::codec::encode_frame(&hello).expect("encode hello");
-    transport
-        .write_all(&hello_encoded)
-        .expect("write hello");
-    transport.flush().expect("flush hello");
+    if let Err(e) = transport.write_all(&hello_encoded).and_then(|_| transport.flush()) {
+        eprintln!("prsync: connection to {} failed: {e}", transport.peer_ident());
+
+        // ── Fallback to rsync via SSH when prsync transport fails ──
+        if target.scheme == RemoteScheme::SshOrchestrated {
+            eprintln!("prsync: prsync not available on remote — falling back to rsync subprocess");
+            return run_rsync_fallback(args);
+        }
+
+        return ExitCode::FAILURE;
+    }
 
     let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
 
