@@ -27,19 +27,29 @@ pub enum ManifestOutcome {
     AlreadyPresent,
 }
 
-/// Phase 1: send a FileManifest and read the receiver's response.
+/// Phase 1a: encode and write a FileManifest frame, then flush.
 ///
-/// Returns the hashes the receiver needs, or `AlreadyPresent` if
-/// every chunk was already on the far side.
-pub fn send_manifest_read_request(
+/// Use together with [`read_manifest_response`] when pipelining:
+/// send the next file's manifest **before** reading the current
+/// file's Complete so the receiver's response arrives during the
+/// wait for the current frame.
+pub fn write_manifest_frame(
     transport: &mut dyn Transport,
     manifest: &FileInfo,
-) -> Result<ManifestOutcome> {
+) -> Result<()> {
     let frame = Frame::FileManifest(manifest.clone());
     let encoded = encode_frame(&frame)?;
     transport.write_all(&encoded)?;
     transport.flush()?;
+    Ok(())
+}
 
+/// Phase 1b: read the receiver's response after a manifest was
+/// written via [`write_manifest_frame`].
+///
+/// Returns the hashes the receiver needs, or `AlreadyPresent` if
+/// every chunk was already on the far side.
+pub fn read_manifest_response(transport: &mut dyn Transport) -> Result<ManifestOutcome> {
     let resp_buf = read_frame(transport)?;
     let (resp_frame, _) = decode_frame(&resp_buf)?;
 
@@ -54,6 +64,18 @@ pub fn send_manifest_read_request(
             anyhow::bail!("unexpected response frame: {other}");
         }
     }
+}
+
+/// Convenience: write manifest + read response in one call.
+///
+/// Equivalent to [`write_manifest_frame`] followed by
+/// [`read_manifest_response`].  Use this for non-pipelined paths.
+pub fn send_manifest_read_request(
+    transport: &mut dyn Transport,
+    manifest: &FileInfo,
+) -> Result<ManifestOutcome> {
+    write_manifest_frame(transport, manifest)?;
+    read_manifest_response(transport)
 }
 
 /// Phase 2: send chunk-data frames for every hash in `requested_hashes`.

@@ -16,7 +16,7 @@ use prsync::cli::url::RemoteScheme;
 use prsync::io::mmap_io::MappedFile;
 use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
-use prsync::transfer::sender::read_pipelined_response;
+use prsync::transfer::sender::{read_manifest_response, write_manifest_frame};
 use prsync::transfer::ssh_orchestrate::SshOrchestrator;
 use prsync::utils::progress::FileProgress;
 
@@ -810,13 +810,18 @@ fn run_sender(args: &Args) -> ExitCode {
         // FileManifest(N+1), so ChunkRequest(N+1) is already in the
         // TCP buffer when we finish reading Complete(N).
         //
-        // State machine: `pending` holds a file whose Phase 1
-        // (manifest sent, request read) is done.  Each iteration:
-        //   1. Build Phase 1 for the *current* entry
-        //   2. Finish Phase 2‑3 for `pending` while pipelining the
-        //      current entry's manifest when chunks were needed.
+        // State machine: `prev` holds a file whose Phase 1 (manifest
+        // sent, response read) is done but Phase 2‑3 may not be
+        // finished.  Each iteration finishes Phase 2‑3 for `prev`
+        // while starting Phase 1 for the *current* entry, pipelining
+        // the current manifest when the previous file needed chunks.
+        //
+        // CRITICAL: each manifest is sent exactly once.  The old code
+        // sent it twice — once via send_manifest_read_request() and
+        // again via a raw Frame::FileManifest encode in the pipeline
+        // step — which desynced the protocol.
 
-        struct PendingFile {
+        struct PrevState {
             entry_path: std::path::PathBuf,
             manifest: prsync::transfer::proto::frame::FileInfo,
             outcome: prsync::transfer::sender::ManifestOutcome,
@@ -826,7 +831,7 @@ fn run_sender(args: &Args) -> ExitCode {
             nlink: u64,
         }
 
-        let mut pending: Option<PendingFile> = None;
+        let mut prev: Option<PrevState> = None;
 
         for (idx, entry) in files.iter().enumerate() {
             // ── Non-file frames  ─────────────────────────────────
@@ -966,39 +971,11 @@ fn run_sender(args: &Args) -> ExitCode {
                 args.human_readable,
             );
 
-            // Phase 1: send manifest, read request
-            let outcome = match prsync::transfer::sender::send_manifest_read_request(
-                &mut *transport,
-                &manifest,
-            ) {
-                Ok(o) => o,
-                Err(e) => {
-                    eprintln!("prsync: error sending manifest for {}: {e:#}", manifest.path);
-                    let cancel = prsync::transfer::proto::frame::Frame::Cancel {
-                        reason: format!("manifest error: {e:#}"),
-                    };
-                    if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
-                        let _ = transport.write_all(&encoded);
-                    }
-                    transport.close().ok();
-                    return ExitCode::FAILURE;
-                }
-            };
-
-            // ── Finish pending file, pipeline current if possible ─
-            let current = PendingFile {
-                entry_path: entry.path.clone(),
-                manifest,
-                outcome,
-                progress: prog,
-                ino_key: Some(ino_key),
-                rel_path: manifest_path,
-                nlink: entry.nlink,
-            };
-
-            if let Some(p) = pending.take() {
+            // ── Process previous file, pipeline current ─────────
+            if let Some(p) = prev.take() {
                 match p.outcome {
                     prsync::transfer::sender::ManifestOutcome::ChunksNeeded { hashes } => {
+                        // Phase 2: send chunks for previous file
                         let bytes_sent = match prsync::transfer::sender::send_chunks(
                             &mut *transport,
                             &p.entry_path,
@@ -1023,32 +1000,38 @@ fn run_sender(args: &Args) -> ExitCode {
                             }
                         };
 
-                        // Pipeline: send current manifest before reading Complete
-                        let next_frame =
-                            prsync::transfer::proto::frame::Frame::FileManifest(current.manifest.clone());
-                        if let Ok(enc) = prsync::transfer::proto::codec::encode_frame(&next_frame) {
-                            let _ = transport.write_all(&enc);
-                            let _ = transport.flush();
+                        // Pipeline: send current manifest BEFORE reading Complete(prev)
+                        if let Err(e) = write_manifest_frame(&mut *transport, &manifest) {
+                            eprintln!("prsync: error sending manifest for {}: {e:#}", manifest.path);
+                            let cancel = prsync::transfer::proto::frame::Frame::Cancel {
+                                reason: format!("manifest error: {e:#}"),
+                            };
+                            if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
+                                let _ = transport.write_all(&encoded);
+                            }
+                            transport.close().ok();
+                            return ExitCode::FAILURE;
                         }
 
-                        // Read Complete for the *pending* file
+                        // Phase 3: read Complete for previous file
+                        // (RTT overlaps with receiver processing current manifest)
                         if let Err(e) = prsync::transfer::sender::read_complete(&mut *transport) {
                             eprintln!("prsync: error reading Complete for {}: {e:#}", p.manifest.path);
                             transport.close().ok();
                             return ExitCode::FAILURE;
                         }
 
-                        // Read response for the *current* file (already buffered)
-                        let next_outcome = match read_pipelined_response(&mut *transport) {
+                        // Read response for current file (already buffered)
+                        let outcome = match read_manifest_response(&mut *transport) {
                             Ok(o) => o,
                             Err(e) => {
-                                eprintln!("prsync: error reading response for {}: {e:#}", current.manifest.path);
+                                eprintln!("prsync: error reading response for {}: {e:#}", manifest.path);
                                 transport.close().ok();
                                 return ExitCode::FAILURE;
                             }
                         };
 
-                        // Record stats for pending file
+                        // Record stats for previous file
                         let chunk_count = p.manifest.chunks.len();
                         total_stats.total_chunks += chunk_count;
                         total_stats.missing_chunks += hashes.len();
@@ -1072,15 +1055,20 @@ fn run_sender(args: &Args) -> ExitCode {
                             );
                         }
 
-                        // Replace pending with current (whose response we already read)
-                        pending = Some(PendingFile {
-                            outcome: next_outcome,
-                            ..current
+                        // Save current as prev
+                        prev = Some(PrevState {
+                            entry_path: entry.path.clone(),
+                            manifest,
+                            outcome,
+                            progress: prog,
+                            ino_key: Some(ino_key),
+                            rel_path: manifest_path,
+                            nlink: entry.nlink,
                         });
                     }
                     prsync::transfer::sender::ManifestOutcome::AlreadyPresent => {
-                        // Pending file was already present — no pipelining.
-                        // Just record stats and move on normally.
+                        // Previous file was already present — no pipelining.
+                        // Send current manifest normally and read response.
                         let chunk_count = p.manifest.chunks.len();
                         total_stats.total_chunks += chunk_count;
                         total_stats.total_bytes += p.manifest.size;
@@ -1100,17 +1088,70 @@ fn run_sender(args: &Args) -> ExitCode {
                             );
                         }
 
-                        pending = Some(current);
+                        // Phase 1 for current file: send manifest, read response
+                        let outcome = match prsync::transfer::sender::send_manifest_read_request(
+                            &mut *transport,
+                            &manifest,
+                        ) {
+                            Ok(o) => o,
+                            Err(e) => {
+                                eprintln!("prsync: error sending manifest for {}: {e:#}", manifest.path);
+                                let cancel = prsync::transfer::proto::frame::Frame::Cancel {
+                                    reason: format!("manifest error: {e:#}"),
+                                };
+                                if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
+                                    let _ = transport.write_all(&encoded);
+                                }
+                                transport.close().ok();
+                                return ExitCode::FAILURE;
+                            }
+                        };
+
+                        prev = Some(PrevState {
+                            entry_path: entry.path.clone(),
+                            manifest,
+                            outcome,
+                            progress: prog,
+                            ino_key: Some(ino_key),
+                            rel_path: manifest_path,
+                            nlink: entry.nlink,
+                        });
                     }
                 }
             } else {
-                // First file — just save it as pending
-                pending = Some(current);
+                // First file: Phase 1 (send manifest, read response)
+                let outcome = match prsync::transfer::sender::send_manifest_read_request(
+                    &mut *transport,
+                    &manifest,
+                ) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        eprintln!("prsync: error sending manifest for {}: {e:#}", manifest.path);
+                        let cancel = prsync::transfer::proto::frame::Frame::Cancel {
+                            reason: format!("manifest error: {e:#}"),
+                        };
+                        if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
+                            let _ = transport.write_all(&encoded);
+                        }
+                        transport.close().ok();
+                        return ExitCode::FAILURE;
+                    }
+                };
+
+                prev = Some(PrevState {
+                    entry_path: entry.path.clone(),
+                    manifest,
+                    outcome,
+                    progress: prog,
+                    ino_key: Some(ino_key),
+                    rel_path: manifest_path,
+                    nlink: entry.nlink,
+                });
             }
         }
 
         // ── Finish the last file ────────────────────────────────
-        if let Some(p) = pending.take() {
+        if let Some(p) = prev.take() {
             match p.outcome {
                 prsync::transfer::sender::ManifestOutcome::ChunksNeeded { hashes } => {
                     let bytes_sent = match prsync::transfer::sender::send_chunks(
