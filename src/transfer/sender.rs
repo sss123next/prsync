@@ -206,25 +206,20 @@ pub fn send_file_with_manifest(
     // (e.g. QUIC with flush_threshold=usize::MAX).
     transport.flush()?;
 
-    // ── Skip Complete round trip when all chunks were sent ──────
+    // ── Read Complete frame ────────────────────────────────────
     //
-    // If the receiver requested every chunk (file didn't exist or was
-    // completely different), there's no need to wait for a Complete
-    // confirmation — we already know all data was needed.
-    //
-    // This cuts one round trip per file, which is significant over
-    // SSH pipes (where each round trip costs ~RTT) and helps even on
-    // fast LANs by removing a serialisation point.
-    let all_chunks_sent = requested_hashes.len() == total_chunks && total_chunks > 0;
-    let final_status = if all_chunks_sent {
-        0
-    } else {
-        let final_buf = read_frame(transport)?;
-        let (final_frame, _) = decode_frame(&final_buf)?;
-        match final_frame {
-            Frame::Complete { status } => status,
-            other => anyhow::bail!("expected Complete, got: {other}"),
-        }
+    // Always wait for the receiver's confirmation.  Skipping this
+    // read when every chunk was sent (requested_hashes.len() ==
+    // total_chunks) would desynchronise the protocol: the receiver
+    // always sends Complete, and a future FileManifest read would
+    // consume the stale frame, silently skipping a file or, worse,
+    // causing a "requested unknown chunk hash" error on the next
+    // file because the protocol is off by one.
+    let final_buf = read_frame(transport)?;
+    let (final_frame, _) = decode_frame(&final_buf)?;
+    let final_status = match final_frame {
+        Frame::Complete { status } => status,
+        other => anyhow::bail!("expected Complete, got: {other}"),
     };
 
     if final_status != 0 {
