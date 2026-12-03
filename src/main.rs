@@ -683,9 +683,9 @@ fn run_sender(args: &Args) -> ExitCode {
         }
     };
 
-    // ── Auto-negotiation (when --parallel=0) ─────────────────────
+    // ── Auto-negotiation (when --parallel=0, skip for SSH tunnel) ──
     let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
-    if args.parallel == 0 {
+    if args.parallel == 0 && !args.ssh {
         let connect_addr = format!("{}:{}", target.host, target.port);
         match prsync::transfer::negotiate::negotiate_initiate(
             &mut *transport,
@@ -709,7 +709,11 @@ fn run_sender(args: &Args) -> ExitCode {
             }
         }
     } else if args.verbose {
-        eprintln!("prsync: negotiation skipped (--parallel={})", args.parallel);
+        if args.ssh {
+            eprintln!("prsync: negotiation skipped (SSH tunnel)");
+        } else {
+            eprintln!("prsync: negotiation skipped (--parallel={})", args.parallel);
+        }
     }
 
     // Resolve effective settings: negotiated overrides explicit args

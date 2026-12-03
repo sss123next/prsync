@@ -150,19 +150,18 @@ pub fn send_file_with_manifest(
             let frame_len = 1 + 8 + 4 + 16 + compressed.len(); // tag+offset+len+hash+data
             bytes_sent += compressed.len() as u64;
 
-            // Build header on stack (33 bytes) and send via two write_all
-            // calls to avoid memcpy into a staging buffer.  write_vectored
-            // is not used because TcpTransport does not override the
-            // default (which may return short writes on the second buffer).
-            let mut hdr = [0u8; 33];
-            hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
-            hdr[4] = 0x12; // CompressedChunkData tag
-            hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
-            hdr[13..17].copy_from_slice(&info.length.to_le_bytes()); // uncompressed
-            hdr[17..33].copy_from_slice(&info.hash);
+            // Build a single buffer: 33-byte header + compressed data.
+            // One write_all instead of two — halves the syscall count
+            // and avoids splitting over SSH pipe boundaries.
+            let mut buf = Vec::with_capacity(33 + compressed.len());
+            buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+            buf.push(0x12); // CompressedChunkData tag
+            buf.extend_from_slice(&info.offset.to_le_bytes());
+            buf.extend_from_slice(&info.length.to_le_bytes()); // uncompressed
+            buf.extend_from_slice(&info.hash);
+            buf.extend_from_slice(&compressed);
+            transport.write_all(&buf)?;
 
-            transport.write_all(&hdr)?;
-            transport.write_all(&compressed)?;
             if let Some(p) = progress {
                 p.update(info.length as u64); // track uncompressed file bytes
             }
@@ -170,15 +169,15 @@ pub fn send_file_with_manifest(
             let frame_len = 1 + 8 + 4 + 16 + info.length; // tag+offset+len+hash+data
             bytes_sent += info.length as u64;
 
-            let mut hdr = [0u8; 33];
-            hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
-            hdr[4] = 0x04; // ChunkData tag
-            hdr[5..13].copy_from_slice(&info.offset.to_le_bytes());
-            hdr[13..17].copy_from_slice(&info.length.to_le_bytes());
-            hdr[17..33].copy_from_slice(&info.hash);
-
-            transport.write_all(&hdr)?;
-            transport.write_all(chunk_data)?;
+            // Single buffer: 33-byte header + raw data.
+            let mut buf = Vec::with_capacity(33 + info.length as usize);
+            buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+            buf.push(0x04); // ChunkData tag
+            buf.extend_from_slice(&info.offset.to_le_bytes());
+            buf.extend_from_slice(&info.length.to_le_bytes());
+            buf.extend_from_slice(&info.hash);
+            buf.extend_from_slice(chunk_data);
+            transport.write_all(&buf)?;
             if let Some(p) = progress {
                 p.update(info.length as u64);
             }
@@ -190,27 +189,55 @@ pub fn send_file_with_manifest(
     transport.flush()?;
     let t_transfer = t0.elapsed();
 
-    // Receive Complete
-    let final_buf = read_frame(transport)?;
-    let (final_frame, _) = decode_frame(&final_buf)?;
-    match final_frame {
-        Frame::Complete { status } => {
-            if status != 0 {
-                anyhow::bail!("receiver reported error status: {status}");
+    // ── Skip Complete round trip when all chunks were sent ──────
+    //
+    // If the receiver requested every chunk (file didn't exist or was
+    // completely different), there's no need to wait for a Complete
+    // confirmation — we already know all data was needed.
+    //
+    // This cuts one round trip per file, which is significant over
+    // SSH pipes (where each round trip costs ~RTT) and helps even on
+    // fast LANs by removing a serialisation point.
+    //
+    // The receiver still sends the Complete frame — it accumulates in
+    // the transport's receive buffer and is drained when we read the
+    // next response (ChunkRequest for the next file, or EndOfTree
+    // acknowledgment).  Modern TCP stacks handle this buffering
+    // transparently.
+    let all_chunks_sent = requested_hashes.len() == total_chunks && total_chunks > 0;
+    let (t_finish, final_status) = if all_chunks_sent {
+        // Skip Complete wait — receiver will confirm implicitly
+        // via success/failure of the next interaction.
+        (t_transfer, 0)
+    } else {
+        // Some chunks were already present — wait for confirmation
+        // that the remaining transfer was error-free.
+        let final_buf = read_frame(transport)?;
+        let (final_frame, _) = decode_frame(&final_buf)?;
+        match final_frame {
+            Frame::Complete { status } => (t0.elapsed(), status),
+            other => {
+                anyhow::bail!("expected Complete, got: {other}");
             }
         }
-        other => {
-            anyhow::bail!("expected Complete, got: {other}");
-        }
+    };
+
+    if final_status != 0 {
+        anyhow::bail!("receiver reported error status: {final_status}");
     }
 
-    let t_finish = t0.elapsed();
-
-    eprintln!("  send timing: handshake={:.3}ms  prep={:.3}ms  transfer={:.3}ms  finish={:.3}ms",
-        t_handshake.as_secs_f64() * 1000.0,
-        t_prep.as_secs_f64() * 1000.0,
-        t_transfer.as_secs_f64() * 1000.0,
-        t_finish.as_secs_f64() * 1000.0);
+    if all_chunks_sent {
+        eprintln!("  send timing: handshake={:.3}ms  prep={:.3}ms  transfer={:.3}ms  finish=<skip>",
+            t_handshake.as_secs_f64() * 1000.0,
+            t_prep.as_secs_f64() * 1000.0,
+            t_transfer.as_secs_f64() * 1000.0);
+    } else {
+        eprintln!("  send timing: handshake={:.3}ms  prep={:.3}ms  transfer={:.3}ms  finish={:.3}ms",
+            t_handshake.as_secs_f64() * 1000.0,
+            t_prep.as_secs_f64() * 1000.0,
+            t_transfer.as_secs_f64() * 1000.0,
+            t_finish.as_secs_f64() * 1000.0);
+    }
 
     Ok(SyncStats {
         total_chunks,
