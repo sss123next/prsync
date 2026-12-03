@@ -193,22 +193,15 @@ fn run_local_file(source: &std::path::Path, dest: &std::path::Path, args: &Args)
     };
     match sync_file(source, dest, args) {
         Ok(stats) => {
-            // Preserve extended attributes if -X is set
-            if args.xattrs {
-                let preserver = prsync::compat::metadata::MetadataPreserver {
-                    preserve_xattrs: true,
-                    ..prsync::compat::metadata::MetadataPreserver::none()
-                };
-                if let Ok(md) = preserver.collect(source) {
-                    preserver.apply(dest, &md).ok();
-                }
-            }
-            // Preserve POSIX ACLs if -A is set
-            if args.acls {
-                let preserver = prsync::compat::metadata::MetadataPreserver {
-                    preserve_acls: true,
-                    ..prsync::compat::metadata::MetadataPreserver::none()
-                };
+            // Preserve metadata based on active flags (-o, -g, -t, -X, -A, -D)
+            if args.should_preserve_owner()
+                || args.should_preserve_group()
+                || args.should_preserve_times()
+                || args.xattrs
+                || args.acls
+                || args.should_preserve_devices()
+            {
+                let preserver = prsync::compat::metadata::MetadataPreserver::from_native_args(args);
                 if let Ok(md) = preserver.collect(source) {
                     preserver.apply(dest, &md).ok();
                 }
@@ -278,7 +271,7 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
 
         // Symlink handling
         if entry.is_symlink {
-            if args.links {
+            if args.should_preserve_links() {
                 let dest_path = dest.join(&path_prefix).join(&entry.relative_path);
 
                 // Create parent directories
@@ -389,22 +382,15 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
                 total_stats.bytes_sent += stats.bytes_sent;
                 total_stats.total_bytes += stats.total_bytes;
 
-                // Preserve extended attributes if -X is set
-                if args.xattrs {
-                    let preserver = prsync::compat::metadata::MetadataPreserver {
-                        preserve_xattrs: true,
-                        ..prsync::compat::metadata::MetadataPreserver::none()
-                    };
-                    if let Ok(md) = preserver.collect(&entry.path) {
-                        preserver.apply(&dest_path, &md).ok();
-                    }
-                }
-                // Preserve POSIX ACLs if -A is set
-                if args.acls {
-                    let preserver = prsync::compat::metadata::MetadataPreserver {
-                        preserve_acls: true,
-                        ..prsync::compat::metadata::MetadataPreserver::none()
-                    };
+                // Preserve metadata based on active flags (-o, -g, -t, -X, -A, -D)
+                if args.should_preserve_owner()
+                    || args.should_preserve_group()
+                    || args.should_preserve_times()
+                    || args.xattrs
+                    || args.acls
+                    || args.should_preserve_devices()
+                {
+                    let preserver = prsync::compat::metadata::MetadataPreserver::from_native_args(args);
                     if let Ok(md) = preserver.collect(&entry.path) {
                         preserver.apply(&dest_path, &md).ok();
                     }

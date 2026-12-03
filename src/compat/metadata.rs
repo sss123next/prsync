@@ -26,6 +26,7 @@ use std::path::Path;
 use std::os::linux::fs::MetadataExt;
 
 use crate::cli::rsync_args::CompatConfig;
+use crate::cli::args::Args;
 use crate::scan::walker::FileEntry;
 
 // ── Types ────────────────────────────────────────────────────────
@@ -170,6 +171,20 @@ impl MetadataPreserver {
             preserve_group: false,
             preserve_times: false,
             preserve_links: false,
+        }
+    }
+
+    /// Create a preserver from native prsync Args.
+    #[must_use]
+    pub fn from_native_args(args: &Args) -> Self {
+        Self {
+            preserve_acls: args.acls,
+            preserve_xattrs: args.xattrs,
+            preserve_devices: args.should_preserve_devices(),
+            preserve_owner: args.should_preserve_owner(),
+            preserve_group: args.should_preserve_group(),
+            preserve_times: args.should_preserve_times(),
+            preserve_links: args.should_preserve_links(),
         }
     }
 

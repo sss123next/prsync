@@ -11,6 +11,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use crossbeam::channel;
@@ -23,6 +24,56 @@ use crate::io::positional::PositionalWriter;
 use crate::scan::chunker::{Chunk, Chunker};
 use crate::scan::parallel_chunker::ParallelChunker;
 use crate::utils::progress::FileProgress;
+
+/// Copy a file preserving its mtime.
+///
+/// Uses `std::fs::copy` for the data, then explicitly sets the
+/// destination mtime to match the source.  This is critical so that
+/// subsequent syncs can skip unchanged files via mtime+size check.
+fn copy_with_mtime(source: &Path, dest: &Path) -> Result<u64> {
+    let copied = std::fs::copy(source, dest)
+        .with_context(|| format!("failed to copy {} → {}", source.display(), dest.display()))?;
+
+    // Preserve source mtime so the next sync can skip via mtime+size.
+    if let Ok(src_meta) = std::fs::metadata(source) {
+        if let Ok(mtime) = src_meta.modified() {
+            set_mtime(dest, mtime).ok();
+        }
+    }
+
+    Ok(copied)
+}
+
+/// Set a file's mtime (modification time).
+#[cfg(unix)]
+fn set_mtime(path: &Path, mtime: SystemTime) -> std::io::Result<()> {
+    let duration = mtime
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = duration.as_secs() as i64;
+    let nsecs = duration.subsec_nanos() as i64;
+
+    let times = [
+        libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }, // atime unchanged
+        libc::timespec { tv_sec: secs, tv_nsec: nsecs },
+    ];
+
+    let path_c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))?;
+
+    let ret = unsafe { libc::utimensat(libc::AT_FDCWD, path_c.as_ptr(), times.as_ptr(), 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn set_mtime(_path: &Path, _mtime: SystemTime) -> std::io::Result<()> {
+    // Not supported on non-Unix platforms.
+    Ok(())
+}
 
 /// Statistics about a synchronisation operation.
 #[derive(Debug, Clone, Default)]
@@ -40,14 +91,69 @@ pub struct SyncStats {
 /// Synchronise a single source file to a destination path.
 ///
 /// Pipeline stages:
-/// 1. Memory-map the source file
-/// 2. Chunk with FastCDC (content-defined boundaries)
-/// 3. Hash each chunk with xxh128
-/// 4. Compare with destination if it exists (match chunks)
-/// 5. Write missing chunks to destination at their offsets
+/// 1. Fast check: if dest has same mtime+size → skip entirely
+/// 2. If dest doesn't exist → plain file copy (no chunk/hash overhead)
+/// 3. Otherwise: mmap → chunk → hash → match → write (incremental delta)
 pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
     if args.verbose {
         eprintln!("prsync: syncing {} → {}", source.display(), dest.display());
+    }
+
+    // ── Fast check: skip files with identical mtime + size ──────
+    if dest.exists() {
+        let src_meta = std::fs::metadata(source)
+            .with_context(|| format!("failed to stat source: {}", source.display()))?;
+        let dst_meta = std::fs::metadata(dest)
+            .with_context(|| format!("failed to stat dest: {}", dest.display()))?;
+
+        if src_meta.len() == dst_meta.len() && same_mtime(&src_meta, &dst_meta) {
+            if args.verbose {
+                eprintln!("prsync: {} — up to date (mtime+size match)", source.display());
+            }
+            return Ok(SyncStats {
+                total_bytes: src_meta.len(),
+                ..Default::default()
+            });
+        }
+    }
+
+    // ── Fast path: destination doesn't exist → plain copy ──────
+    if !dest.exists() {
+        let file_size = std::fs::metadata(source)
+            .map(|m| m.len()).unwrap_or(0);
+
+        if file_size == 0 {
+            std::fs::write(dest, b"")
+                .with_context(|| format!("failed to create empty dest: {}", dest.display()))?;
+            return Ok(SyncStats {
+                total_bytes: 0,
+                ..Default::default()
+            });
+        }
+
+        if args.dry_run {
+            if args.verbose {
+                eprintln!("prsync: DRY RUN — would copy {}", source.display());
+            }
+            return Ok(SyncStats {
+                total_bytes: file_size,
+                total_chunks: 1,
+                missing_chunks: 1,
+                bytes_sent: file_size,
+            });
+        }
+
+        // Plain copy — avoids FastCDC + xxh128 overhead on first sync.
+        // Preserves source mtime so subsequent syncs skip via mtime+size.
+        copy_with_mtime(source, dest)
+            .with_context(|| format!("failed to copy {} → {}", source.display(), dest.display()))?;
+
+        return Ok(SyncStats {
+            total_bytes: file_size,
+            total_chunks: 1,
+            missing_chunks: 1,
+            bytes_sent: file_size,
+        });
     }
 
     // Phase 1: mmap source
@@ -175,6 +281,11 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
             writer
                 .finalize()
                 .with_context(|| format!("failed to finalize dest: {}", dest.display()))?;
+
+            // Preserve source mtime for subsequent skip via mtime+size
+            if let Ok(mtime) = std::fs::metadata(source).and_then(|m| m.modified()) {
+                set_mtime(dest, mtime).ok();
+            }
         } else {
             // Fresh copy: create new file
             let mut writer = PositionalWriter::new(dest, file_size)
@@ -196,6 +307,11 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
             writer
                 .finalize()
                 .with_context(|| format!("failed to finalize dest: {}", dest.display()))?;
+
+            // Preserve source mtime for subsequent skip via mtime+size
+            if let Ok(mtime) = std::fs::metadata(source).and_then(|m| m.modified()) {
+                set_mtime(dest, mtime).ok();
+            }
         }
     } else if args.verbose {
         eprintln!("prsync: {} — up to date", source.display());
@@ -223,6 +339,61 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
 /// channel. The channel capacity limits memory usage by providing
 /// backpressure: if the hasher is too slow, the scanner blocks.
 pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
+    // ── Fast check: skip files with identical mtime + size ──────
+    if dest.exists() {
+        let src_meta = std::fs::metadata(source)
+            .with_context(|| format!("failed to stat source: {}", source.display()))?;
+        let dst_meta = std::fs::metadata(dest)
+            .with_context(|| format!("failed to stat dest: {}", dest.display()))?;
+
+        if src_meta.len() == dst_meta.len() && same_mtime(&src_meta, &dst_meta) {
+            if args.verbose {
+                eprintln!("prsync: {} — up to date (mtime+size match)", source.display());
+            }
+            return Ok(SyncStats {
+                total_bytes: src_meta.len(),
+                ..Default::default()
+            });
+        }
+    }
+
+    // ── Fast path: destination doesn't exist → plain copy ──────
+    if !dest.exists() {
+        let file_size = std::fs::metadata(source)
+            .map(|m| m.len()).unwrap_or(0);
+
+        if file_size == 0 {
+            std::fs::write(dest, b"")
+                .with_context(|| format!("failed to create empty dest: {}", dest.display()))?;
+            return Ok(SyncStats {
+                total_bytes: 0,
+                ..Default::default()
+            });
+        }
+
+        if args.dry_run {
+            if args.verbose {
+                eprintln!("prsync: DRY RUN — would copy {}", source.display());
+            }
+            return Ok(SyncStats {
+                total_bytes: file_size,
+                total_chunks: 1,
+                missing_chunks: 1,
+                bytes_sent: file_size,
+            });
+        }
+
+        copy_with_mtime(source, dest)
+            .with_context(|| format!("failed to copy {} → {}", source.display(), dest.display()))?;
+
+        return Ok(SyncStats {
+            total_bytes: file_size,
+            total_chunks: 1,
+            missing_chunks: 1,
+            bytes_sent: file_size,
+        });
+    }
+
     // Phase 0: mmap source and dest
     let src_file = MappedFile::open(source)
         .with_context(|| format!("failed to mmap source: {}", source.display()))?;
@@ -359,6 +530,10 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
                 }
             }
             writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
+            // Preserve source mtime for subsequent skip via mtime+size
+            if let Ok(mtime) = std::fs::metadata(source).and_then(|m| m.modified()) {
+                set_mtime(dest, mtime).ok();
+            }
         } else {
             let mut writer = PositionalWriter::new(dest, file_size)
                 .with_context(|| format!("failed to create dest: {}", dest.display()))?;
@@ -373,6 +548,10 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
                 }
             }
             writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
+            // Preserve source mtime for subsequent skip via mtime+size
+            if let Ok(mtime) = std::fs::metadata(source).and_then(|m| m.modified()) {
+                set_mtime(dest, mtime).ok();
+            }
         }
     } else if args.verbose {
         eprintln!("prsync: {} — up to date", source.display());
@@ -403,6 +582,12 @@ fn bytes_human(bytes: u64) -> String {
     } else {
         format!("{:.2} {}", size, UNITS[unit_idx])
     }
+}
+
+/// Compare whether two `Metadata` have the same mtime (nanosecond-precision).
+#[inline]
+fn same_mtime(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.modified().ok() == b.modified().ok()
 }
 
 #[cfg(test)]

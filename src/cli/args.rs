@@ -108,6 +108,18 @@ pub struct Args {
     #[arg(short = 'A', long)]
     pub acls: bool,
 
+    /// Preserve owner (super-user only, -o)
+    #[arg(short = 'o', long)]
+    pub owner: bool,
+
+    /// Preserve group (-g)
+    #[arg(short = 'g', long)]
+    pub group: bool,
+
+    /// Preserve device files (character and block specials, -D)
+    #[arg(short = 'D', long)]
+    pub devices: bool,
+
     // ── Filter rules ───────────────────────────────────────────────
 
     /// Exclude files matching PATTERN
@@ -357,6 +369,36 @@ impl Args {
     #[inline]
     pub fn is_archive(&self) -> bool {
         self.archive
+    }
+
+    /// Whether to preserve owner (-o or -a).
+    #[inline]
+    pub fn should_preserve_owner(&self) -> bool {
+        self.owner || self.archive
+    }
+
+    /// Whether to preserve group (-g or -a).
+    #[inline]
+    pub fn should_preserve_group(&self) -> bool {
+        self.group || self.archive
+    }
+
+    /// Whether to preserve device files (-D or -a).
+    #[inline]
+    pub fn should_preserve_devices(&self) -> bool {
+        self.devices || self.archive
+    }
+
+    /// Whether to preserve modification times (-t or -a).
+    #[inline]
+    pub fn should_preserve_times(&self) -> bool {
+        self.times || self.archive
+    }
+
+    /// Whether to preserve symlinks as symlinks (-l or -a).
+    #[inline]
+    pub fn should_preserve_links(&self) -> bool {
+        self.links || self.archive
     }
 
     /// Resolve effective chunk size based on profile, args, and file size.
