@@ -544,7 +544,7 @@ pub fn receive_file_from_manifest(
 
 /// Set a file's modification time (mtime) from a Unix epoch seconds value.
 #[cfg(unix)]
-fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
+pub fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
     let secs = mtime_secs as i64;
     let times = [
         libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
@@ -561,7 +561,7 @@ fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn set_file_mtime(_path: &Path, _mtime_secs: u64) -> std::io::Result<()> {
+pub fn set_file_mtime(_path: &Path, _mtime_secs: u64) -> std::io::Result<()> {
     Ok(())
 }
 

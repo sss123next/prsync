@@ -542,8 +542,14 @@ fn handle_prsync_files(
 
                 // Phase 3: receive files that need chunks
                 for (i, info) in files.iter().enumerate() {
+                    let dest_path = if info.path.starts_with('/') {
+                        let rel = info.path.trim_start_matches('/');
+                        dest_root.join(rel)
+                    } else {
+                        dest_root.join(&info.path)
+                    };
+
                     // Skip already-complete files (Complete entry in response).
-                    // For 0-byte files that don't exist on disk, create them.
                     let needs_chunks = match results[i] {
                         prsync::transfer::proto::frame::BatchEntry::ChunkRequest { .. } => true,
                         prsync::transfer::proto::frame::BatchEntry::Complete { .. } => false,
@@ -551,12 +557,6 @@ fn handle_prsync_files(
                     if !needs_chunks {
                         // Create empty files that don't exist yet
                         if info.size == 0 && info.chunks.is_empty() {
-                            let dest_path = if info.path.starts_with('/') {
-                                let rel = info.path.trim_start_matches('/');
-                                dest_root.join(rel)
-                            } else {
-                                dest_root.join(&info.path)
-                            };
                             if !dest_path.exists() {
                                 if let Some(parent) = dest_path.parent() {
                                     std::fs::create_dir_all(parent).ok();
@@ -568,15 +568,12 @@ fn handle_prsync_files(
                                 }
                             }
                         }
+                        // Fix mtime so subsequent syncs can skip via mtime+size.
+                        if dest_path.exists() {
+                            prsync::transfer::receiver::set_file_mtime(&dest_path, info.mtime).ok();
+                        }
                         continue;
                     }
-
-                    let dest_path = if info.path.starts_with('/') {
-                        let rel = info.path.trim_start_matches('/');
-                        dest_root.join(rel)
-                    } else {
-                        dest_root.join(&info.path)
-                    };
 
                     if args.verbose {
                         eprintln!(
