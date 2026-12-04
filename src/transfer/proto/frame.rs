@@ -117,6 +117,12 @@ pub struct FileInfo {
     pub mtime: u64,
     /// Unix permission bits.
     pub mode: u32,
+    /// Chunk target size used by the sender when building this
+    /// manifest (0 = unknown / legacy sender).  The receiver uses
+    /// this to re-chunk local files with the same target size,
+    /// ensuring FastCDC produces identical boundaries for identical
+    /// content.
+    pub chunk_target: u32,
     /// Chunk list.
     pub chunks: Vec<ChunkInfo>,
     /// Extended attributes (name → value pairs).

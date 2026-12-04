@@ -453,6 +453,7 @@ fn encode_file_info(buf: &mut Vec<u8>, info: &FileInfo) {
     buf.extend_from_slice(&info.size.to_le_bytes());
     buf.extend_from_slice(&info.mtime.to_le_bytes());
     buf.extend_from_slice(&info.mode.to_le_bytes());
+    buf.extend_from_slice(&info.chunk_target.to_le_bytes());
 
     let chunk_count = info.chunks.len() as u32;
     buf.extend_from_slice(&chunk_count.to_le_bytes());
@@ -540,6 +541,20 @@ fn decode_file_info(cursor: &mut std::io::Cursor<&[u8]>) -> Result<FileInfo> {
     let mtime = read_u64(cursor)?;
     let mode = read_u32(cursor)?;
 
+    // chunk_target: new senders always write it; old senders don't.
+    // Check if we have at least 4 more bytes available after mode
+    // before the remaining payload would be exhausted by chunk_count
+    // + chunk data + xattrs + inline trailer.  As a heuristic, if
+    // there are at least 8 bytes left after mode, assume new format
+    // (4 bytes chunk_target + 4 bytes chunk_count minimum).
+    // Old format jumps straight to chunk_count.
+    let remaining = cursor.get_ref().len() as u64 - cursor.position();
+    let chunk_target = if remaining >= 8 {
+        read_u32(cursor)?
+    } else {
+        0u32
+    };
+
     let chunk_count = read_u32(cursor)? as usize;
     let mut chunks = Vec::with_capacity(chunk_count);
     for _ in 0..chunk_count {
@@ -587,7 +602,7 @@ fn decode_file_info(cursor: &mut std::io::Cursor<&[u8]>) -> Result<FileInfo> {
         }
     }
 
-    Ok(FileInfo { path, size, mtime, mode, chunks, xattrs })
+    Ok(FileInfo { path, size, mtime, mode, chunk_target, chunks, xattrs })
 }
 
 fn read_u8(cursor: &mut std::io::Cursor<&[u8]>) -> Result<u8> {

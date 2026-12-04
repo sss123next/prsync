@@ -51,6 +51,7 @@ fn build_file_manifest_impl(path: &Path, target_size: u64, use_mmap: bool) -> Re
             size: 0,
             mtime: 0,
             mode: 0o644,
+            chunk_target: target_size as u32,
             chunks: Vec::new(),
             xattrs: Vec::new(),
         });
@@ -112,6 +113,7 @@ fn build_file_manifest_mmap(
         size: file_size,
         mtime,
         mode,
+        chunk_target: target_size as u32,
         chunks,
         xattrs: Vec::new(),
     })
@@ -207,6 +209,7 @@ fn build_file_manifest_read(
         size: file_size,
         mtime,
         mode,
+        chunk_target: target_size as u32,
         chunks,
         xattrs: Vec::new(),
     })

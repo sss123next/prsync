@@ -105,7 +105,15 @@ pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan
                 (Vec::new(), manifest.chunks.len())
             } else {
                 // Size matches but mtime differs — full delta comparison.
-                let target_size = adaptive_target(manifest.size);
+                // Use the sender's chunk target size (from manifest) so
+                // that FastCDC produces identical boundaries for
+                // identical content.  Fall back to adaptive_target for
+                // manifests without chunk_target (backward compat).
+                let target_size = if manifest.chunk_target > 0 {
+                    manifest.chunk_target as u64
+                } else {
+                    adaptive_target(manifest.size)
+                };
                 let local_manifest =
                     super::proto::manifest::build_file_manifest(&full_dest, target_size)?;
                 let missing = find_missing_chunks(manifest, &local_manifest);
