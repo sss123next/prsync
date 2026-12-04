@@ -19,40 +19,95 @@ use crate::transfer::transport::{ConnType, Transport};
 use crate::transfer::workpool::WorkPool;
 
 /// Run a single benchmark and return the result.
-pub fn run_bench(config: &BenchConfig) -> BenchResult {
-    let result = if config.parallel > 1 {
-        run_bench_inner_parallel(config)
-    } else {
-        run_bench_inner(config)
-    };
-    match result {
-        Ok(stats) => {
-            let mbps = if stats.transfer_time.as_secs_f64() > 0.0 {
-                stats.bytes_sent as f64 / stats.transfer_time.as_secs_f64() / 1_048_576.0
-            } else {
-                0.0
-            };
-            let gbps = mbps * 8.0 / 1000.0;
-            BenchResult {
-                config: config.clone(),
-                throughput_mbps: mbps,
-                throughput_gbps: gbps,
-                transfer_time: stats.transfer_time,
-                chunks_sent: stats.chunks_sent,
-                bytes_sent: stats.bytes_sent,
-                error: None,
+///
+/// When `runs > 1`, the benchmark is repeated that many times and the
+/// result contains the mean throughput plus standard deviation.
+pub fn run_bench(config: &BenchConfig, runs: usize) -> BenchResult {
+    run_bench_repeated(config, runs)
+}
+
+/// Internal: run `runs` iterations and aggregate.
+fn run_bench_repeated(config: &BenchConfig, runs: usize) -> BenchResult {
+    let file_size = config.file_size;
+    let mut wire_vals = Vec::with_capacity(runs);
+    let mut apparent_vals = Vec::with_capacity(runs);
+    let mut first_error: Option<String> = None;
+    let mut last_stats: Option<BenchStats> = None;
+
+    for i in 0..runs {
+        let result = if config.parallel > 1 {
+            run_bench_inner_parallel(config)
+        } else {
+            run_bench_inner(config)
+        };
+        match result {
+            Ok(stats) => {
+                let t = stats.transfer_time.as_secs_f64();
+                let wire_mbps = if t > 0.0 {
+                    stats.bytes_sent as f64 / t / 1_048_576.0
+                } else {
+                    0.0
+                };
+                let apparent_mbps = if t > 0.0 {
+                    file_size as f64 / t / 1_048_576.0
+                } else {
+                    0.0
+                };
+                wire_vals.push(wire_mbps);
+                apparent_vals.push(apparent_mbps);
+                last_stats = Some(stats);
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if first_error.is_none() {
+                    first_error = Some(msg);
+                } else if runs > 1 {
+                    eprintln!("  retry {}/{} failed: {e:#}", i + 1, runs);
+                }
+                // Push zeros so the run count stays consistent
+                wire_vals.push(0.0);
+                apparent_vals.push(0.0);
             }
         }
-        Err(e) => BenchResult {
-            config: config.clone(),
-            throughput_mbps: 0.0,
-            throughput_gbps: 0.0,
-            transfer_time: Default::default(),
-            chunks_sent: 0,
-            bytes_sent: 0,
-            error: Some(format!("{e:#}")),
-        },
     }
+
+    let n = wire_vals.len();
+    let (mean_wire, std_wire) = mean_std(&wire_vals);
+    let (mean_apparent, std_apparent) = mean_std(&apparent_vals);
+    let stats = last_stats.unwrap_or(BenchStats {
+        transfer_time: Default::default(),
+        bytes_sent: 0,
+        chunks_sent: 0,
+    });
+
+    BenchResult {
+        config: config.clone(),
+        throughput_mbps: mean_wire,
+        throughput_gbps: mean_wire * 8.0 / 1000.0,
+        apparent_throughput_mbps: mean_apparent,
+        apparent_throughput_gbps: mean_apparent * 8.0 / 1000.0,
+        transfer_time: stats.transfer_time,
+        chunks_sent: stats.chunks_sent,
+        bytes_sent: stats.bytes_sent,
+        n_runs: n,
+        throughput_std_mbps: std_wire,
+        apparent_throughput_std_mbps: std_apparent,
+        error: first_error,
+    }
+}
+
+/// Compute mean and population stddev of a slice.
+fn mean_std(vals: &[f64]) -> (f64, f64) {
+    let n = vals.len() as f64;
+    if n == 0.0 {
+        return (0.0, 0.0);
+    }
+    let mean = vals.iter().sum::<f64>() / n;
+    if n < 2.0 {
+        return (mean, 0.0);
+    }
+    let variance = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
+    (mean, variance.sqrt())
 }
 
 struct BenchStats {
@@ -549,9 +604,9 @@ fn receive_bench_file(
                     // Offload decompress+write to work pool
                     let w = Arc::clone(&writer);
                     let pend = Arc::clone(&pending);
+                    let pend_for_task = Arc::clone(&pend); // clone for the closure
                     let algo = compress_algo;
                     let level = compress_level;
-                    pend.fetch_add(1, Ordering::Release);
                     p.execute_async(move || {
                         let comp = compress::create_compressor(
                             algo,
@@ -559,16 +614,17 @@ fn receive_bench_file(
                         );
                         let decompressed = match comp.decompress(&compressed) {
                             Some(d) => d,
-                            None => { eprintln!("decompression failed @ {offset}"); pend.fetch_sub(1, Ordering::Release); return; }
+                            None => { eprintln!("decompression failed @ {offset}"); pend_for_task.fetch_sub(1, Ordering::Release); return; }
                         };
                         if decompressed.len() != uncompressed_length as usize {
-                            eprintln!("size mismatch @ {offset}"); pend.fetch_sub(1, Ordering::Release); return;
+                            eprintln!("size mismatch @ {offset}"); pend_for_task.fetch_sub(1, Ordering::Release); return;
                         }
                         if let Err(e) = w.write_at_pwrite(offset, &decompressed) {
                             eprintln!("pwrite failed @ {offset}: {e}");
                         }
-                        pend.fetch_sub(1, Ordering::Release);
+                        pend_for_task.fetch_sub(1, Ordering::Release);
                     }).map_err(|_| anyhow::anyhow!("pool submit failed"))?;
+                    pend.fetch_add(1, Ordering::Release);
                 } else {
                     anyhow::bail!("compressed chunk but no compressor");
                 }
@@ -580,14 +636,15 @@ fn receive_bench_file(
 
     // Wait for all in-flight decompress tasks to complete
     if pool_ref.is_some() {
+        // Drain the pool: after pending hits 0, also wait for workers to
+        // finish dropping their Arc clones by yielding a full timeslice.
         while pending.load(Ordering::Acquire) > 0 {
             std::thread::yield_now();
         }
+        // Give workers one more chance to drop Arc clones before we
+        // attempt the write+finalize below.
+        std::thread::yield_now();
     }
-
-    // Recover writer from Arc
-    let mut writer = Arc::into_inner(writer)
-        .expect("all pool tasks done");
 
     if chunks_received != expected_chunks {
         anyhow::bail!(
@@ -598,6 +655,7 @@ fn receive_bench_file(
         );
     }
 
+    // writer is Arc<PositionalWriter>; finalize takes &self, no unwrap needed.
     writer.finalize()?;
 
     // ── Send Complete ──────────────────────────────────────────
@@ -776,10 +834,10 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
                         let comp_data = recv_buf[29..].to_vec();
                         let w2 = Arc::clone(&w);
                         let p2 = Arc::clone(&p);
+                        let pend_for_task = Arc::clone(&p2); // clone for the closure
                         let a = compress_algo;
                         let l = compress_level;
                         let pool_inner = Arc::clone(pool_clone.as_ref().unwrap());
-                        p2.fetch_add(1, Ordering::Release);
                         pool_inner.execute_async(move || {
                             let comp = compress::create_compressor(
                                 a, CompressionLevel::clamp(a, l));
@@ -789,8 +847,9 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
                                 }
                                 _ => eprintln!("decompress fail @ {off}"),
                             }
-                            p2.fetch_sub(1, Ordering::Release);
+                            pend_for_task.fetch_sub(1, Ordering::Release);
                         }).ok();
+                        p2.fetch_add(1, Ordering::Release);
                     }
                     0x12 => anyhow::bail!("compressed chunk no compressor"),
                     _ => anyhow::bail!("bad tag 0x{:02x}", recv_buf[0]),

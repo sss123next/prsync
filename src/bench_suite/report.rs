@@ -8,6 +8,33 @@ use serde::Serialize;
 
 use crate::bench_suite::{BenchResult, bytes_human};
 
+/// Standard report column format — avoids duplication for the transpose
+/// variant used in the Markdown table.
+fn result_row(r: &BenchResult) -> String {
+    let err = if r.error.is_some() { " ⚠️" } else { "" };
+    let wire = if r.n_runs > 1 {
+        format!("{:.1} ± {:.1}", r.throughput_mbps, r.throughput_std_mbps)
+    } else {
+        format!("{:.1}", r.throughput_mbps)
+    };
+    let apparent = if r.n_runs > 1 {
+        format!("{:.1} ± {:.1}", r.apparent_throughput_mbps, r.apparent_throughput_std_mbps)
+    } else {
+        format!("{:.1}", r.apparent_throughput_mbps)
+    };
+    format!(
+        "| {} | {} | {} | {} | {} MB/s | {} MB/s | {:.3}s |{}",
+        r.compression_label(),
+        r.hash_label(),
+        r.config.parallel,
+        bytes_human(r.config.file_size),
+        wire,
+        apparent,
+        r.transfer_time.as_secs_f64(),
+        err,
+    )
+}
+
 /// Full set of benchmark results (all combinations).
 #[derive(Debug, Clone, Serialize)]
 pub struct BenchReport {
@@ -45,23 +72,11 @@ impl BenchReport {
         for (transport, results) in &by_transport {
             writeln!(file, "## {} Benchmarks", transport)?;
             writeln!(file)?;
-            writeln!(file, "| Compression | Hash | Parallel | File Size | Throughput | Time | Error |")?;
-            writeln!(file, "|------------|------|----------|-----------|------------|------|-------|")?;
+            writeln!(file, "| Compression | Hash | Parallel | File Size | Wire Throughput | Apparent Throughput | Time |")?;
+            writeln!(file, "|------------|------|----------|-----------|----------------|--------------------|------|")?;
 
             for r in results {
-                let err = if r.error.is_some() { "⚠️" } else { "" };
-                writeln!(
-                    file,
-                    "| {} | {} | {} | {} | {:.1} MB/s ({:.2} Gbps) | {:.3}s | {} |",
-                    r.compression_label(),
-                    r.hash_label(),
-                    r.config.parallel,
-                    bytes_human(r.config.file_size),
-                    r.throughput_mbps,
-                    r.throughput_gbps,
-                    r.transfer_time.as_secs_f64(),
-                    err,
-                )?;
+                writeln!(file, "{}", result_row(r))?;
             }
             writeln!(file)?;
         }
@@ -109,9 +124,14 @@ impl BenchReport {
                 },
                 throughput_mbps: 0.0,
                 throughput_gbps: 0.0,
+                apparent_throughput_mbps: 0.0,
+                apparent_throughput_gbps: 0.0,
                 transfer_time: Default::default(),
                 chunks_sent: 0,
                 bytes_sent: 0,
+                n_runs: 0,
+                throughput_std_mbps: 0.0,
+                apparent_throughput_std_mbps: 0.0,
                 error: None,
             }
         );

@@ -85,7 +85,9 @@ impl PositionalWriter {
     /// Finalise and close the file.
     ///
     /// Calls `sync_all` to flush OS buffers to disk.
-    pub fn finalize(&mut self) -> Result<()> {
+    /// Takes `&self` so callers with `Arc<PositionalWriter>` can call it
+    /// without unwrapping (avoids races on the Arc refcount).
+    pub fn finalize(&self) -> Result<()> {
         self.file
             .sync_all()
             .with_context(|| format!("fsync failed for {}", self.path))?;

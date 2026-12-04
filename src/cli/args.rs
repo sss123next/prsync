@@ -399,6 +399,11 @@ pub struct Args {
     /// combinations.  Verifies file integrity after each transfer.
     #[arg(long)]
     pub bench_validate: bool,
+
+    /// Number of times to run each benchmark configuration.
+    /// Higher values improve statistical accuracy.  Default: 1.
+    #[arg(long, default_value_t = 1)]
+    pub bench_runs: usize,
 }
 
 /// Network performance profile — presets for LAN / Internet / Lossy links.

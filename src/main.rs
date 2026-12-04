@@ -81,8 +81,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // ── Benchmark suite (Phase 1) ──────────────────────────────────
+    // ── Benchmark suite ───────────────────────────────────────────
     if args.bench_suite || args.bench_profile.is_some() {
+        let runs = args.bench_runs.max(1);
         if let Some(ref profile_name) = args.bench_profile {
             // Run a specific profile
             let profiles = prsync::bench_suite::profile::all_profiles();
@@ -90,11 +91,12 @@ fn main() -> ExitCode {
             match profile {
                 Some(p) => {
                     eprintln!("Running profile: {} — {}", p.name, p.description);
-                    let reports = prsync::bench_suite::run_profiles(&[p.clone()]);
+                    let reports = prsync::bench_suite::run_profiles(&[p.clone()], runs);
                     eprintln!(
-                        "Profile '{}' complete — {} benchmarks",
+                        "Profile '{}' complete — {} benchmarks ({} run(s) each)",
                         profile_name,
                         reports[0].1.results.len(),
+                        runs,
                     );
                 }
                 None => {
@@ -109,7 +111,7 @@ fn main() -> ExitCode {
         } else {
             // Run comprehensive matrix
             eprintln!("prsync: running comprehensive benchmark matrix...");
-            let report = prsync::bench_suite::run_comprehensive_matrix();
+            let report = prsync::bench_suite::run_comprehensive_matrix(runs);
             let best = report.best_configs();
             eprintln!(
                 "Fastest: {:.1} MB/s ({:.2} Gbps) — {} | {} | p{}",

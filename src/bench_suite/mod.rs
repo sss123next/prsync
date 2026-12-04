@@ -28,9 +28,10 @@ pub use runner::run_bench;
 
 /// Run a full benchmark suite from a list of configurations.
 ///
-/// Returns a [`BenchReport`] with all results.  Optionally writes
+/// Each config is run `runs` times (1 = single shot).  Results are
+/// aggregated (mean ± stddev) in [`BenchReport`].  Optionally writes
 /// Markdown and JSON reports to disk.
-pub fn run_suite(configs: &[BenchConfig], report_path: Option<&Path>) -> BenchReport {
+pub fn run_suite(configs: &[BenchConfig], runs: usize, report_path: Option<&Path>) -> BenchReport {
     let date = chrono_now();
     let commit = git_commit_hash().unwrap_or_else(|| "unknown".to_string());
     let system = system_info();
@@ -39,8 +40,9 @@ pub fn run_suite(configs: &[BenchConfig], report_path: Option<&Path>) -> BenchRe
     let mut results = Vec::with_capacity(total);
 
     for (i, config) in configs.iter().enumerate() {
+        let runs_label = if runs > 1 { format!(" ×{runs}") } else { String::new() };
         eprint!(
-            "\r[{}/{}] {} | {} | {} | p{} | {} ... ",
+            "\r[{}/{}] {} | {} | {} | p{} | {}{} ... ",
             i + 1,
             total,
             config.transport_label(),
@@ -48,14 +50,29 @@ pub fn run_suite(configs: &[BenchConfig], report_path: Option<&Path>) -> BenchRe
             config.hash_label(),
             config.parallel,
             bytes_human(config.file_size),
+            runs_label,
         );
 
-        let result = run_bench(config);
+        let result = run_bench(config, runs);
 
         if let Some(ref err) = result.error {
             eprintln!("⚠️  {err}");
+        } else if result.n_runs > 1 {
+            eprintln!(
+                "{:.1} ± {:.1} MB/s (apparent {:.1} ± {:.1} MB/s)",
+                result.throughput_mbps,
+                result.throughput_std_mbps,
+                result.apparent_throughput_mbps,
+                result.apparent_throughput_std_mbps,
+            );
         } else {
-            eprintln!("{:.1} MB/s ({:.2} Gbps)", result.throughput_mbps, result.throughput_gbps);
+            eprintln!(
+                "{:.1} MB/s ({:.2} Gbps)  [wire {:.1} / apparent {:.1} MB/s]",
+                result.throughput_mbps,
+                result.throughput_gbps,
+                result.throughput_mbps,
+                result.apparent_throughput_mbps,
+            );
         }
 
         results.push(result);
@@ -84,13 +101,13 @@ pub fn run_suite(configs: &[BenchConfig], report_path: Option<&Path>) -> BenchRe
 }
 
 /// Run predefined profiles.
-pub fn run_profiles(profiles: &[profile::BenchProfile]) -> Vec<(String, BenchReport)> {
+pub fn run_profiles(profiles: &[profile::BenchProfile], runs: usize) -> Vec<(String, BenchReport)> {
     let mut reports = Vec::new();
     for profile in profiles {
         eprintln!("\n═══════════════ Profile: {} ═══════════════", profile.name);
         eprintln!("{}", profile.description);
 
-        let report = run_suite(&profile.configs, None);
+        let report = run_suite(&profile.configs, runs, None);
 
         // Show summary before moving report
         let best = report.best_configs();
@@ -109,14 +126,15 @@ pub fn run_profiles(profiles: &[profile::BenchProfile]) -> Vec<(String, BenchRep
 }
 
 /// Run the comprehensive matrix (all combinations).
-pub fn run_comprehensive_matrix() -> BenchReport {
+pub fn run_comprehensive_matrix(runs: usize) -> BenchReport {
     let configs = profile::comprehensive_matrix();
+    let est_min = (configs.len() as f64 * runs as f64 * 5.0 / 60.0) as u64;
     eprintln!(
-        "Running comprehensive matrix: {} configurations (est. {} min)",
+        "Running comprehensive matrix: {} configurations × {runs} runs (est. {} min)",
         configs.len(),
-        (configs.len() as f64 * 5.0 / 60.0) as u64,
+        est_min,
     );
-    run_suite(&configs, Some(Path::new("bench_report.md")))
+    run_suite(&configs, runs, Some(Path::new("bench_report.md")))
 }
 
 // ── Helpers ─────────────────────────────────────────────────────
@@ -308,16 +326,31 @@ pub struct BenchResult {
     /// Configuration that was benchmarked.
     pub config: BenchConfig,
     /// Transfer throughput in MB/s (1 MB = 1,048,576 bytes).
+    /// Based on bytes actually sent on the wire (compressed when
+    /// compression is enabled).
     pub throughput_mbps: f64,
-    /// Transfer throughput in Gbps.
+    /// Transfer throughput in Gbps (wire bytes).
     pub throughput_gbps: f64,
+    /// Apparent throughput in MB/s — file_size / transfer_time.
+    /// Unlike `throughput_mbps`, this is independent of compression
+    /// ratio and reflects the user-perceived transfer speed.
+    pub apparent_throughput_mbps: f64,
+    /// Apparent throughput in Gbps.
+    pub apparent_throughput_gbps: f64,
     /// Wall-clock transfer time.
     pub transfer_time: Duration,
     /// Number of chunks transferred.
     pub chunks_sent: usize,
     /// Total bytes sent (may be less than file size with compression).
     pub bytes_sent: u64,
-    /// Any error that occurred during the run.
+    /// How many runs this result aggregates (1 = single shot).
+    pub n_runs: usize,
+    /// Standard deviation of wire throughput across runs (MB/s).
+    /// Zero when n_runs == 1.
+    pub throughput_std_mbps: f64,
+    /// Standard deviation of apparent throughput across runs (MB/s).
+    pub apparent_throughput_std_mbps: f64,
+    /// Any error that occurred during the run(s).
     pub error: Option<String>,
 }
 

@@ -34,7 +34,7 @@ pub struct ValidationResult {
 ///
 /// Creates a temp file, transfers it, and verifies integrity.
 pub fn validate_config(config: &BenchConfig) -> ValidationResult {
-    let bench_result = run_bench(config);
+    let bench_result = run_bench(config, 1);
     let integrity_ok = bench_result.error.is_none();
     ValidationResult {
         config: config.clone(),
@@ -199,7 +199,7 @@ pub fn validate_many_small_files(tmp_dir: &Path, count: usize, file_size: u64) -
             let _dst_file = dst_dir.join(format!("file_{:04}.dat", i));
 
             // Transfer single file
-            let result = run_bench(config);
+            let result = run_bench(config, 1);
             if result.error.is_none() {
                 total_ok += 1;
             } else {
