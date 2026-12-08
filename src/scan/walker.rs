@@ -98,8 +98,9 @@ impl Walker {
 
     /// Walk the directory tree starting from `root`.
     ///
-    /// Returns a list of matching file entries. Directories are NOT
-    /// included in the result (only regular files and symlinks).
+    /// Returns a list of matching entries: regular files, symlinks and
+    /// directories (`is_dir` set) — directories included so empty ones
+    /// survive a sync.  The walk root itself is never an entry.
     pub fn walk(&self, root: &Path) -> Vec<FileEntry> {
         let root = root.to_path_buf();
 
@@ -175,7 +176,11 @@ impl Walker {
                 if self.one_file_system && device_id(&metadata) != self.root_device {
                     continue;
                 }
-                // Recurse into subdirectory
+                // Emit the directory itself so empty directories survive a
+                // sync; then recurse.
+                if let Some(entry) = self.make_entry(&path, &metadata, root) {
+                    entries.push(entry);
+                }
                 self.walk_recursive(root, &path, depth + 1, entries);
             } else if metadata.is_file() {
                 if let Some(entry) = self.make_entry(&path, &metadata, root) {
@@ -307,4 +312,40 @@ fn device_id(metadata: &std::fs::Metadata) -> u64 {
 #[cfg(not(unix))]
 fn device_id(_metadata: &std::fs::Metadata) -> u64 {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_includes_directories_but_not_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("empty")).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/f.txt"), b"x").unwrap();
+
+        let entries = Walker::new().walk(dir.path());
+        let mut rels: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                assert!(!e.relative_path.is_absolute());
+                assert!(
+                    !e.relative_path.as_os_str().is_empty(),
+                    "walk root must not be emitted"
+                );
+                e.relative_path.to_string_lossy().into_owned()
+            })
+            .collect();
+        rels.sort();
+        assert_eq!(rels, ["empty", "sub", "sub/f.txt"]);
+
+        let dirs: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.is_dir)
+            .map(|e| e.relative_path.to_str().unwrap())
+            .collect();
+        assert_eq!(dirs.len(), 2);
+        assert!(entries.iter().any(|e| !e.is_dir && e.size == 1));
+    }
 }

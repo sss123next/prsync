@@ -172,9 +172,10 @@ fn encode_payload(buf: &mut Vec<u8>, frame: &Frame) -> Result<()> {
         Frame::ManifestAck { file_count } => {
             buf.extend_from_slice(&file_count.to_le_bytes());
         }
-        Frame::DirEntry { path, mode } => {
+        Frame::DirEntry { path, mode, mtime } => {
             encode_string(buf, path);
             buf.extend_from_slice(&mode.to_le_bytes());
+            buf.extend_from_slice(&mtime.to_le_bytes());
         }
         Frame::Symlink { path, target } => {
             encode_string(buf, path);
@@ -375,7 +376,8 @@ fn decode_payload(tag: FrameTag, data: &[u8]) -> Result<Frame> {
         FrameTag::DirEntry => {
             let path = decode_string(&mut cursor)?;
             let mode = read_u32(&mut cursor)?;
-            Ok(Frame::DirEntry { path, mode })
+            let mtime = read_u64(&mut cursor)?;
+            Ok(Frame::DirEntry { path, mode, mtime })
         }
         FrameTag::Symlink => {
             let path = decode_string(&mut cursor)?;
@@ -859,6 +861,7 @@ mod tests {
             Frame::DirEntry {
                 path: "dir".into(),
                 mode: 0o755,
+                mtime: 1_700_000_000,
             },
             Frame::Symlink {
                 path: "link".into(),

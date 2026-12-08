@@ -269,9 +269,49 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     // Track expected destination paths for --delete
     let mut expected_dest: std::collections::HashSet<std::path::PathBuf> =
         std::collections::HashSet::new();
+    // Directory mode/mtime are applied after the whole tree: writing a
+    // child refreshes the parent's mtime, exactly like the remote receiver.
+    let mut pending_dirs: Vec<prsync::utils::dir_meta::DirMeta> = Vec::new();
 
     for entry in &files {
         if entry.is_dir {
+            let dest_path = dest.join(&path_prefix).join(&entry.relative_path);
+            let display_rel = if !path_prefix.as_os_str().is_empty() {
+                path_prefix.join(&entry.relative_path)
+            } else {
+                entry.relative_path.clone()
+            };
+
+            // Track for --delete: a directory the sender kept must survive,
+            // empty ones included.
+            expected_dest.insert(entry.relative_path.clone());
+
+            if args.dry_run {
+                if args.verbose {
+                    eprintln!(
+                        "prsync: DRY RUN — would create dir {}",
+                        display_rel.display()
+                    );
+                }
+            } else if !dest_path.is_dir() {
+                if let Err(e) = std::fs::create_dir_all(&dest_path) {
+                    eprintln!("prsync: failed to create dir {}: {e}", dest_path.display());
+                    errors += 1;
+                    continue;
+                }
+                if args.verbose || args.itemize_changes {
+                    eprintln!("  dir     {}", display_rel.display());
+                }
+            }
+            pending_dirs.push(prsync::utils::dir_meta::DirMeta {
+                path: dest_path,
+                mode: entry.mode,
+                mtime: entry
+                    .modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            });
             continue;
         }
 
@@ -428,6 +468,12 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
                 errors += 1;
             }
         }
+    }
+
+    // Directory metadata goes on last — every child copy above refreshed
+    // the parent's mtime.
+    if !args.dry_run {
+        prsync::utils::dir_meta::flush(&mut pending_dirs, args.verbose);
     }
 
     // --delete: remove extraneous files from destination
@@ -891,6 +937,36 @@ fn run_sender(args: &Args) -> ExitCode {
         // ── Phase 1: non-file frames + metadata collection ──────
         for entry in files.iter() {
             if entry.is_dir {
+                // Mirror the directory itself so empty ones survive; the
+                // receiver defers its mode/mtime until the tree is done.
+                let manifest_path = if !manifest_prefix.as_os_str().is_empty() {
+                    manifest_prefix.join(&entry.relative_path)
+                } else {
+                    entry.relative_path.clone()
+                };
+                let mtime = entry
+                    .modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let dir_frame = prsync::transfer::proto::frame::Frame::DirEntry {
+                    path: manifest_path.to_string_lossy().to_string(),
+                    mode: entry.mode,
+                    mtime,
+                };
+                let dir_encoded = prsync::transfer::proto::codec::encode_frame(&dir_frame)
+                    .expect("encode DirEntry");
+                if let Err(e) = transport
+                    .write_all(&dir_encoded)
+                    .and_then(|_| transport.flush())
+                {
+                    eprintln!("prsync: error sending DirEntry: {e:#}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+                if args.verbose || args.itemize_changes {
+                    eprintln!("  dir     {}", manifest_path.display());
+                }
                 continue;
             }
 

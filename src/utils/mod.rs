@@ -5,6 +5,7 @@
 //! and behaviour.
 
 pub mod delete;
+pub mod dir_meta;
 pub mod exit_code;
 pub mod progress;
 pub mod signal;

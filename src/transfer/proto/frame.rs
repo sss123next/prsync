@@ -192,8 +192,13 @@ pub enum Frame {
     },
     /// Acknowledge manifest receipt.
     ManifestAck { file_count: u32 },
-    /// Directory entry.
-    DirEntry { path: String, mode: u32 },
+    /// Directory entry (sender → receiver).
+    ///
+    /// Emitted once per directory so the receiver can mirror its
+    /// existence (empty directories included), mode and mtime.  The
+    /// receiver defers applying mode/mtime until the whole tree has
+    /// arrived — writing children refreshes the parent's mtime.
+    DirEntry { path: String, mode: u32, mtime: u64 },
     /// Symlink entry.
     Symlink { path: String, target: String },
     /// Hard link: link `path` to `link_target` (already transferred file).

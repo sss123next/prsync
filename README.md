@@ -207,12 +207,13 @@ numbers. Hence:
 | xattrs / ACLs (`-X`, `-A`) | ✅ | ✅ POSIX ACLs ride `system.posix_acl_*`; the receiving filesystem must support them |
 | owner / group (`-o`, `-g`) | ✅ `chown`, needs privilege | ❌ not on the wire |
 | device nodes (`-D`) | ❌ | ❌ |
-| empty directories | ❌ | ❌ |
+| empty directories | ✅ `DirEntry` | ✅ `DirEntry` frames; mode/mtime applied after the whole tree |
 
-`-D` and empty directories are not carried at all: the walker enumerates
-regular files and symlinks only (`src/scan/walker.rs`), so a directory appears
-at the destination only as a parent of some transferred file. The `DirEntry`
-frame (tag `0x0E`) is encoded and decoded but never sent.
+`-D` is not carried at all: the walker skips anything that is not a file,
+symlink or directory. Every directory the walker descends into is announced
+with a `DirEntry` frame (tag `0x0E`, path + mode + mtime); the receiver
+creates it immediately but defers its mode and mtime until the tree is
+complete — children written afterwards would refresh the parent's mtime.
 
 Compression is **off** for the default `lan` profile and **on** for `internet`
 and `lossy`; `-z` / `--no-compress` decide explicitly and win either way.
@@ -312,7 +313,7 @@ Not usable / not wired, regardless of what `--help` implies:
   but no transfer path uses it.
 - **Persistent chunk index / warm start** — `src/scan/index.rs` is compiled and
   unit-tested; nothing in the scan or transfer path reads or writes it.
-- **Empty directories and device nodes** are not transferred (see
+- **Device nodes** are not transferred (see
   [Metadata actually preserved](#metadata-actually-preserved)).
 
 See [`doc/plan-implementation.md`](doc/plan-implementation.md) for the roadmap

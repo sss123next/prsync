@@ -77,7 +77,7 @@ prsync/
 │   │   ├── ssh_orchestrate.rs # ✅ старт `prsync --daemon` на удалённой машине по SSH
 │   │   ├── proto/            # ✅ кастомный wire protocol
 │   │   │   ├── mod.rs        # ✅
-│   │   │   ├── frame.rs      # ✅ фреймы, теги 0x01–0x19 (DirEntry 0x0E определён, но не отправляется)
+│   │   │   ├── frame.rs      # ✅ фреймы, теги 0x01–0x19 (DirEntry 0x0E — путь+mode+mtime, отправляется)
 │   │   │   ├── codec.rs      # ✅ length-prefixed codec
 │   │   │   ├── security.rs   # ✅ jail-проверка путей пира (.., абсолютные, ~)
 │   │   │   └── manifest.rs   # ✅ обмен манифестами (в манифесте нет uid/gid/device)
@@ -684,11 +684,12 @@ pub fn send_file_parallel(
 - Добавлен `walk_parallel()` через rayon
 - `walk_recursive()` — внутренняя рекурсивная имплементация
 - Добавлены `exclude()`/`include()` методы для glob-фильтрации
-- **Проверено 2026-12-08:** walker эмитит только regular files и symlinks —
-  пустые каталоги на приёмник не доезжают (каталог создаётся лишь как родитель
-  переданного файла), `-D`/устройства не перечисляются вовсе; фрейм
-  `Frame::DirEntry` (тег `0x0E`) закодирован/декодирован, но **не отправляется** —
-  это штатный транспорт для починки пустых каталогов
+- **Исправлено 2026-12-08:** walker эмитит regular files, symlinks **и каталоги**
+  (`is_dir`); каждый каталог отправляется кадром `Frame::DirEntry` (тег `0x0E`,
+  path+mode+mtime), приёмник/демон создают его сразу, а mode/mtime применяют
+  после всего дерева, начиная с самых глубоких (дочерние записи обновляют
+  mtime родителя). Пустые каталоги доезжают и в remote, и в локальном синке.
+  `-D`/устройства по-прежнему не перечисляются
 
 ```rust
 /// Parallel directory tree walker
@@ -1114,7 +1115,6 @@ pub struct FilterEngine { ... }
 | Warm start индекс | `src/scan/index.rs` | нет вызовов из scan/transfer |
 | Параллельный пайплайн | `pipeline::sync_file_parallel` (+ `ParallelChunker`) | 0 вызовов; рабочий путь — `sync_file` |
 | Rsync-дельта матчер | `src/delta/rsync_matcher.rs` | 0 вызовов; rsync-протокола (Шаг 24) нет |
-| `Frame::DirEntry` (0x0E) | `src/transfer/proto/frame.rs` | encode/decode есть, отправки нет → пустые каталоги теряются |
 | Owner/group поверх сети | — | в `FileInfo`/фреймах нет uid/gid; `chown` только в локальном `MetadataPreserver` |
 | Device nodes (`-D`) | `src/compat/metadata.rs::mknod` | walker не перечисляет устройства |
 | Мёртвые флаги CLI | `--threads`, `--par-streams`, `--batch-buf`, `--checksum-skip` | значения никем не читаются; `--block-size` перебивается нециацией |

@@ -446,6 +446,7 @@ fn handle_prsync_files(
         level: effective_level,
         file_count: 0,
         received_paths: std::collections::HashSet::new(),
+        pending_dir_meta: Vec::new(),
     };
 
     // Receive frames until the tree ends (`None` means the peer closed the
@@ -463,6 +464,7 @@ fn handle_prsync_files(
             }
             Frame::BatchFileList { files } => session.batch_file_list(transport, &files)?,
             Frame::DirBatch { entries } => session.dir_batch(transport, &entries)?,
+            Frame::DirEntry { path, mode, mtime } => session.dir_entry(&path, mode, mtime)?,
             Frame::TinyBatch { files } => session.tiny_batch(&files)?,
             Frame::FileManifest(info) => session.file_manifest(transport, &info)?,
             Frame::HardLink { path, link_target } => session.hard_link(&path, &link_target)?,
@@ -486,6 +488,11 @@ fn handle_prsync_files(
             break;
         }
     }
+
+    // Directory mode/mtime go on last: every child written through a
+    // directory refreshed its mtime, and a restrictive mode applied early
+    // would block the children still to come.
+    session.flush_dir_meta();
 
     // --delete: remove extraneous files from destination
     if session.args.delete
@@ -529,6 +536,9 @@ struct Session<'a> {
     level: u8,
     file_count: usize,
     received_paths: std::collections::HashSet<std::path::PathBuf>,
+    /// Directories seen this session, applied by `flush_dir_meta` once the
+    /// tree is complete.
+    pending_dir_meta: Vec<crate::utils::dir_meta::DirMeta>,
 }
 
 impl Session<'_> {
@@ -683,6 +693,45 @@ impl Session<'_> {
         }
         // Batch complete — main loop continues to expect EndOfTree
         Ok(Flow::Continue)
+    }
+
+    /// `Frame::DirEntry`: mirror a directory from the sender.  The
+    /// directory itself is created now so children can land in it; its
+    /// mode and mtime are deferred to `flush_dir_meta`.
+    fn dir_entry(&mut self, path: &str, mode: u32, mtime: u64) -> Result<Flow> {
+        let args = self.args;
+        let dest_path = match self.jail.resolve(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("prsync: refusing {path}: {e:#}");
+                return Ok(Flow::Continue);
+            }
+        };
+
+        // Track for --delete: a directory the sender kept must survive.
+        self.received_paths
+            .insert(path.trim_start_matches('/').into());
+
+        if !dest_path.is_dir() {
+            if let Err(e) = std::fs::create_dir_all(&dest_path) {
+                eprintln!("prsync: error creating directory {}: {e}", path);
+                return Ok(Flow::Continue);
+            }
+            if args.verbose || args.itemize_changes {
+                eprintln!("  dir     {path}");
+            }
+        }
+        self.pending_dir_meta.push(crate::utils::dir_meta::DirMeta {
+            path: dest_path,
+            mode,
+            mtime,
+        });
+        Ok(Flow::Continue)
+    }
+
+    /// Apply every directory's mode and mtime, deepest first.
+    fn flush_dir_meta(&mut self) {
+        crate::utils::dir_meta::flush(&mut self.pending_dir_meta, self.args.verbose);
     }
 
     /// `Frame::DirBatch`: compare the sender's metadata against the
@@ -1303,6 +1352,125 @@ mod tests {
             0o600,
             "up-to-date file must not be rewritten"
         );
+    }
+
+    #[test]
+    fn dir_entry_creates_empty_dir_with_mode_and_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::DirEntry {
+                path: "./empty".into(),
+                mode: 0o750,
+                mtime: 2_000,
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+
+        let landed = dir.path().join("empty");
+        assert!(landed.is_dir());
+        assert_eq!(unix_mode(&landed), 0o750);
+        assert_eq!(unix_mtime(&landed), 2_000);
+    }
+
+    #[test]
+    fn dir_entry_mtime_survives_children_written_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::DirEntry {
+                path: "./sub".into(),
+                mode: 0o750,
+                mtime: 2_000,
+            },
+            Frame::TinyBatch {
+                files: vec![TinyEntry {
+                    path: "./sub/f.txt".into(),
+                    mode: 0o644,
+                    mtime: 3_000,
+                    data: b"x".to_vec(),
+                }],
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+
+        // The child file refreshed sub's mtime on creation — the deferred
+        // flush must have restored the sender's timestamp anyway.
+        let sub = dir.path().join("sub");
+        assert_eq!(std::fs::read(sub.join("f.txt")).unwrap(), b"x");
+        assert_eq!(unix_mtime(&sub), 2_000);
+        assert_eq!(unix_mode(&sub), 0o750);
+    }
+
+    #[test]
+    fn nested_dir_metadata_flushes_deepest_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            // Parent with a mode that blocks traversal: applied last, it
+            // must not have prevented the child's chmod/utimensat.
+            Frame::DirEntry {
+                path: "./p".into(),
+                mode: 0o000,
+                mtime: 1_000,
+            },
+            Frame::DirEntry {
+                path: "./p/q".into(),
+                mode: 0o700,
+                mtime: 2_000,
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+
+        let p = dir.path().join("p");
+        let q = p.join("q");
+        let q_mode = unix_mode(&q);
+        let q_mtime = unix_mtime(&q);
+        let p_mode = unix_mode(&p);
+        let p_mtime = unix_mtime(&p);
+        // Restore traversal so TempDir can clean up whatever we assert next.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(q_mode, 0o700, "child dir mode");
+        assert_eq!(q_mtime, 2_000, "child dir mtime");
+        assert_eq!(p_mode, 0o000, "parent dir mode");
+        assert_eq!(p_mtime, 1_000, "parent dir mtime");
+    }
+
+    #[test]
+    fn dir_entry_outside_jail_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::DirEntry {
+                path: "../evil".into(),
+                mode: 0o755,
+                mtime: 1,
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+        assert!(!dir.path().join("../evil").exists());
     }
 
     #[test]
