@@ -104,7 +104,7 @@ impl ReceivePlan {
 /// Compute what's needed for a file receive without sending any
 /// frames or doing any I/O (except stat).  Used by both the normal
 /// per-file path and the batch protocol path.
-pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan> {
+pub(crate) fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan> {
     let full_dest = dest.to_path_buf();
     let total_chunks = manifest.chunks.len();
 
@@ -215,7 +215,7 @@ pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan
 /// A timestamp we failed to write is not cosmetic: the next sync decides
 /// "already identical" from mtime + size, so a stale mtime either forces a
 /// pointless re-chunk or, worse, hides a real difference.
-pub fn apply_mtime(path: &Path, mtime_secs: u64) {
+pub(crate) fn apply_mtime(path: &Path, mtime_secs: u64) {
     if let Err(e) = set_file_mtime(path, mtime_secs) {
         eprintln!(
             "prsync: warning: failed to set mtime on {}: {e}",
@@ -617,8 +617,11 @@ pub fn receive_file_from_manifest(
 }
 
 /// Set a file's modification time (mtime) from a Unix epoch seconds value.
+///
+/// Crate-internal: callers outside this module go through [`apply_mtime`],
+/// which owns the warning policy.
 #[cfg(unix)]
-pub fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
+fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
     let secs = mtime_secs as i64;
     let times = [
         libc::timespec {
@@ -641,7 +644,7 @@ pub fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-pub fn set_file_mtime(_path: &Path, _mtime_secs: u64) -> std::io::Result<()> {
+fn set_file_mtime(_path: &Path, _mtime_secs: u64) -> std::io::Result<()> {
     Ok(())
 }
 

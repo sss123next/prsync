@@ -16,9 +16,8 @@ use prsync::cli::url::RemoteScheme;
 use prsync::scan::walker::Walker;
 use prsync::transfer::pipeline::sync_file;
 use prsync::transfer::ssh_orchestrate::SshOrchestrator;
+use prsync::utils::delete::delete_extraneous;
 use prsync::utils::progress::FileProgress;
-
-mod daemon;
 
 fn main() -> ExitCode {
     // Install rustls crypto provider for QUIC/TLS
@@ -57,7 +56,7 @@ fn main() -> ExitCode {
 
     // ── Daemon / Server mode ─────────────────────────────────────
     if args.server || args.daemon {
-        if let Err(e) = daemon::run_daemon(&args) {
+        if let Err(e) = prsync::daemon::run_daemon(&args) {
             eprintln!("prsync: daemon error: {e:#}");
             return ExitCode::FAILURE;
         }
@@ -1957,50 +1956,6 @@ fn bytes_human(bytes: u64) -> String {
     } else {
         format!("{:.2} {}", size, UNITS[unit_idx])
     }
-}
-
-/// Delete files in `root` that are not in `keep`.
-///
-/// Walks `root` recursively and removes files (and empty directories)
-/// whose paths (relative to `root`) are absent from `keep`.
-/// Returns the number of deleted files.
-pub(crate) fn delete_extraneous(
-    root: &std::path::Path,
-    keep: &std::collections::HashSet<std::path::PathBuf>,
-    verbose: bool,
-) -> usize {
-    let mut count = 0usize;
-    if !root.exists() {
-        return 0;
-    }
-    let entries = match std::fs::read_dir(root) {
-        Ok(e) => e,
-        Err(_) => return 0,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let rel = path.strip_prefix(root).unwrap_or(&path);
-
-        if path.is_dir() {
-            // Recurse, then try to remove empty dirs
-            count += delete_extraneous(&path, keep, verbose);
-            if path.read_dir().is_ok_and(|mut d| d.next().is_none()) {
-                std::fs::remove_dir(&path).ok();
-                if verbose {
-                    eprintln!("  deleting   {}", rel.display());
-                }
-            }
-        } else if !keep.contains(&path) && !keep.contains(rel) {
-            // Try matching both full path and relative path
-            if std::fs::remove_file(&path).is_ok() {
-                count += 1;
-                if verbose {
-                    eprintln!("  deleting   {}", rel.display());
-                }
-            }
-        }
-    }
-    count
 }
 
 // ── Rsync-compat mode ──────────────────────────────────────────

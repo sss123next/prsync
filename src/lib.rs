@@ -8,6 +8,7 @@
 //! | Module | Description |
 //! |--------|-------------|
 //! | [`cli`]    | Argument parsing (native + rsync-compat) |
+//! | [`daemon`] | Daemon/server mode — receiver side of the wire protocol |
 //! | [`scan`]   | File tree walking, chunking, persistent index |
 //! | [`hash`]   | Hashing algorithms (xxh128, BLAKE3) + SIMD dispatch |
 //! | [`io`]     | Memory-mapped I/O, positional writes, preallocation |
@@ -16,6 +17,7 @@
 
 pub mod cli;
 pub mod compat;
+pub mod daemon;
 pub mod delta;
 pub mod hash;
 pub mod io;

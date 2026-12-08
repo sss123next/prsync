@@ -5,11 +5,11 @@
 
 use anyhow::{Context, Result};
 
-use prsync::cli::args::Args;
-use prsync::transfer::proto::codec::{check_frame_len, decode_frame, encode_frame};
-use prsync::transfer::proto::frame::Frame;
-use prsync::transfer::transport::stdio::StdioTransport;
-use prsync::transfer::transport::Transport;
+use crate::cli::args::Args;
+use crate::transfer::proto::codec::{check_frame_len, decode_frame, encode_frame};
+use crate::transfer::proto::frame::{DirBatchEntry, FileInfo, Frame, TinyEntry};
+use crate::transfer::transport::stdio::StdioTransport;
+use crate::transfer::transport::Transport;
 
 /// Run the daemon: bind to listen address, accept connections, handle sync.
 ///
@@ -93,7 +93,7 @@ fn run_tcp_daemon(addr: &str, args: &Args) -> Result<()> {
             );
         }
 
-        let mut transport = prsync::transfer::transport::tcp::TcpTransport::from_stream(stream);
+        let mut transport = crate::transfer::transport::tcp::TcpTransport::from_stream(stream);
         if let Err(e) = handle_connection(&mut transport, args) {
             eprintln!(
                 "prsync: connection handler error ({}): {e:#}",
@@ -172,7 +172,7 @@ fn run_tls_daemon(addr: &str, args: &Args) -> Result<()> {
         let peer = stream.peer_addr().ok();
 
         // Wrap in TLS
-        let tls_conn = match prsync::transfer::transport::tls::accept_tls(stream, &cert, &key) {
+        let tls_conn = match crate::transfer::transport::tls::accept_tls(stream, &cert, &key) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("prsync: TLS handshake failed: {e}");
@@ -224,41 +224,29 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
     // Otherwise, treat as prsync native protocol.
     // We already read the first 5 bytes of what should be a Hello frame
     // (or a Negotiate frame).
-    let frame_len =
-        u32::from_le_bytes([peek_buf[0], peek_buf[1], peek_buf[2], peek_buf[3]]) as usize;
     let tag = peek_buf[4];
-    // Both branches below allocate from this length, and this runs before any
+    // Every branch below allocates from this length, and this runs before any
     // handshake completes — refuse a bogus prefix before spending memory.
-    let frame_len = check_frame_len(frame_len)?;
+    // (`read_frame_from_header` re-validates the Hello that follows a
+    // Negotiate, whose header is read fresh here rather than peeked.)
+    check_frame_len(
+        u32::from_le_bytes([peek_buf[0], peek_buf[1], peek_buf[2], peek_buf[3]]) as usize,
+    )?;
 
     // ── Handle Negotiate frame (auto-negotiation) ──────────────
-    let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
+    let mut negotiated: Option<crate::transfer::negotiate::NegotiatedSettings> = None;
 
-    if tag == 0x13 {
-        // Read remaining Negotiate payload
-        let payload_len = frame_len.saturating_sub(1);
-        let mut payload = vec![0u8; payload_len];
-        if payload_len > 0 {
-            transport
-                .read_exact(&mut payload)
-                .context("failed to read Negotiate frame payload")?;
-        }
-
-        // Reconstruct full Negotiate frame and decode it directly
-        // (we already have the first 5 bytes + remaining payload).
-        let mut already_read = Vec::with_capacity(5 + payload_len);
-        already_read.extend_from_slice(&peek_buf[..5]);
-        already_read.extend_from_slice(&payload);
-
-        let (nego_frame, _) =
-            decode_frame(&already_read).context("failed to decode Negotiate frame")?;
-        let remote = prsync::transfer::negotiate::parse_negotiate_frame(&nego_frame)
+    let (version, capabilities) = if tag == 0x13 {
+        // The peer opted into auto-negotiation: decode its capabilities, run
+        // our own benchmarks, reply, and only then read the Hello that always
+        // follows.
+        let nego_frame = read_frame_from_header(transport, &peek_buf, "Negotiate")?;
+        let remote = crate::transfer::negotiate::parse_negotiate_frame(&nego_frame)
             .context("expected Negotiate frame")?;
 
-        // Run local benchmarks and respond
-        let local = prsync::transfer::negotiate::run_cpu_benchmarks();
+        let local = crate::transfer::negotiate::run_cpu_benchmarks();
         let peer_addr = transport.peer_ident();
-        let link = prsync::transfer::negotiate::detect_link_speed(peer_addr, args.target_speed);
+        let link = crate::transfer::negotiate::detect_link_speed(peer_addr, args.target_speed);
 
         if args.verbose {
             eprintln!(
@@ -267,8 +255,8 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
             );
         }
 
-        // Send our Negotiate frame back
-        let resp_frame = prsync::transfer::negotiate::build_negotiate_frame(&local, &link);
+        // Send our Negotiate frame back.
+        let resp_frame = crate::transfer::negotiate::build_negotiate_frame(&local, &link);
         let resp_encoded = encode_frame(&resp_frame)?;
         transport.write_all(&resp_encoded)?;
         transport.flush()?;
@@ -280,7 +268,7 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
         };
 
         let settings =
-            prsync::transfer::negotiate::negotiate(&local, &remote, effective_link_mbps, args);
+            crate::transfer::negotiate::negotiate(&local, &remote, effective_link_mbps, args);
 
         eprintln!(
             "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
@@ -293,69 +281,35 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
         );
         negotiated = Some(settings);
 
-        // After negotiation, expect Hello frame next
-        let mut hello_peek = [0u8; 5];
+        // After negotiation, the sender always sends a Hello frame.
+        let mut hello_header = [0u8; 5];
         transport
-            .read_exact(&mut hello_peek)
+            .read_exact(&mut hello_header)
             .context("failed to read Hello frame length after negotiate")?;
-        let hello_len =
-            u32::from_le_bytes([hello_peek[0], hello_peek[1], hello_peek[2], hello_peek[3]])
-                as usize;
-        let hello_tag = hello_peek[4];
-        if hello_tag != 0x01 {
+        if hello_header[4] != 0x01 {
             send_error_frame(
                 transport,
                 1,
-                &format!("expected Hello after Negotiate, got tag {:#04x}", hello_tag),
+                &format!(
+                    "expected Hello after Negotiate, got tag {:#04x}",
+                    hello_header[4]
+                ),
             )?;
-            anyhow::bail!("expected Hello after Negotiate, got tag {:#04x}", hello_tag);
+            anyhow::bail!(
+                "expected Hello after Negotiate, got tag {:#04x}",
+                hello_header[4]
+            );
         }
-        let hello_plen = hello_len.saturating_sub(1);
-        let mut hello_payload = vec![0u8; hello_plen];
-        if hello_plen > 0 {
-            transport
-                .read_exact(&mut hello_payload)
-                .context("failed to read Hello frame payload")?;
-        }
-        let mut hello_full = Vec::with_capacity(5 + hello_plen);
-        hello_full.extend_from_slice(&hello_peek[..5]);
-        hello_full.extend_from_slice(&hello_payload);
-        let (hello_frame, _) =
-            decode_frame(&hello_full).context("failed to decode Hello frame after negotiate")?;
-        let (version, capabilities) = match hello_frame {
+        match read_frame_from_header(transport, &hello_header, "Hello")? {
             Frame::Hello {
                 version,
                 capabilities,
             } => (version, capabilities),
-            _ => {
-                anyhow::bail!("expected Hello frame after Negotiate");
-            }
-        };
-        if args.verbose {
-            eprintln!(
-                "prsync: peer {} v{}, capabilities: {:?}",
-                transport.peer_ident(),
-                version,
-                capabilities
-            );
+            _ => anyhow::bail!("expected Hello frame after Negotiate"),
         }
     } else if tag == 0x01 {
-        // Hello frame (no negotiation)
-        let payload_len = frame_len.saturating_sub(1);
-        let mut payload = vec![0u8; payload_len];
-        if payload_len > 0 {
-            transport
-                .read_exact(&mut payload)
-                .context("failed to read Hello frame payload")?;
-        }
-
-        let mut full_frame = Vec::with_capacity(5 + payload_len);
-        full_frame.extend_from_slice(&peek_buf[..5]);
-        full_frame.extend_from_slice(&payload);
-
-        let (hello_frame, _) = decode_frame(&full_frame).context("failed to decode Hello frame")?;
-
-        let (version, capabilities) = match hello_frame {
+        // Hello frame, no negotiation.
+        match read_frame_from_header(transport, &peek_buf, "Hello")? {
             Frame::Hello {
                 version,
                 capabilities,
@@ -364,15 +318,6 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
                 send_error_frame(transport, 1, &format!("expected Hello, got {other}"))?;
                 anyhow::bail!("expected Hello, got {other}");
             }
-        };
-
-        if args.verbose {
-            eprintln!(
-                "prsync: peer {} v{}, capabilities: {:?}",
-                transport.peer_ident(),
-                version,
-                capabilities
-            );
         }
     } else {
         send_error_frame(
@@ -384,6 +329,15 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
             ),
         )?;
         anyhow::bail!("expected Hello or Negotiate, got tag {:#04x}", tag);
+    };
+
+    if args.verbose {
+        eprintln!(
+            "prsync: peer {} v{}, capabilities: {:?}",
+            transport.peer_ident(),
+            version,
+            capabilities
+        );
     }
 
     // Process native prsync protocol with negotiated settings.
@@ -454,7 +408,7 @@ fn handle_rsync_connection(
 fn handle_prsync_files(
     transport: &mut dyn Transport,
     args: &Args,
-    negotiated: Option<&prsync::transfer::negotiate::NegotiatedSettings>,
+    negotiated: Option<&crate::transfer::negotiate::NegotiatedSettings>,
 ) -> Result<()> {
     // Resolve effective settings: negotiated overrides explicit args
     let effective_compress = negotiated
@@ -462,10 +416,10 @@ fn handle_prsync_files(
         .unwrap_or_else(|| args.compress);
 
     let effective_algo = negotiated
-        .and_then(|s| prsync::compress::CompressionAlgo::from_name(&s.compress_algo))
+        .and_then(|s| crate::compress::CompressionAlgo::from_name(&s.compress_algo))
         .unwrap_or_else(|| {
-            prsync::compress::CompressionAlgo::from_name(&args.compress_choice)
-                .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
+            crate::compress::CompressionAlgo::from_name(&args.compress_choice)
+                .unwrap_or(crate::compress::CompressionAlgo::Lz4)
         });
 
     let effective_level = negotiated
@@ -481,475 +435,560 @@ fn handle_prsync_files(
 
     // Every path in an incoming frame is chosen by the peer; confine all of
     // them to `dest_root` before touching the filesystem.
-    let jail = prsync::transfer::proto::security::PathJailer::new(&dest_root)?;
+    let jail = crate::transfer::proto::security::PathJailer::new(&dest_root)?;
 
-    // Receive files until EndOfTree
-    let mut file_count = 0usize;
-    let mut received_paths: std::collections::HashSet<std::path::PathBuf> =
-        std::collections::HashSet::new();
-    // `None` means the peer closed the connection.
+    let mut session = Session {
+        args,
+        jail,
+        dest_root,
+        compress: effective_compress,
+        algo: effective_algo,
+        level: effective_level,
+        file_count: 0,
+        received_paths: std::collections::HashSet::new(),
+    };
+
+    // Receive frames until the tree ends (`None` means the peer closed the
+    // connection).  Each frame kind is handled by its `Session` method; a
+    // handler reports whether the loop keeps going or the stream ended.
     while let Some(frame_buf) = read_frame_optional(transport, args.verbose) {
         let (frame, _) = decode_frame(&frame_buf).context("failed to decode frame in daemon")?;
 
-        match frame {
+        let flow = match frame {
             Frame::EndOfTree => {
                 if args.verbose {
                     eprintln!("prsync: end of tree — sync complete");
                 }
-                break;
+                Flow::Stop
             }
-            Frame::BatchFileList { files } => {
-                // ── Batch mode: process all manifests at once ───
-                let batch_count = files.len();
-                let mut results = Vec::with_capacity(batch_count);
-                // Destination per file, `None` where the peer's path was
-                // refused.  Phase 3 walks the same indices and must skip
-                // exactly the entries that were refused here.
-                let mut targets: Vec<Option<std::path::PathBuf>> = Vec::with_capacity(batch_count);
-                // Per-file "mtime on disk disagrees with the sender", so that
-                // Phase 3 skips utimensat on the files that do not need it.
-                let mut mtime_fix: Vec<bool> = Vec::with_capacity(batch_count);
-
-                // Phase 1: plan every file, build response
-                for info in &files {
-                    let dest_path = match jail.resolve(&info.path) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            eprintln!("prsync: refusing {}: {e:#}", info.path);
-                            targets.push(None);
-                            mtime_fix.push(false);
-                            results.push(prsync::transfer::proto::frame::BatchEntry::Complete {
-                                status: 1,
-                            });
-                            continue;
-                        }
-                    };
-                    targets.push(Some(dest_path.clone()));
-
-                    // Track received path for --delete
-                    received_paths.insert(info.path.trim_start_matches('/').into());
-
-                    // Compute what's needed for this file
-                    let plan = match prsync::transfer::receiver::compute_file_plan(&dest_path, info)
-                    {
-                        Ok(p) => p,
-                        Err(e) => {
-                            eprintln!("prsync: error planning receive for {}: {e:#}", info.path);
-                            mtime_fix.push(false);
-                            results.push(prsync::transfer::proto::frame::BatchEntry::Complete {
-                                status: 1,
-                            });
-                            continue;
-                        }
-                    };
-
-                    mtime_fix.push(plan.mtime_mismatch);
-                    if plan.all_present() {
-                        results.push(prsync::transfer::proto::frame::BatchEntry::Complete {
-                            status: 0,
-                        });
-                    } else {
-                        results.push(prsync::transfer::proto::frame::BatchEntry::ChunkRequest {
-                            chunk_hashes: plan.request_hashes,
-                        });
-                    }
-                }
-
-                // Phase 2: send batch response (clone results — still needed below)
-                let response = prsync::transfer::proto::frame::Frame::BatchFileResponse {
-                    results: results.clone(),
-                };
-                let encoded = prsync::transfer::proto::codec::encode_frame(&response)
-                    .context("encode BatchFileResponse")?;
-                transport.write_all(&encoded)?;
-                transport.flush()?;
-
-                // Phase 3: receive files that need chunks
-                for (i, info) in files.iter().enumerate() {
-                    let Some(dest_path) = targets[i].clone() else {
-                        continue; // refused in Phase 1, response already sent
-                    };
-
-                    // Skip already-complete files (Complete entry in response).
-                    let needs_chunks = match results[i] {
-                        prsync::transfer::proto::frame::BatchEntry::ChunkRequest { .. } => true,
-                        prsync::transfer::proto::frame::BatchEntry::Complete { .. } => false,
-                    };
-                    if !needs_chunks {
-                        // Create empty files that don't exist yet
-                        let mut created_now = false;
-                        if info.size == 0 && info.chunks.is_empty() && !dest_path.exists() {
-                            if let Some(parent) = dest_path.parent() {
-                                if let Err(e) = std::fs::create_dir_all(parent) {
-                                    eprintln!(
-                                        "prsync: error creating parent of {}: {e}",
-                                        info.path
-                                    );
-                                }
-                            }
-                            match std::fs::write(&dest_path, []) {
-                                Ok(()) => {
-                                    created_now = true;
-                                    if args.verbose {
-                                        eprintln!("prsync: created empty file {}", info.path);
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!(
-                                        "prsync: error creating empty file {}: {e}",
-                                        info.path
-                                    );
-                                }
-                            }
-                        }
-                        // Fix mtime so subsequent syncs can skip via mtime+size.
-                        // A file we just created carries the current time and
-                        // always needs it; one we only inspected needs it only
-                        // when Phase 1 found the timestamp off — which on a
-                        // re-sync is almost never, and skipping it removes one
-                        // syscall per unchanged file.
-                        if created_now || mtime_fix[i] {
-                            prsync::transfer::receiver::apply_mtime(&dest_path, info.mtime);
-                        }
-                        continue;
-                    }
-
-                    if args.verbose {
-                        eprintln!(
-                            "prsync: receiving {} ({} chunks, {})",
-                            info.path,
-                            info.chunks.len(),
-                            bytes_human(info.size),
-                        );
-                    }
-
-                    let prog = prsync::utils::progress::FileProgress::start(
-                        args.progress,
-                        &info.path,
-                        info.size,
-                        file_count + 1,
-                        0,
-                        args.human_readable,
-                    );
-
-                    if let Err(e) = prsync::transfer::receiver::receive_file_from_manifest(
-                        transport,
-                        &dest_path,
-                        info,
-                        effective_compress,
-                        effective_algo,
-                        effective_level,
-                        prog.as_ref(),
-                        true, // batch_mode — skip initial response send
-                    ) {
-                        eprintln!("prsync: error receiving {}: {e:#}", info.path);
-                        break;
-                    }
-                    file_count += 1;
-                }
-                // Batch complete — main loop continues to expect EndOfTree
-            }
-            Frame::DirBatch { entries } => {
-                // ── DirBatch: compare metadata, respond with change vector ──
-                let mut changed = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    // A refused path is reported as unchanged: it is a path we
-                    // will never accept, so answering "changed" would only make
-                    // the peer push a payload we are about to drop.
-                    let Ok(dest_path) = jail.resolve(&entry.path) else {
-                        eprintln!(
-                            "prsync: refusing {}: path escapes destination root",
-                            entry.path
-                        );
-                        changed.push(false);
-                        continue;
-                    };
-
-                    let is_changed = match dest_path.metadata() {
-                        Ok(meta) => {
-                            let local_size = meta.len();
-                            let local_mtime = meta
-                                .modified()
-                                .ok()
-                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            // Changed if size or mtime differ
-                            local_size != entry.size || local_mtime != entry.mtime
-                        }
-                        Err(_) => true, // file does not exist → changed
-                    };
-                    changed.push(is_changed);
-                }
-
-                let response = prsync::transfer::proto::frame::Frame::DirBatchResponse { changed };
-                let encoded = prsync::transfer::proto::codec::encode_frame(&response)
-                    .context("encode DirBatchResponse")?;
-                transport.write_all(&encoded)?;
-                transport.flush()?;
-            }
-            Frame::TinyBatch { files } => {
-                // ── Tiny batch: write all tiny files, one fsync at end ───
-                if args.verbose {
-                    eprintln!("prsync: processing TinyBatch with {} files", files.len());
-                }
-
-                // Track created parent directories to avoid redundant syscalls
-                let mut created_dirs: std::collections::HashSet<std::path::PathBuf> =
-                    std::collections::HashSet::new();
-
-                for entry in &files {
-                    // Resolve destination path
-                    let Ok(dest_path) = jail.resolve(&entry.path) else {
-                        eprintln!(
-                            "prsync: refusing {}: path escapes destination root",
-                            entry.path
-                        );
-                        continue;
-                    };
-
-                    // Track for --delete
-                    received_paths.insert(entry.path.trim_start_matches('/').into());
-
-                    // Check if file already has matching mtime + size
-                    if let Ok(meta) = dest_path.metadata() {
-                        let local_mtime = meta
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        if local_mtime == entry.mtime && meta.len() == entry.data.len() as u64 {
-                            if args.verbose {
-                                eprintln!("prsync:   up-to-date {}", entry.path);
-                            }
-                            continue;
-                        }
-                    }
-
-                    // Create parent directory (once per unique parent)
-                    if let Some(parent) = dest_path.parent() {
-                        if created_dirs.insert(parent.to_path_buf()) {
-                            std::fs::create_dir_all(parent).ok();
-                        }
-                    }
-
-                    // Write file content
-                    if let Err(e) = std::fs::write(&dest_path, &entry.data) {
-                        eprintln!("prsync: error writing tiny file {}: {e}", entry.path);
-                        continue;
-                    }
-
-                    // Set permissions
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        if let Err(e) = std::fs::set_permissions(
-                            &dest_path,
-                            std::fs::Permissions::from_mode(entry.mode),
-                        ) {
-                            eprintln!(
-                                "prsync: warning: failed to set mode for {}: {e}",
-                                entry.path
-                            );
-                        }
-                    }
-
-                    // Set mtime via utimensat
-                    let secs = entry.mtime as i64;
-                    let times = [
-                        libc::timespec {
-                            tv_sec: 0,
-                            tv_nsec: libc::UTIME_OMIT, // atime unchanged
-                        },
-                        libc::timespec {
-                            tv_sec: secs,
-                            tv_nsec: 0,
-                        },
-                    ];
-                    let cpath = std::ffi::CString::new(dest_path.as_os_str().as_encoded_bytes())
-                        .unwrap_or_default();
-                    if !cpath.as_bytes().is_empty() {
-                        let ret = unsafe {
-                            libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0)
-                        };
-                        if ret != 0 && args.verbose {
-                            eprintln!(
-                                "prsync: warning: failed to set mtime for {}: {}",
-                                entry.path,
-                                std::io::Error::last_os_error()
-                            );
-                        }
-                    }
-
-                    if args.verbose || args.itemize_changes {
-                        eprintln!("  tiny  {}", entry.path);
-                    }
-                }
-
-                // Single fsync on destination root for all tiny files
-                if !files.is_empty() {
-                    if let Ok(dir) = std::fs::File::open(&dest_root) {
-                        dir.sync_all().ok();
-                    }
-                }
-            }
-            Frame::FileManifest(info) => {
-                // Compute full destination path before counting the file: a
-                // refused path must not reach `--delete` bookkeeping either.
-                let dest_path = match jail.resolve(&info.path) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("prsync: refusing {}: {e:#}", info.path);
-                        continue;
-                    }
-                };
-
-                file_count += 1;
-
-                // Track received path for --delete
-                received_paths.insert(info.path.trim_start_matches('/').into());
-
-                if args.verbose {
-                    eprintln!(
-                        "prsync: receiving {} ({} chunks, {})",
-                        info.path,
-                        info.chunks.len(),
-                        bytes_human(info.size),
-                    );
-                }
-
-                let prog = prsync::utils::progress::FileProgress::start(
-                    args.progress,
-                    &info.path,
-                    info.size,
-                    file_count,
-                    0, // total files unknown until EndOfTree
-                    args.human_readable,
-                );
-
-                if let Err(e) = prsync::transfer::receiver::receive_file_from_manifest(
-                    transport,
-                    &dest_path,
-                    &info,
-                    effective_compress,
-                    effective_algo,
-                    effective_level,
-                    prog.as_ref(),
-                    false,
-                ) {
-                    eprintln!("prsync: error receiving {}: {e:#}", info.path);
-                    break;
-                }
-            }
-            Frame::HardLink { path, link_target } => {
-                // Resolve destination path
-                let dest_path = match jail.resolve(&path) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("prsync: refusing {path}: {e:#}");
-                        continue;
-                    }
-                };
-
-                // The link target names an already-transferred file; without
-                // jailling it a peer could hard-link any file the daemon can
-                // read into the tree and pull it back on the next sync.
-                let target_path = match jail.resolve(&link_target) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("prsync: refusing hardlink target {link_target}: {e:#}");
-                        continue;
-                    }
-                };
-
-                // Track for --delete
-                received_paths.insert(path.trim_start_matches('/').into());
-
-                // Create parent directories
-                if let Some(parent) = dest_path.parent() {
-                    std::fs::create_dir_all(parent).ok();
-                }
-
-                if let Err(e) = std::fs::hard_link(&target_path, &dest_path) {
-                    eprintln!(
-                        "prsync: error hard-linking {} -> {}: {e}",
-                        target_path.display(),
-                        dest_path.display()
-                    );
-                } else if args.verbose {
-                    eprintln!(
-                        "prsync: hardlink {} <- {}",
-                        dest_path.display(),
-                        target_path.display()
-                    );
-                }
-            }
-            Frame::Symlink { path, target } => {
-                let dest_path = match jail.resolve(&path) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("prsync: refusing {path}: {e:#}");
-                        continue;
-                    }
-                };
-
-                // `target` is stored verbatim as the link's content: rsync
-                // preserves absolute and parent-crossing link targets, and the
-                // link text alone writes nothing.  Anything later written
-                // *through* it is rejected by the jailer's parent check.
-
-                // Track for --delete
-                received_paths.insert(path.trim_start_matches('/').into());
-
-                // Create parent directories
-                if let Some(parent) = dest_path.parent() {
-                    std::fs::create_dir_all(parent).ok();
-                }
-
-                // Remove existing file/symlink if present
-                if dest_path.exists() || dest_path.is_symlink() {
-                    std::fs::remove_file(&dest_path).ok();
-                }
-
-                if let Err(e) = std::os::unix::fs::symlink(&target, &dest_path) {
-                    eprintln!(
-                        "prsync: error creating symlink {} -> {}: {e}",
-                        dest_path.display(),
-                        target
-                    );
-                } else if args.verbose {
-                    eprintln!("prsync: symlink {} <- {}", dest_path.display(), target);
-                }
-            }
+            Frame::BatchFileList { files } => session.batch_file_list(transport, &files)?,
+            Frame::DirBatch { entries } => session.dir_batch(transport, &entries)?,
+            Frame::TinyBatch { files } => session.tiny_batch(&files)?,
+            Frame::FileManifest(info) => session.file_manifest(transport, &info)?,
+            Frame::HardLink { path, link_target } => session.hard_link(&path, &link_target)?,
+            Frame::Symlink { path, target } => session.symlink(&path, &target)?,
             Frame::Cancel { reason } => {
                 eprintln!("prsync: transfer cancelled by peer: {reason}");
-                break;
+                Flow::Stop
             }
             Frame::Error { code, message } => {
                 eprintln!("prsync: peer error {code}: {message}");
-                break;
+                Flow::Stop
             }
             other => {
                 if args.verbose {
                     eprintln!("prsync: unexpected frame: {other} (ignored)");
                 }
+                Flow::Continue
             }
+        };
+        if matches!(flow, Flow::Stop) {
+            break;
         }
     }
 
     // --delete: remove extraneous files from destination
-    if args.delete && !args.dry_run && !received_paths.is_empty() && dest_root.exists() {
-        let deleted = super::delete_extraneous(&dest_root, &received_paths, args.verbose);
-        if args.verbose && deleted > 0 {
+    if session.args.delete
+        && !session.args.dry_run
+        && !session.received_paths.is_empty()
+        && session.dest_root.exists()
+    {
+        let deleted = crate::utils::delete::delete_extraneous(
+            &session.dest_root,
+            &session.received_paths,
+            session.args.verbose,
+        );
+        if session.args.verbose && deleted > 0 {
             eprintln!(
                 "prsync: deleted {deleted} extraneous files from {}",
-                dest_root.display()
+                session.dest_root.display()
             );
         }
     }
-
     Ok(())
+}
+
+/// What the daemon's frame loop should do after a handler ran.
+enum Flow {
+    Continue,
+    Stop,
+}
+
+/// Receiver-side, per-connection state shared by the daemon's frame
+/// handlers: the effective settings (negotiated values override the
+/// command line) plus the bookkeeping several handlers update — the path
+/// jailer and the received-path set that drives `--delete`.
+struct Session<'a> {
+    args: &'a Args,
+    /// Confines every peer-chosen path to `dest_root` before it touches
+    /// the filesystem.
+    jail: crate::transfer::proto::security::PathJailer,
+    dest_root: std::path::PathBuf,
+    compress: bool,
+    algo: crate::compress::CompressionAlgo,
+    level: u8,
+    file_count: usize,
+    received_paths: std::collections::HashSet<std::path::PathBuf>,
+}
+
+impl Session<'_> {
+    /// `Frame::BatchFileList`: plan every manifest, answer with one
+    /// `Frame::BatchFileResponse`, then receive the files whose entry
+    /// asked for chunks.
+    ///
+    /// A failed receive abandons the rest of the batch but keeps the
+    /// connection: chunk streams are framed per file, so the next batch
+    /// header is still readable.
+    fn batch_file_list(
+        &mut self,
+        transport: &mut dyn Transport,
+        files: &[FileInfo],
+    ) -> Result<Flow> {
+        let args = self.args;
+        // ── Batch mode: process all manifests at once ───
+        let batch_count = files.len();
+        let mut results = Vec::with_capacity(batch_count);
+        // Destination per file, `None` where the peer's path was
+        // refused.  Phase 3 walks the same indices and must skip
+        // exactly the entries that were refused here.
+        let mut targets: Vec<Option<std::path::PathBuf>> = Vec::with_capacity(batch_count);
+        // Per-file "mtime on disk disagrees with the sender", so that
+        // Phase 3 skips utimensat on the files that do not need it.
+        let mut mtime_fix: Vec<bool> = Vec::with_capacity(batch_count);
+
+        // Phase 1: plan every file, build response
+        for info in files {
+            let dest_path = match self.jail.resolve(&info.path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("prsync: refusing {}: {e:#}", info.path);
+                    targets.push(None);
+                    mtime_fix.push(false);
+                    results.push(crate::transfer::proto::frame::BatchEntry::Complete { status: 1 });
+                    continue;
+                }
+            };
+            targets.push(Some(dest_path.clone()));
+
+            // Track received path for --delete
+            self.received_paths
+                .insert(info.path.trim_start_matches('/').into());
+
+            // Compute what's needed for this file
+            let plan = match crate::transfer::receiver::compute_file_plan(&dest_path, info) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("prsync: error planning receive for {}: {e:#}", info.path);
+                    mtime_fix.push(false);
+                    results.push(crate::transfer::proto::frame::BatchEntry::Complete { status: 1 });
+                    continue;
+                }
+            };
+
+            mtime_fix.push(plan.mtime_mismatch);
+            if plan.all_present() {
+                results.push(crate::transfer::proto::frame::BatchEntry::Complete { status: 0 });
+            } else {
+                results.push(crate::transfer::proto::frame::BatchEntry::ChunkRequest {
+                    chunk_hashes: plan.request_hashes,
+                });
+            }
+        }
+
+        // Phase 2: send batch response (clone results — still needed below)
+        let response = crate::transfer::proto::frame::Frame::BatchFileResponse {
+            results: results.clone(),
+        };
+        let encoded = crate::transfer::proto::codec::encode_frame(&response)
+            .context("encode BatchFileResponse")?;
+        transport.write_all(&encoded)?;
+        transport.flush()?;
+
+        // Phase 3: receive files that need chunks
+        for (i, info) in files.iter().enumerate() {
+            let Some(dest_path) = targets[i].clone() else {
+                continue; // refused in Phase 1, response already sent
+            };
+
+            // Skip already-complete files (Complete entry in response).
+            let needs_chunks = match results[i] {
+                crate::transfer::proto::frame::BatchEntry::ChunkRequest { .. } => true,
+                crate::transfer::proto::frame::BatchEntry::Complete { .. } => false,
+            };
+            if !needs_chunks {
+                // Create empty files that don't exist yet
+                let mut created_now = false;
+                if info.size == 0 && info.chunks.is_empty() && !dest_path.exists() {
+                    if let Some(parent) = dest_path.parent() {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            eprintln!("prsync: error creating parent of {}: {e}", info.path);
+                        }
+                    }
+                    match std::fs::write(&dest_path, []) {
+                        Ok(()) => {
+                            created_now = true;
+                            if args.verbose {
+                                eprintln!("prsync: created empty file {}", info.path);
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("prsync: error creating empty file {}: {e}", info.path);
+                        }
+                    }
+                }
+                // Fix mtime so subsequent syncs can skip via mtime+size.
+                // A file we just created carries the current time and
+                // always needs it; one we only inspected needs it only
+                // when Phase 1 found the timestamp off — which on a
+                // re-sync is almost never, and skipping it removes one
+                // syscall per unchanged file.
+                if created_now || mtime_fix[i] {
+                    crate::transfer::receiver::apply_mtime(&dest_path, info.mtime);
+                }
+                continue;
+            }
+
+            if args.verbose {
+                eprintln!(
+                    "prsync: receiving {} ({} chunks, {})",
+                    info.path,
+                    info.chunks.len(),
+                    bytes_human(info.size),
+                );
+            }
+
+            let prog = crate::utils::progress::FileProgress::start(
+                args.progress,
+                &info.path,
+                info.size,
+                self.file_count + 1,
+                0,
+                args.human_readable,
+            );
+
+            if let Err(e) = crate::transfer::receiver::receive_file_from_manifest(
+                transport,
+                &dest_path,
+                info,
+                self.compress,
+                self.algo,
+                self.level,
+                prog.as_ref(),
+                true, // batch_mode — skip initial response send
+            ) {
+                eprintln!("prsync: error receiving {}: {e:#}", info.path);
+                break;
+            }
+            self.file_count += 1;
+        }
+        // Batch complete — main loop continues to expect EndOfTree
+        Ok(Flow::Continue)
+    }
+
+    /// `Frame::DirBatch`: compare the sender's metadata against the
+    /// destination and answer with the per-entry change vector.
+    fn dir_batch(
+        &mut self,
+        transport: &mut dyn Transport,
+        entries: &[DirBatchEntry],
+    ) -> Result<Flow> {
+        // ── DirBatch: compare metadata, respond with change vector ──
+        let mut changed = Vec::with_capacity(entries.len());
+        for entry in entries {
+            // A refused path is reported as unchanged: it is a path we
+            // will never accept, so answering "changed" would only make
+            // the peer push a payload we are about to drop.
+            let Ok(dest_path) = self.jail.resolve(&entry.path) else {
+                eprintln!(
+                    "prsync: refusing {}: path escapes destination root",
+                    entry.path
+                );
+                changed.push(false);
+                continue;
+            };
+
+            let is_changed = match dest_path.metadata() {
+                Ok(meta) => {
+                    let local_size = meta.len();
+                    let local_mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    // Changed if size or mtime differ
+                    local_size != entry.size || local_mtime != entry.mtime
+                }
+                Err(_) => true, // file does not exist → changed
+            };
+            changed.push(is_changed);
+        }
+
+        let response = crate::transfer::proto::frame::Frame::DirBatchResponse { changed };
+        let encoded = crate::transfer::proto::codec::encode_frame(&response)
+            .context("encode DirBatchResponse")?;
+        transport.write_all(&encoded)?;
+        transport.flush()?;
+        Ok(Flow::Continue)
+    }
+
+    /// `Frame::TinyBatch`: write every tiny file inline, then one fsync
+    /// on the destination root for the whole batch.
+    fn tiny_batch(&mut self, files: &[TinyEntry]) -> Result<Flow> {
+        let args = self.args;
+        // ── Tiny batch: write all tiny files, one fsync at end ───
+        if args.verbose {
+            eprintln!("prsync: processing TinyBatch with {} files", files.len());
+        }
+
+        // Track created parent directories to avoid redundant syscalls
+        let mut created_dirs: std::collections::HashSet<std::path::PathBuf> =
+            std::collections::HashSet::new();
+
+        for entry in files {
+            // Resolve destination path
+            let Ok(dest_path) = self.jail.resolve(&entry.path) else {
+                eprintln!(
+                    "prsync: refusing {}: path escapes destination root",
+                    entry.path
+                );
+                continue;
+            };
+
+            // Track for --delete
+            self.received_paths
+                .insert(entry.path.trim_start_matches('/').into());
+
+            // Check if file already has matching mtime + size
+            if let Ok(meta) = dest_path.metadata() {
+                let local_mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if local_mtime == entry.mtime && meta.len() == entry.data.len() as u64 {
+                    if args.verbose {
+                        eprintln!("prsync:   up-to-date {}", entry.path);
+                    }
+                    continue;
+                }
+            }
+
+            // Create parent directory (once per unique parent)
+            if let Some(parent) = dest_path.parent() {
+                if created_dirs.insert(parent.to_path_buf()) {
+                    std::fs::create_dir_all(parent).ok();
+                }
+            }
+
+            // Write file content
+            if let Err(e) = std::fs::write(&dest_path, &entry.data) {
+                eprintln!("prsync: error writing tiny file {}: {e}", entry.path);
+                continue;
+            }
+
+            // Set permissions
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Err(e) = std::fs::set_permissions(
+                    &dest_path,
+                    std::fs::Permissions::from_mode(entry.mode),
+                ) {
+                    eprintln!(
+                        "prsync: warning: failed to set mode for {}: {e}",
+                        entry.path
+                    );
+                }
+            }
+
+            // Set mtime via utimensat
+            let secs = entry.mtime as i64;
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT, // atime unchanged
+                },
+                libc::timespec {
+                    tv_sec: secs,
+                    tv_nsec: 0,
+                },
+            ];
+            let cpath = std::ffi::CString::new(dest_path.as_os_str().as_encoded_bytes())
+                .unwrap_or_default();
+            if !cpath.as_bytes().is_empty() {
+                let ret =
+                    unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) };
+                if ret != 0 && args.verbose {
+                    eprintln!(
+                        "prsync: warning: failed to set mtime for {}: {}",
+                        entry.path,
+                        std::io::Error::last_os_error()
+                    );
+                }
+            }
+
+            if args.verbose || args.itemize_changes {
+                eprintln!("  tiny  {}", entry.path);
+            }
+        }
+
+        // Single fsync on destination root for all tiny files
+        if !files.is_empty() {
+            if let Ok(dir) = std::fs::File::open(&self.dest_root) {
+                dir.sync_all().ok();
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// `Frame::FileManifest`: single-file push — receive the chunk stream
+    /// for one manifest.  A failure ends the stream: the daemon cannot
+    /// resynchronise with a mid-file peer.
+    fn file_manifest(&mut self, transport: &mut dyn Transport, info: &FileInfo) -> Result<Flow> {
+        let args = self.args;
+        // Compute full destination path before counting the file: a
+        // refused path must not reach `--delete` bookkeeping either.
+        let dest_path = match self.jail.resolve(&info.path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("prsync: refusing {}: {e:#}", info.path);
+                return Ok(Flow::Continue);
+            }
+        };
+
+        self.file_count += 1;
+
+        // Track received path for --delete
+        self.received_paths
+            .insert(info.path.trim_start_matches('/').into());
+
+        if args.verbose {
+            eprintln!(
+                "prsync: receiving {} ({} chunks, {})",
+                info.path,
+                info.chunks.len(),
+                bytes_human(info.size),
+            );
+        }
+
+        let prog = crate::utils::progress::FileProgress::start(
+            args.progress,
+            &info.path,
+            info.size,
+            self.file_count,
+            0, // total files unknown until EndOfTree
+            args.human_readable,
+        );
+
+        if let Err(e) = crate::transfer::receiver::receive_file_from_manifest(
+            transport,
+            &dest_path,
+            info,
+            self.compress,
+            self.algo,
+            self.level,
+            prog.as_ref(),
+            false,
+        ) {
+            eprintln!("prsync: error receiving {}: {e:#}", info.path);
+            return Ok(Flow::Stop);
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// `Frame::HardLink`: create a hard link inside the destination root.
+    /// Both the link path and its target are jailled.
+    fn hard_link(&mut self, path: &str, link_target: &str) -> Result<Flow> {
+        let args = self.args;
+        // Resolve destination path
+        let dest_path = match self.jail.resolve(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("prsync: refusing {path}: {e:#}");
+                return Ok(Flow::Continue);
+            }
+        };
+
+        // The link target names an already-transferred file; without
+        // jailling it a peer could hard-link any file the daemon can
+        // read into the tree and pull it back on the next sync.
+        let target_path = match self.jail.resolve(link_target) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("prsync: refusing hardlink target {link_target}: {e:#}");
+                return Ok(Flow::Continue);
+            }
+        };
+
+        // Track for --delete
+        self.received_paths
+            .insert(path.trim_start_matches('/').into());
+
+        // Create parent directories
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+
+        if let Err(e) = std::fs::hard_link(&target_path, &dest_path) {
+            eprintln!(
+                "prsync: error hard-linking {} -> {}: {e}",
+                target_path.display(),
+                dest_path.display()
+            );
+        } else if args.verbose {
+            eprintln!(
+                "prsync: hardlink {} <- {}",
+                dest_path.display(),
+                target_path.display()
+            );
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// `Frame::Symlink`: create a symbolic link inside the destination
+    /// root.  The link text itself is stored verbatim (rsync semantics).
+    fn symlink(&mut self, path: &str, target: &str) -> Result<Flow> {
+        let args = self.args;
+        let dest_path = match self.jail.resolve(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("prsync: refusing {path}: {e:#}");
+                return Ok(Flow::Continue);
+            }
+        };
+
+        // `target` is stored verbatim as the link's content: rsync
+        // preserves absolute and parent-crossing link targets, and the
+        // link text alone writes nothing.  Anything later written
+        // *through* it is rejected by the jailer's parent check.
+
+        // Track for --delete
+        self.received_paths
+            .insert(path.trim_start_matches('/').into());
+
+        // Create parent directories
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+
+        // Remove existing file/symlink if present
+        if dest_path.exists() || dest_path.is_symlink() {
+            std::fs::remove_file(&dest_path).ok();
+        }
+
+        if let Err(e) = std::os::unix::fs::symlink(target, &dest_path) {
+            eprintln!(
+                "prsync: error creating symlink {} -> {}: {e}",
+                dest_path.display(),
+                target
+            );
+        } else if args.verbose {
+            eprintln!("prsync: symlink {} <- {}", dest_path.display(), target);
+        }
+        Ok(Flow::Continue)
+    }
 }
 
 /// Send an error frame to the peer.
@@ -993,9 +1032,37 @@ fn fingerprint_hex(cert_pem: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Read a frame body whose 5-byte header (`[length: u32 LE][tag: u8]`) has
+/// already been consumed, reconstructing and decoding the full frame.
+///
+/// The length is re-validated before allocation so a caller that read a fresh
+/// header — notably the Hello that follows a Negotiate — cannot smuggle an
+/// oversized length past the frame-size guard.
+fn read_frame_from_header(
+    transport: &mut dyn Transport,
+    header: &[u8; 5],
+    label: &str,
+) -> Result<Frame> {
+    let frame_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let frame_len = check_frame_len(frame_len)?;
+    let payload_len = frame_len.saturating_sub(1);
+    let mut payload = vec![0u8; payload_len];
+    if payload_len > 0 {
+        transport
+            .read_exact(&mut payload)
+            .with_context(|| format!("failed to read {label} frame payload"))?;
+    }
+    let mut full = Vec::with_capacity(5 + payload_len);
+    full.extend_from_slice(header);
+    full.extend_from_slice(&payload);
+    let (frame, _) =
+        decode_frame(&full).with_context(|| format!("failed to decode {label} frame"))?;
+    Ok(frame)
+}
+
 /// Read a complete frame: 4-byte length prefix + payload.
 fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
-    prsync::transfer::proto::codec::read_frame(transport)
+    crate::transfer::proto::codec::read_frame(transport)
 }
 
 /// Read a frame, returning `None` on a clean EOF.
@@ -1039,5 +1106,377 @@ fn bytes_human(bytes: u64) -> String {
         format!("{} {}", bytes, UNITS[unit_idx])
     } else {
         format!("{:.2} {}", size, UNITS[unit_idx])
+    }
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Tests
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use std::collections::VecDeque;
+    use std::io::{ErrorKind, Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    /// In-memory duplex [`Transport`]: inbound bytes are pre-loaded,
+    /// everything the daemon writes is captured for inspection.
+    struct BufTransport {
+        inbound: Arc<Mutex<VecDeque<u8>>>,
+        outbound: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl BufTransport {
+        fn new(inbound: Vec<u8>) -> Self {
+            Self {
+                inbound: Arc::new(Mutex::new(inbound.into())),
+                outbound: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn outbound(&self) -> Vec<u8> {
+            self.outbound
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    impl Read for BufTransport {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let mut guard = self
+                .inbound
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.is_empty() {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+            let n = std::cmp::min(buf.len(), guard.len());
+            let (front, back) = guard.as_mut_slices();
+            let take_front = std::cmp::min(n, front.len());
+            buf[..take_front].copy_from_slice(&front[..take_front]);
+            if n > take_front {
+                buf[take_front..n].copy_from_slice(&back[..n - take_front]);
+            }
+            guard.drain(..n);
+            Ok(n)
+        }
+    }
+
+    impl Write for BufTransport {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.outbound
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for BufTransport {
+        fn peer_ident(&self) -> &str {
+            "test"
+        }
+
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn client_frames(frames: &[Frame]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        for f in frames {
+            buf.extend_from_slice(&encode_frame(f).unwrap());
+        }
+        buf
+    }
+
+    /// Decode every whole frame in a byte buffer.
+    fn drain_frames(buf: &[u8]) -> Vec<Frame> {
+        let mut out = Vec::new();
+        let mut off = 0;
+        while off < buf.len() {
+            let (frame, used) = decode_frame(&buf[off..]).unwrap();
+            out.push(frame);
+            off += used;
+        }
+        out
+    }
+
+    fn daemon_args(dest: &std::path::Path) -> Args {
+        Args::parse_from(["prsync", "--daemon", "--dest", &dest.to_string_lossy()])
+    }
+
+    fn unix_mtime(path: &std::path::Path) -> u64 {
+        std::fs::metadata(path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn unix_mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn tiny_batch_frame_writes_file_with_mode_and_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::TinyBatch {
+                files: vec![TinyEntry {
+                    path: "./a.txt".into(),
+                    mode: 0o640,
+                    mtime: 1_000,
+                    data: b"hello".to_vec(),
+                }],
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+
+        let landed = dir.path().join("a.txt");
+        assert_eq!(std::fs::read(&landed).unwrap(), b"hello");
+        assert_eq!(unix_mode(&landed), 0o640);
+        assert_eq!(unix_mtime(&landed), 1_000);
+    }
+
+    #[test]
+    fn tiny_batch_skips_file_already_up_to_date() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let landed = dir.path().join("a.txt");
+        std::fs::write(&landed, b"hello").unwrap();
+        std::fs::set_permissions(&landed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let times = [
+            libc::timespec {
+                tv_sec: 0,
+                tv_nsec: libc::UTIME_OMIT,
+            },
+            libc::timespec {
+                tv_sec: 1_000,
+                tv_nsec: 0,
+            },
+        ];
+        let cpath = std::ffi::CString::new(landed.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) },
+            0
+        );
+
+        // Same mtime and size → the write (and the mode fix) must be skipped.
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::TinyBatch {
+                files: vec![TinyEntry {
+                    path: "./a.txt".into(),
+                    mode: 0o640,
+                    mtime: 1_000,
+                    data: b"hello".to_vec(),
+                }],
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+
+        assert_eq!(std::fs::read(&landed).unwrap(), b"hello");
+        assert_eq!(
+            unix_mode(&landed),
+            0o600,
+            "up-to-date file must not be rewritten"
+        );
+    }
+
+    #[test]
+    fn dir_batch_changes_reply_skips_traversal_and_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("same.txt"), b"payload").unwrap();
+        let same_secs = std::fs::metadata(dir.path().join("same.txt"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::DirBatch {
+                entries: vec![
+                    // Traversal: refused, reported unchanged so the peer
+                    // does not bother pushing a payload we would drop.
+                    DirBatchEntry {
+                        path: "../evil.txt".into(),
+                        size: 1,
+                        mtime: 1,
+                        mode: 0o644,
+                    },
+                    // Matches size + mtime on disk → unchanged.
+                    DirBatchEntry {
+                        path: "./same.txt".into(),
+                        size: 7,
+                        mtime: same_secs,
+                        mode: 0o644,
+                    },
+                    // Size differs → changed.
+                    DirBatchEntry {
+                        path: "./new.txt".into(),
+                        size: 99,
+                        mtime: same_secs,
+                        mode: 0o644,
+                    },
+                ],
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+
+        let replies = drain_frames(&t.outbound());
+        let reply = replies
+            .iter()
+            .find_map(|f| match f {
+                Frame::DirBatchResponse { changed } => Some(changed.clone()),
+                _ => None,
+            })
+            .expect("DirBatchResponse");
+        assert_eq!(reply, vec![false, false, true]);
+        assert!(!dir.path().join("../evil.txt").exists());
+        assert_eq!(
+            std::fs::read(dir.path().join("same.txt")).unwrap(),
+            b"payload"
+        );
+    }
+
+    #[test]
+    fn symlink_frame_lands_inside_jail() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("target.txt"), b"x").unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::Symlink {
+                path: "./link.txt".into(),
+                target: "target.txt".into(),
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+        assert!(dir.path().join("link.txt").symlink_metadata().is_ok());
+    }
+
+    #[test]
+    fn hardlink_target_outside_jail_is_refused_and_session_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("real.txt"), b"x").unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::HardLink {
+                path: "./link.txt".into(),
+                link_target: "/etc/passwd".into(),
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+        // The refusal must not abort the session nor create the link.
+        assert!(!dir.path().join("link.txt").exists());
+    }
+
+    #[test]
+    fn first_frame_must_be_hello_or_negotiate() {
+        let dir = tempfile::tempdir().unwrap();
+        // Tag 0x11 (EndOfTree) is neither Hello nor Negotiate → error frame + bail.
+        let in_frames = client_frames(&[Frame::EndOfTree]);
+        let mut t = BufTransport::new(in_frames);
+        assert!(handle_connection(&mut t, &daemon_args(dir.path())).is_err());
+        let replies = drain_frames(&t.outbound());
+        assert!(replies.iter().any(|f| matches!(f, Frame::Error { .. })));
+    }
+
+    #[test]
+    fn negotiate_then_hello_completes_handshake() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Negotiate {
+                version: 1,
+                cpu_cores: 1,
+                hash_xxh128_mbps: 100.0,
+                hash_blake3_mbps: 100.0,
+                compress_zstd_mbps: 100.0,
+                decompress_zstd_mbps: 100.0,
+                compress_lz4_mbps: 100.0,
+                decompress_lz4_mbps: 100.0,
+                link_speed_mbps: 100.0,
+            },
+            Frame::Hello {
+                version: 1,
+                capabilities: vec!["xattrs".into()],
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+        // The daemon answers a Negotiate with its own Negotiate frame.
+        let replies = drain_frames(&t.outbound());
+        assert!(replies.iter().any(|f| matches!(f, Frame::Negotiate { .. })));
+    }
+
+    #[test]
+    fn unknown_frame_mid_session_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::KeepAlive,
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+    }
+
+    #[test]
+    fn truncated_stream_is_clean_eof_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // Hello then a half-written frame header: EOF must end the
+        // session gracefully (the daemon has seen no EndOfTree, but a
+        // hung-up peer is not a protocol error either).
+        let mut in_bytes = encode_frame(&Frame::Hello {
+            version: 1,
+            capabilities: vec![],
+        })
+        .unwrap();
+        in_bytes.extend_from_slice(&[0x10, 0x00, 0x00, 0x00]);
+        let mut t = BufTransport::new(in_bytes);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
     }
 }

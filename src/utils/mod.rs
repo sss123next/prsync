@@ -4,6 +4,7 @@
 //! transfer pipeline to provide rsync-compatible user-facing output
 //! and behaviour.
 
+pub mod delete;
 pub mod exit_code;
 pub mod progress;
 pub mod signal;
