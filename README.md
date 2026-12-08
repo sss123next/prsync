@@ -17,7 +17,7 @@ It is **not** a drop-in rsync replacement — it is a **purpose-built performanc
 | prsync is … | prsync is not … |
 |---|---|
 | A **parallel** file synchroniser for 10GbE and faster | A line-for-line port of rsync to Rust |
-| Compatible with rsync CLI syntax (`-av`, `--delete`, …) | A 1:1 rsync replacement (no daemon protocol) |
+| Compatible with rsync CLI syntax (`-av`, `--delete`, …) | A 1:1 rsync replacement (it does not speak the rsync *wire* protocol) |
 | Using **modern algorithms**: FastCDC, xxh128 SIMD, zstd/lz4 | Using rolling-checksum + MD5 like 1996 |
 | Optimised for **large files** and **fast links** | Optimised for thousands of tiny files over satellite links |
 | **Graceful fallback** to rsync when the remote lacks prsync | Leaving you stranded with BrokenPipe |
@@ -27,15 +27,20 @@ It is **not** a drop-in rsync replacement — it is a **purpose-built performanc
 ## Key Features
 
 - **Native mode** — custom wire protocol with FastCDC content-defined chunking,
-  xxh128 hashing, parallel streams, adaptive compression
-- **Rsync-compat mode** (`--rsync-compat`) — speaks rsync protocol 28–33 over SSH
+  xxh128/blake3 hashing, parallel streams, adaptive compression
+- **Rsync argument compatibility** (`--rsync-compat`) — parses an rsync command
+  line (`rsync -avz --delete …`) and re-dispatches it to the native engine.
+  The rsync *wire* protocol is not implemented — see
+  [Project Status](#project-status)
 - **SSH orchestration** — starts `prsync --daemon` on the remote via SSH,
   then switches to native TCP/TLS for the data path (no SSH encryption tax)
-- **SSH tunnel** (`--ssh`) — classic rsync-over-SSH style with prsync protocol
+- **SSH tunnel** (`--ssh`) — prsync frames over an SSH pipe
 - **Graceful rsync fallback** — if the remote host doesn't have prsync,
   automatically runs `rsync` with equivalent flags
-- **Metadata parity** — preserves owner (`-o`), group (`-g`), times (`-t`),
-  xattrs (`-X`), ACLs (`-A`), devices (`-D`), symlinks (`-l`), hard links (`-H`)
+- **Metadata** — permissions, times (`-t`), symlinks (`-l`), hard links (`-H`)
+  and xattrs/ACLs (`-X`, `-A`) travel over the wire; owner and group (`-o`,
+  `-g`) are applied on local syncs only. Exact matrix:
+  [Metadata actually preserved](#metadata-actually-preserved)
 - **Fast skip of unchanged files** — mtime + size comparison avoids chunking
   identical files; fast copy path for new destinations
 - **Auto-negotiation** — peers exchange CPU benchmarks and link speed,
@@ -45,7 +50,8 @@ It is **not** a drop-in rsync replacement — it is a **purpose-built performanc
 - **Server mode** (`--server`) — read/write protocol over stdin/stdout for SSH tunnel
 - **Progress, dry-run, verbose, itemize-changes, stats**
 - **Nix flake** build with nightly Rust toolchain
-- **Archive mode** (`-a`) — shorthand for `-rlptgoD`
+- **Archive mode** (`-a`) — shorthand for `-rlptgoD`; as in rsync, `-H` is
+  **not** part of it
 
 ---
 
@@ -70,10 +76,10 @@ prsync -av ./source/ /backup/target/
 # Push to remote (SSH orchestration — starts daemon, then native TCP)
 prsync -ax ./data/ user@host:/backup/
 
-# Pull from remote
-prsync -ax user@host:/source/ ./dest/
+# Push straight to a listening daemon
+prsync -ax ./data/ prsync://host:8731/backup/
 
-# SSH tunnel mode (classic rsync-over-SSH)
+# SSH tunnel mode (prsync frames over an SSH pipe)
 prsync --ssh -av ./data/ user@host:/backup/
 
 # Archive mode with metadata preservation
@@ -83,6 +89,10 @@ prsync -aAX /path /dest
 prsync -aP /source /dest
 ```
 
+Pull (`prsync user@host:/source/ ./dest/`) is parsed and routed, but the remote
+daemon has no sender — see
+[Project Status](#project-status) before relying on it.
+
 ### Quick comparison
 
 | Command | Behaviour |
@@ -90,7 +100,7 @@ prsync -aP /source /dest
 | `prsync a b` | Native protocol, FastCDC, auto-negotiation |
 | `prsync -a src host:dst` | SSH orchestration → TCP data path |
 | `prsync --ssh src host:dst` | SSH tunnel (protocol over SSH pipe) |
-| `prsync --rsync-compat src host:dst` | Rsync protocol (compat mode) |
+| `prsync --rsync-compat src host:dst` | rsync-style argument parsing → native engine |
 
 If the remote host lacks `prsync`, the tool automatically falls back to
 spawning `rsync` with equivalent flags:
@@ -119,10 +129,10 @@ prsync: rsync fallback: ./src → user@host:/dst/
 | `-l` | `--links` | Copy symlinks as symlinks |
 | `-H` | | Preserve hard links |
 | `-X` | `--xattrs` | Preserve extended attributes |
-| `-A` | `--acls` | Preserve ACLs (implies `--xattrs`) |
-| `-o` | `--owner` | Preserve owner (super-user only) |
-| `-g` | `--group` | Preserve group |
-| `-D` | `--devices` | Preserve device files (character/block specials) |
+| `-A` | `--acls` | Preserve ACLs (POSIX ACLs ride the xattr channel) |
+| `-o` | `--owner` | Preserve owner (super-user only, **local syncs only**) |
+| `-g` | `--group` | Preserve group (**local syncs only**) |
+| `-D` | `--devices` | Accepted for rsync parity; device nodes are not enumerated, so nothing is copied |
 | `-x` | `--one-file-system` | Don't cross filesystem boundaries |
 | `-P` | | Show progress (same as rsync) |
 | `-n` | `--dry-run` | Trial run with no changes |
@@ -139,17 +149,82 @@ prsync: rsync fallback: ./src → user@host:/dst/
 |---|---|
 | `--daemon` | Run in daemon mode (listen for incoming connections) |
 | `--listen <ADDR>` | Listen address (default `0.0.0.0:8731`) |
+| `--oneshot` | Daemon: exit after one connection |
+| `--port <N>` | Port for the native protocol (default `8731`) |
 | `--ssh` | Use SSH as data transport (instead of orchestration) |
-| `--profile <lan\|internet\|lossy>` | Network performance profile |
-| `--quic` | Use QUIC transport (UDP, encrypted) |
+| `--profile <lan\|internet\|lossy>` | Network performance profile (default `lan`) |
 | `--tls` | Use TLS transport (over TCP) |
-| `--compress-choice <zstd\|lz4>` | Compression algorithm |
-| `--parallel <N>` | Parallel transport connections |
-| `--block-size <SIZE>` | Target chunk size (e.g. `64k`, `1m`) |
-| `--checksum <xxh128\|blake3>` | Hash algorithm |
-| `--socket-buf <SIZE>` | Socket buffer size |
-| `--rsync-compat` | Full rsync compatibility mode |
-| `--server` | Server mode (stdin/stdout, used internally over SSH) |
+| `--quic` | Use QUIC transport (UDP, always encrypted) |
+| `--quic-preset <fast\|gigabit\|internet>` | QUIC tuning preset (default `fast`) |
+| `--quic-mtu` / `--quic-stream-window` / `--quic-conn-window` / `--quic-idle-timeout` | Individual QUIC overrides; defaults follow the preset |
+| `--fingerprint <HEX>` | Pin the peer's TLS certificate fingerprint (TOFU) |
+| `--socket-buf <SIZE>` | Socket send/receive buffer (e.g. `4m`) — honoured |
+| `--parallel <N>` | Parallel **connections**; `0` = auto-tune from link speed and cores — honoured |
+| `--target-speed <MBPS>` | Link speed hint used by `--parallel=0` auto-tuning |
+| `--compress-choice <zstd\|lz4>` | Compression algorithm (default `lz4`) |
+| `--compress-level <N>` | Compression level (default `3`) |
+| `--checksum <xxh128\|blake3>` | **Hash algorithm** — not rsync's `-c` |
+| `--block-size <SIZE>` | Target chunk size (e.g. `64k`, `1m`); see [caveats](#cli-knobs-that-currently-do-nothing) |
+| `--batch-files <N>` | Max manifests per `BatchFileList` (default `1000`) — honoured |
+| `--batch-memory <MiB>` | Manifest-memory budget per batch (default `256`) — honoured |
+| `--exclude` / `--include` | Glob include/exclude (last matching pattern wins) |
+| `--rsync-compat` | Parse the command line as rsync would, then run the native engine |
+| `-V`, `--version` | Version |
+| `--bench-server` / `--bench-client <ADDR>` / `--bench-size` / `--bench-compress` / `--bench-hash` | Transport micro-benchmark harness |
+| `--bench-suite` / `--bench-profile <NAME>` / `--bench-runs <N>` / `--bench-validate` | Matrix benchmark + roundtrip validation (appends `bench_report.md`) |
+
+Hidden, mostly for rsync parity and internal use: `--server` (protocol over
+stdin/stdout, spawned by SSH orchestration), `--dest` (explicit destination for
+daemon/server mode), `--sparse`, `--checksum-skip`, and a `--no-*` negation for
+nearly every switch (`--no-compress`, `--no-times`, …) which overrides both the
+explicit flag and the profile default.
+
+### CLI knobs that currently do nothing
+
+Honesty section — these parse, appear in `--help`, and are never consulted by
+the transfer path:
+
+| Option | Reality |
+|---|---|
+| `--threads <N>` | No scan/hash thread pool is sized from it |
+| `--par-streams <N>` | No multi-stream transport is opened; use `--parallel` for multiple connections |
+| `--batch-buf <SIZE>` | Batch buffer comes from the profile/frame limits, not from this value |
+| `--checksum-skip` | The rsync `-c` equivalent; change detection is always mtime + size |
+| `--block-size <SIZE>` | Only used when no chunk size was negotiated — with auto-negotiation on (the default) the negotiated value wins, and it is echoed to the peer in every `FileManifest` |
+
+### Metadata actually preserved
+
+A `FileManifest` carries `path`, `size`, `mtime`, `mode`, `chunk_target`, the
+chunk hash list and an xattr list. Nothing else — no uid, no gid, no device
+numbers. Hence:
+
+| What | Local `prsync SRC DST` | Over the wire (push / daemon) |
+|---|---|---|
+| mtime (`-t`) | ✅ `utimensat` | ✅ `utimensat` |
+| permissions | ✅ from `mode` | ✅ from `mode` |
+| symlinks (`-l`, `-a`) | ✅ | ✅ `Symlink` frames |
+| hard links (`-H`) | ✅ | ✅ targets flushed before `EndOfTree` |
+| xattrs / ACLs (`-X`, `-A`) | ✅ | ✅ POSIX ACLs ride `system.posix_acl_*`; the receiving filesystem must support them |
+| owner / group (`-o`, `-g`) | ✅ `chown`, needs privilege | ❌ not on the wire |
+| device nodes (`-D`) | ❌ | ❌ |
+| empty directories | ❌ | ❌ |
+
+`-D` and empty directories are not carried at all: the walker enumerates
+regular files and symlinks only (`src/scan/walker.rs`), so a directory appears
+at the destination only as a parent of some transferred file. The `DirEntry`
+frame (tag `0x0E`) is encoded and decoded but never sent.
+
+Compression is **off** for the default `lan` profile and **on** for `internet`
+and `lossy`; `-z` / `--no-compress` decide explicitly and win either way.
+
+### Trust model
+
+The native protocol has **no authentication** — by design, it assumes a trusted
+network. Any peer that can reach the listen port can write anywhere the
+daemon's `--dest` root allows (peer paths are still jail-checked: `..`,
+absolute and `~` components are refused before any filesystem call, see
+`src/transfer/proto/security.rs`). For untrusted networks use `--tls` together
+with `--fingerprint`, or `--ssh`.
 
 ---
 
@@ -163,7 +238,7 @@ prsync: rsync fallback: ./src → user@host:/dst/
 │  ┌───────┐  │         │  ┌──────────────┐ │
 │  │Walker │  │         │  │  Receiver    │ │
 │  │Scanner│  │  native │  │  Writer      │ │
-│  │Hasher │  │  TCP    │  │  ChunkCache  │ │
+│  │Hasher │  │  TCP    │  │  Checkpoint  │ │
 │  │Sender │──┼────────▶│  └──────────────┘ │
 │  └───────┘  │  frames │                   │
 └────────────┘         └──────────────────┘
@@ -177,7 +252,13 @@ The protocol uses length-prefixed binary frames over TCP/TLS/QUIC/SSH:
 
 ## Performance
 
-| Scenario | rsync 3.5.2 | prsync native | Speedup |
+> **These numbers are targets, not measurements.** They were not reproduced on
+> the machine this README was last updated on, and `bench_report.md` — the only
+> report generated from this tree — measures the `--bench-suite` harness, not
+> these scenarios. Treat the table as a design goal until you run it yourself
+> with `--bench-suite --bench-validate`.
+
+| Scenario (target) | rsync 3.5.2 | prsync native | Speedup |
 |---|---|---|---|
 | 10 GB file, fresh copy, 10GbE | ~45 s | ~12 s | **~3.7×** |
 | 10 GB file, 5% changed, 10GbE | ~40 s | ~4 s | **~10×** |
@@ -185,13 +266,13 @@ The protocol uses length-prefixed binary frames over TCP/TLS/QUIC/SSH:
 | 60k nix store files, no changes | ~1 s | ~1 s (with mtime+size skip) | **same** |
 | 60k nix store files, fresh copy | ~7 s | ~7 s (fast copy path) | **same** |
 
-*Numbers are indicative and hardware-dependent.*
-
 ### Why prsync is faster
 
 1. **FastCDC** — content-defined chunk boundaries, not fixed-size blocks.
    Fewer chunks to compare, adaptive sizing.
-2. **SIMD hashing** — xxh128 via AVX2 at ~59 GB/s vs rsync's MD5 (~0.6 GB/s).
+2. **SIMD hashing** — xxh128 via `std::simd` (portable_simd), throughput close
+   to memory bandwidth on AVX2 hardware, versus rsync's MD5 (~0.6 GB/s). The
+   exact figure is CPU-dependent and not measured here.
 3. **Auto-negotiation** — peers agree on optimal parallelism, compression,
    hash, and chunk size based on CPU benchmarks and link speed.
 4. **Parallel streams** — multiple concurrent TCP connections.
@@ -203,19 +284,40 @@ The protocol uses length-prefixed binary frames over TCP/TLS/QUIC/SSH:
 
 ## Project Status
 
-prsync is functional for local and remote (SSH) file transfers with the
-native protocol. Key areas in development:
+What actually works today, verified on this tree (loopback: push, then a second
+identical pass reports `0 chunks, 0 missing`, and the trees compare identical
+including mtimes, modes, symlinks and hard links):
 
-- **Rsync-compat mode** (`--rsync-compat`) — can parse rsync arguments but
-  full wire protocol support is a work in progress
-- **Receiver (pull) mode** — `prsync host:/src ./dst` is implemented but
-  the remote daemon needs sender capability
-- **Persistent chunk index** — planned for warm-start optimisation
-- **io_uring** — async I/O for reads/writes (detected at runtime)
-- **Resumability** — interrupted transfers pick up where they left off
+- **Local sync** `prsync -a SRC DST` — walker, chunker, mtime/permissions,
+  symlinks, hard links, xattrs.
+- **Push** `prsync -a SRC/ host:dst` — over TCP, TLS, QUIC, SSH tunnel, or via
+  SSH orchestration that spawns `prsync --daemon` on the remote.
+- **`--delete`** — honoured in local, push and daemon-receive paths.
+- **Resumability** — a real checkpoint file per transfer
+  (`src/transfer/checkpoint.rs`), written by the receiver and consulted on
+  restart.
+- **Auto-negotiation**, `--parallel` connections, batching, progress, dry-run,
+  `--itemize-changes`, `--stats`, the bench harness.
 
-See [`doc/plan-implementation.md`](doc/plan-implementation.md) for the full
-roadmap.
+Not usable / not wired, regardless of what `--help` implies:
+
+- **Pull** `prsync host:/src ./dst` — **does not work**. The client's
+  receive-side transport resolution is a pass-through to the *sender* connect
+  logic, and `src/daemon.rs` contains no send code at all: the daemon can only
+  receive. A pull attempt hangs until it times out and transfers nothing.
+- **`--rsync-compat`** — rsync *argument* parsing that re-dispatches to the
+  native engine. No rsync wire protocol, so it cannot talk to a real `rsync`
+  binary.
+- **io_uring** — `src/io/uring.rs` implements `UringFile` and unit-tests it,
+  but no transfer path uses it.
+- **Persistent chunk index / warm start** — `src/scan/index.rs` is compiled and
+  unit-tested; nothing in the scan or transfer path reads or writes it.
+- **Empty directories and device nodes** are not transferred (see
+  [Metadata actually preserved](#metadata-actually-preserved)).
+
+See [`doc/plan-implementation.md`](doc/plan-implementation.md) for the roadmap
+and [`doc/AUDIT-2026-12-08.md`](doc/AUDIT-2026-12-08.md) for the audit this
+status section was reconciled against.
 
 ---
 
@@ -240,6 +342,20 @@ cargo build --release
 nix develop                           # full dev shell with nightly Rust
 cargo build
 ```
+
+If your home directory is mounted `noexec` (common on NixOS workstations), the
+build scripts in `~/.cargo` cannot run there. Point the target directory at an
+executable mount instead:
+
+```shell
+CARGO_TARGET_DIR=/tmp/prsync-target nix develop --command cargo build
+CARGO_TARGET_DIR=/tmp/prsync-target nix develop --command cargo test
+CARGO_TARGET_DIR=/tmp/prsync-target nix develop --command \
+    cargo clippy --all-targets -- -D warnings
+```
+
+The lint set (`clippy::pedantic` + `nursery` + a few extras) lives in
+`.cargo/config.toml`, so `cargo clippy` picks it up without extra flags.
 
 ---
 

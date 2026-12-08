@@ -1,48 +1,60 @@
 # Prsync: Пошаговый план реализации
 
-**Версия:** v1.4 — 2026-11-30 *(status: synced with codebase; zlib removed, QUIC fixed)*
+**Версия:** v1.5 — 2026-12-08 *(status: перепроверено по коду; см. раздел
+«Состояние на 2026-12-08» перед «Графиком выполнения»)*
 **Цель:** Рабочий прототип `prsync`, CLI-совместимый с rsync, с фокусом на скорость 10G+
 
 **Легенда статуса компонентов:**
-- ✅ `src/…` — файл существует, функциональность реализована
-- 🔶 `src/…` — файл существует, но неполон (отличия от плана описаны в шаге)
+- ✅ `src/…` — файл существует, функциональность реализована **и вызывается из рабочего пути**
+- 🔶 `src/…` — файл существует, но неполон **или не подключён** (отличия описаны в шаге)
 - ❌ `src/…` — файл не создан
 - 📝 `doc/…` — только план, реализация не начата
 
 ---
 
-## Структура проекта (состояние: синхронизировано с кодом, актуализировано 2026-11-30)
+## Структура проекта (состояние: синхронизировано с кодом, актуализировано 2026-12-08)
 
 ```
 prsync/
-├── Cargo.toml                # ✅ workspace root
-├── .gitignore                # ✅
-├── rust-toolchain.toml       # ✅ nightly pin
-├── bench_report.md           # ✅ сводный отчёт по бенчмаркам
+├── Cargo.toml                # ✅ единый crate (не workspace), license = GPL-3.0-only
+├── LICENSE                   # ✅ GPL-3.0 (текст)
+├── .cargo/config.toml        # ✅ rustflags: target-cpu=native + lint-набор clippy
+├── .gitignore                # ✅ (bench-артефакты meta_*/tiny_* игнорируются)
+├── rust-toolchain.toml       # ✅ nightly-2026-11-01 pin
+├── bench_release.sh          # ✅ прогон --bench-suite по профилям
+├── bench_report.md           # 🔶 сгенерированный отчёт; строки не воспроизводимы на этом железе
 ├── doc/
 │   ├── plan-prsync-architecture.md  # ✅ архитектурный документ
 │   ├── plan-implementation.md      ← этот файл
-│   └── frames.md             # ✅ спецификация wire protocol
+│   ├── development.md              # ✅ конвенции (переписан 2026-12-08)
+│   ├── AUDIT-2026-12-08.md         # ✅ аудит + статус фиксов
+│   ├── research/                   # ✅ выгрузки rsync-документации (не план)
+│   └── frames.md             # ❌ спецификации wire protocol нет (спецификация = src/transfer/proto/frame.rs)
 │
 ├── src/
-│   ├── main.rs               # ✅ точка входа, dispatch (local/remote/daemon)
-│   ├── daemon.rs             # ✅ daemon mode (TCP + TLS + rsync compat)
+│   ├── main.rs               # ✅ точка входа, dispatch (local/push/daemon-клиент); 2146 строк — сверх лимита 1500
+│   ├── daemon.rs             # 🔶 daemon mode (TCP + TLS + rsync-detect): приёмник. Отдавать файлы не умеет → pull не работает
 │   ├── lib.rs                # ✅ crate root, реэкспорты
 │   ├── bench.rs              # ✅ --bench-server / --bench-client
+│   ├── net.rs                # ✅ сокет-хелперы
+│   ├── tuner/                # ✅ calc/link_speed/probe — входы авто-нециации
+│   ├── bench_suite/          # ✅ --bench-suite матрица + roundtrip-валидация
+│   ├── bin/quic_bench.rs     # ✅ отдельная QUIC-проба пропускной способности
 │   │
 │   ├── cli/                  # парсинг аргументов
 │   │   ├── mod.rs            # ✅
 │   │   ├── args.rs           # ✅ структуры аргументов (clap derive)
-│   │   ├── compat.rs         # ✅ --rsync-compat парсер (514 строк)
-│   │   └── rsync_args.rs     # ✅ таблица опций rsync (317 строк)
+│   │   ├── url.rs            # ✅ prsync://… разбор
+│   │   ├── compat.rs         # ✅ --rsync-compat парсер (разбор argv → нативный движок)
+│   │   └── rsync_args.rs     # ✅ таблица опций rsync
 │   │
 │   ├── scan/                 # сканирование и чанкинг
 │   │   ├── mod.rs            # ✅
-│   │   ├── walker.rs         # ✅ обход дерева файлов
+│   │   ├── walker.rs         # ✅ обход дерева (только regular files + symlinks; каталогов/устройств нет)
 │   │   ├── filter.rs         # ✅ rsync-совместимые --exclude/--include/--filter
 │   │   ├── chunker.rs        # ✅ FastCDC имплементация
-│   │   ├── parallel_chunker  # ✅ многопоточный CDC
-│   │   └── index.rs          # ✅ персистентный индекс чанков
+│   │   ├── parallel_chunker  # 🔶 многопоточный CDC; вызывается только из sync_file_parallel, которую никто не зовёт
+│   │   └── index.rs          # 🔶 персистентный индекс чанков: реализован, но не подключён к scan/transfer
 │   │
 │   ├── hash/                 # хеширование
 │   │   ├── mod.rs            # ✅
@@ -59,40 +71,46 @@ prsync/
 │   │
 │   ├── transfer/             # сетевая передача
 │   │   ├── mod.rs            # ✅
-│   │   ├── checkpoint.rs     # ✅ TransferCheckpoint (save/load/remove)
+│   │   ├── checkpoint.rs     # ✅ TransferCheckpoint — подключён в receiver (save/load при приёме)
+│   │   ├── workpool.rs       # ✅ пул параллельных соединений (используется sender/receiver)
+│   │   ├── negotiate.rs      # ✅ авто-нециация профиля/сжатия/чанков между пирами
+│   │   ├── ssh_orchestrate.rs # ✅ старт `prsync --daemon` на удалённой машине по SSH
 │   │   ├── proto/            # ✅ кастомный wire protocol
 │   │   │   ├── mod.rs        # ✅
-│   │   │   ├── frame.rs      # ✅ 18 типов фреймов
+│   │   │   ├── frame.rs      # ✅ фреймы, теги 0x01–0x19 (DirEntry 0x0E определён, но не отправляется)
 │   │   │   ├── codec.rs      # ✅ length-prefixed codec
-│   │   │   └── manifest.rs   # ✅ обмен манифестами
+│   │   │   ├── security.rs   # ✅ jail-проверка путей пира (.., абсолютные, ~)
+│   │   │   └── manifest.rs   # ✅ обмен манифестами (в манифесте нет uid/gid/device)
 │   │   ├── transport/        # транспорты
-│   │   │   ├── mod.rs        # ✅
+│   │   │   ├── mod.rs        # ✅ object-safe trait Transport: Read + Write + Send
+│   │   │   ├── stdio.rs      # ✅ --server: протокол по stdin/stdout (для SSH)
 │   │   │   ├── tls.rs        # ✅ rustls + TOFU (client + server)
-│   │   │   ├── quic.rs       # ✅ QUIC (quinn 0.11, глобальный tokio runtime)
+│   │   │   ├── quic.rs       # ✅ QUIC (s2n-quic 1.x, отдельный tokio runtime)
 │   │   │   ├── tcp.rs        # ✅ plain TCP
 │   │   │   └── ssh.rs        # ✅ SSH transport (subprocess-based)
 │   │   ├── sender.rs         # ✅ sending engine
 │   │   ├── receiver.rs       # ✅ receiving engine (resumable)
-│   │   └── pipeline.rs       # ✅ pipeline: scan→hash→match→write
+│   │   └── pipeline.rs       # 🔶 local-путь sync_file() ✅; sync_file_parallel() не вызывается никем
 │   │
 │   ├── io/                   # файловый I/O
 │   │   ├── mod.rs            # ✅
 │   │   ├── mmap_io.rs        # ✅ memory-mapped file ops
 │   │   ├── positional.rs     # ✅ позиционная запись
 │   │   ├── prealloc.rs       # ✅ fallocate / ftruncate
-│   │   └── uring.rs          # ✅ io_uring wrapper (POSIX fallback)
+│   │   ├── profiler.rs       # ✅ IO-пробы для авто-нециации
+│   │   └── uring.rs          # 🔶 io_uring wrapper: UringFile + тесты, бойлерплейт; ни один путь передачи его не использует
 │   │
 │   ├── delta/                # сравнение и дельта
 │   │   ├── mod.rs            # ✅
-│   │   ├── matcher.rs        # ✅ offset-based matching engine
-│   │   ├── rsync_matcher.rs  # ✅ rsync-совместимый delta matcher
+│   │   ├── matcher.rs        # ✅ offset-based matching engine (вызывается из pipeline::sync_file)
+│   │   ├── rsync_matcher.rs  # 🔶 rsync-совместимый delta matcher: компилируется, вызовов нет (rsync-протокола нет)
 │   │   ├── diff.rs           # ❌ сравнение чанк-мап (не реализован)
 │   │   └── patch.rs          # ✅ resumability (find_received_chunks, checkpoint)
 │   │
 │   ├── compat/               # 🔶 rsync protocol compat (частично)
 │   │   ├── mod.rs            # ✅ корень модуля
 │   │   ├── negotiate.rs      # ✅ авто-определение протокола (prsync/rsync) + SSH fallback
-│   │   ├── metadata.rs       # ✅ ACL/xattr/device/symlink preservation
+│   │   ├── metadata.rs       # 🔶 local-side preservation: ACL/xattr/symlink/timestamps/chown; mknod есть, но устройств в дереве не бывает
 │   │   ├── protocol.rs       # ❌ rsync protocol 30-33 (не реализован)
 │   │   ├── checksum_neg.rs   # ❌ согласование чексумм (не реализован)
 │   │   └── compress_neg.rs   # ❌ согласование сжатия (не реализован)
@@ -494,9 +512,14 @@ impl Pipeline {
 
 > **Альтернатива:** `st3` (github.com/asynchronics/st3) — lock-free bounded work-stealing queue (FIFO/LIFO). Быстрее Chase-Lev deque (crossbeam-deque) для bounded pipeline, без аллокаций в горячем пути. Использовать вместо crossbeam-deque если бенчмарк покажет улучшение. `crossbeam-channel` остаётся для межпоточной сигнализации.
 
-### Шаг 11: io_uring File I/O ✅
+### Шаг 11: io_uring File I/O 🔶
 
 **File:** `src/io/uring.rs` (создан), `src/io/prealloc.rs` (создан)
+
+> **Статус 2026-12-08:** `prealloc` работает (fallocate/ftruncate). `UringFile`
+> реализован и покрыт unit-тестами, но **ни один путь передачи его не вызывает**
+> (единственные упоминания — сам модуль). Реальный I/O: `read_at`/`pwrite` + mmap.
+> io_uring — отключённая возможность, а не ускорение.
 
 ```rust
 /// Positional file I/O with io_uring acceleration (POSIX fallback).
@@ -661,6 +684,11 @@ pub fn send_file_parallel(
 - Добавлен `walk_parallel()` через rayon
 - `walk_recursive()` — внутренняя рекурсивная имплементация
 - Добавлены `exclude()`/`include()` методы для glob-фильтрации
+- **Проверено 2026-12-08:** walker эмитит только regular files и symlinks —
+  пустые каталоги на приёмник не доезжают (каталог создаётся лишь как родитель
+  переданного файла), `-D`/устройства не перечисляются вовсе; фрейм
+  `Frame::DirEntry` (тег `0x0E`) закодирован/декодирован, но **не отправляется** —
+  это штатный транспорт для починки пустых каталогов
 
 ```rust
 /// Parallel directory tree walker
@@ -725,9 +753,14 @@ pub struct ChunkHash {
 5. Receiver: positionally writes each chunk
 6. Receiver → Sender: `Complete { status }`
 
-### Шаг 19: Warm Start (Persistent Index) ✅
+### Шаг 19: Warm Start (Persistent Index) 🔶
 
 **File:** `src/scan/index.rs`
+
+> **Статус 2026-12-08:** module compiles + unit-тесты (roundtrip/stale/prune),
+> но **ни scan, ни transfer не читают и не пишут индекс** — тёплого старта в
+> рабочем пути нет. Быстрый пропуск неизменённых файлов делает mtime+size
+> сравнение, а не индекс чанков.
 
 ⚠️ **Отличия от плана:**
 - Формат: версия 2, с наносекундной точностью mtime (секунды + наносекунды)
@@ -921,9 +954,16 @@ impl RsyncProtocol {
 - 3 новых теста: identity со scalar на различных размерах (включая границы 16/32/64), случайные данные, `from_window` через SIMD
 - Используем `_mm_sad_epu8` / `_mm256_sad_epu8` для ускорения сложений
 
-### Шаг 26: Compat Delta Matching Engine ✅
+### Шаг 26: Compat Delta Matching Engine 🔶
 
 **File:** `src/delta/matcher.rs` (существует только offset-based matcher, rsync-совместимый не реализован)
+
+> **Статус 2026-12-08:** `delta::matcher::DeltaMatcher` вызывается из
+> `pipeline::sync_file` (локальный путь). `delta::rsync_matcher`
+> (роллинг-чексумма + strong hash) компилируется и имеет тесты, но
+> **ниоткуда не вызывается**: rsync-протокола (Шаг 24) нет, поэтому
+> compat-дельта физически недостижима. Блок кода ниже — описание
+> `rsync_matcher`, а не рабочего пути.
 
 ```rust
 /// Rsync-compatible delta: matching engine
@@ -976,13 +1016,22 @@ pub struct FilterEngine { ... }
 
 **Статус:** ✅ Все 3 компонента реализованы и протестированы.
 
-### Шаг 29: ACL/xattr/Device Files Compatibility ✅
+### Шаг 29: ACL/xattr/Device Files Compatibility 🔶
 
 **File:** `src/compat/metadata.rs` (создан)
 
+> **Статус 2026-12-08 (проверено loopback- прогонами):** xattrs доезжают до
+> приёмника (`user.*` observed на destination), POSIX ACL едут теми же
+> `system.posix_acl_*` xattrs, symlinks/hardlinks/timestamps/mode — воспроизведены.
+> `setfacl` на source в этом окружении не применился → ACL end-to-end не
+> верифицированы (не заявлять как проверенное). `mknod` в коде есть, но
+> устройств walker не отдаёт → `-D` инертен. `chown` достижим **только** на
+> локальном пути: uid/gid нет ни в `FileInfo`, ни во фреймах, поэтому
+> `-o`/`-g` поверх сети не работают.
+
 **Статус:** ✅ Реализован `MetadataPreserver` + `FileMetadata`:
 - `MetadataPreserver::from_args()` / `all()` / `none()` — конфигурация флагов
-- `collect(path)` —读取 ACL, xattr, device numbers, symlink target, stat
+- `collect(path)` — читает ACL, xattr, device numbers, symlink target, stat
 - `apply(path, md)` — применение метаданных (best-effort per-operation)
 - ACL через `system.posix_acl_{access,default}` xattrs (Linux)
 - xattr через крейт `xattr` (Linux, macOS, BSD)
@@ -1016,7 +1065,11 @@ pub struct FilterEngine { ... }
 пропускают фазу записи и возвращают статистику «что было бы передано».
 Вывод: `DRY RUN — would transfer N chunks (M bytes)`.
 
-### Шаг 32: Бенчмарки CI ✅
+### Шаг 32: Бенчмарки CI 🔶
+
+> **Статус 2026-12-08:** сами бенчмарки созданы (таблица ниже + `--bench-suite`),
+> но **CI нет** (Шаг 34 ❌, `.github/` отсутствует): «в CI» ничего не гоняется,
+> регрессии никто не ловит автоматически.
 
 Созданы/расширены:
 
@@ -1046,6 +1099,38 @@ pub struct FilterEngine { ... }
 - cargo clippy --all-features
 - cargo fmt --check
 ```
+
+---
+
+## Состояние на 2026-12-08: реализовано, но не подключено
+
+Сводка по итогам аудита (`doc/AUDIT-2026-12-08.md`) и эмпирической проверки
+двухпроходным loopback- прогоном. Всё перечисленное компилируется и имеет
+тесты, но не участвует в переносе файлов:
+
+| Что | Файл | Причина/доказательство |
+|-----|------|------------------------|
+| io_uring | `src/io/uring.rs` | `UringFile` не вызывается из transfer/* |
+| Warm start индекс | `src/scan/index.rs` | нет вызовов из scan/transfer |
+| Параллельный пайплайн | `pipeline::sync_file_parallel` (+ `ParallelChunker`) | 0 вызовов; рабочий путь — `sync_file` |
+| Rsync-дельта матчер | `src/delta/rsync_matcher.rs` | 0 вызовов; rsync-протокола (Шаг 24) нет |
+| `Frame::DirEntry` (0x0E) | `src/transfer/proto/frame.rs` | encode/decode есть, отправки нет → пустые каталоги теряются |
+| Owner/group поверх сети | — | в `FileInfo`/фреймах нет uid/gid; `chown` только в локальном `MetadataPreserver` |
+| Device nodes (`-D`) | `src/compat/metadata.rs::mknod` | walker не перечисляет устройства |
+| Мёртвые флаги CLI | `--threads`, `--par-streams`, `--batch-buf`, `--checksum-skip` | значения никем не читаются; `--block-size` перебивается нециацией |
+
+Отдельный, самый крупный разрыв: **pull-режим неработоспособен**.
+`resolve_receiver_transport` — passthrough на sender-логику подключения, а в
+`src/daemon.rs` нет ни одного `send_*`; эксперимент `timeout 25 prsync -av
+prsync://127.0.0.1:18733/dest ./pulled` → rc=124, 0 файлов. Починка = sender
+на стороне daemon'а (обмен ролями после Hello) + нормальный receive-транспорт
+на клиенте.
+
+Что **работает и проверено**: local-sync, push (TCP/TLS/QUIC/SSH/stdio),
+`--delete` во всех трёх режимах, resume через checkpoint, xattr/symlink/
+hardlink/mtime/mode поверх wire, второй проход = `0 changed / 0 chunks`,
+`diff -r --no-dereference` чистый, `cargo test` 235/235,
+`cargo clippy --all-targets -- -D warnings` чисто.
 
 ---
 
