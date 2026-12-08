@@ -224,6 +224,33 @@ pub(crate) fn apply_mtime(path: &Path, mtime_secs: u64) {
     }
 }
 
+/// Applies the manifest's permission bits to a file whose content was
+/// just written.  A freshly created file carries the process umask, not
+/// the source's mode; a rewritten one keeps the old mode even when the
+/// source permissions changed.
+///
+/// `mode` 0 means the sender did not report permissions (legacy) — the
+/// file is then left untouched.
+pub(crate) fn apply_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perm = mode & 0o7777;
+        if perm != 0 {
+            if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(perm)) {
+                eprintln!(
+                    "prsync: warning: failed to set mode on {}: {e}",
+                    path.display()
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
+
 /// Receive a file given a pre-decoded manifest.
 ///
 /// When `batch_mode` is `true`, the initial ChunkRequest (or early
@@ -315,8 +342,9 @@ pub fn receive_file_from_manifest(
             } // else: batch mode — Complete was already in BatchFileResponse
 
             // Inline data was just written, which stamped the file with the
-            // current time — restore the source mtime.
+            // current time — restore the source mtime and mode.
             apply_mtime(&full_dest, manifest.mtime);
+            apply_mode(&full_dest, manifest.mode);
 
             return Ok(SyncStats {
                 total_chunks: manifest.chunks.len(),
@@ -601,6 +629,7 @@ pub fn receive_file_from_manifest(
     // syncs can skip it via mtime+size comparison.  The chunks above
     // rewrote the file, so its timestamp is the current time.
     apply_mtime(&full_dest, manifest.mtime);
+    apply_mode(&full_dest, manifest.mode);
 
     // Send Complete
     let complete = Frame::Complete { status: 0 };
@@ -902,6 +931,7 @@ pub fn receive_file_parallel(
     // Preserve source mtime on the destination file; the parallel receive
     // above rewrote it, so its timestamp is the current time.
     apply_mtime(&full_dest, manifest.mtime);
+    apply_mode(&full_dest, manifest.mode);
 
     // Send Complete on control stream
     let complete = Frame::Complete { status: 0 };

@@ -267,10 +267,10 @@ prsync/
 └── doc/                    # this file, plans, benchmarks, AUDIT
 ```
 
-**Caveat worth repeating in every design doc:** `src/daemon.rs` contains no
-send path at all, so pull mode (`prsync host:/src ./dst`) cannot complete.
-`src/scan/index.rs` and `src/io/uring.rs` are likewise dead weight until
-wired. See `doc/plan-implementation.md`.
+**Caveat worth repeating in every design doc:** pull mode works — the client
+sends `Hello{capabilities:["native-v1","pull"]}` and `src/daemon.rs` serves
+its root via `handle_prsync_pull`. `src/scan/index.rs` and `src/io/uring.rs`
+are likewise dead weight until wired. See `doc/plan-implementation.md`.
 
 ### Module layout rules
 

@@ -89,9 +89,11 @@ prsync -aAX /path /dest
 prsync -aP /source /dest
 ```
 
-Pull (`prsync user@host:/source/ ./dest/`) is parsed and routed, but the remote
-daemon has no sender — see
-[Project Status](#project-status) before relying on it.
+Pull (`prsync user@host:/source/ ./dest/`) works: the client announces itself
+with the `pull` capability in its `Hello`, and the remote daemon serves its
+own tree back (walk → dirs/metadata → only the chunks you lack). What is
+allowed to leave the machine is decided by the **daemon's** flags
+(`-l`/`-X`/`-H`, `--exclude`), never by the client's.
 
 ### Quick comparison
 
@@ -302,10 +304,12 @@ including mtimes, modes, symlinks and hard links):
 
 Not usable / not wired, regardless of what `--help` implies:
 
-- **Pull** `prsync host:/src ./dst` — **does not work**. The client's
-  receive-side transport resolution is a pass-through to the *sender* connect
-  logic, and `src/daemon.rs` contains no send code at all: the daemon can only
-  receive. A pull attempt hangs until it times out and transfers nothing.
+- **Pull** `prsync host:/src ./dst` — works since 2026-12-08. The client
+  connects and sends `Hello{capabilities:["native-v1","pull"]}`; the daemon
+  serves its root through the same batched DirBatch/TinyBatch/BatchFileList
+  protocol used by push, in reverse. The serve set is governed by the
+  **daemon's** flags (`-l`, `-X`, `-H`, `--exclude`, `--one-file-system`):
+  a bare daemon serves plain files, dirs and empty dirs, no symlinks/hardlinks/xattrs.
 - **`--rsync-compat`** — rsync *argument* parsing that re-dispatches to the
   native engine. No rsync wire protocol, so it cannot talk to a real `rsync`
   binary.

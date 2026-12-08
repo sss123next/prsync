@@ -1615,341 +1615,104 @@ fn run_sender(args: &Args) -> ExitCode {
 // ── Receiver mode (pull from remote) ────────────────────────────
 
 /// Run receiver: pull remote source to local dest.
+///
+/// The client connects, optionally negotiates, then sends a `Hello`
+/// carrying the `"pull"` capability; the remote daemon answers by
+/// serving its own tree (walk → DirEntry/DirBatch/TinyBatch/
+/// BatchFileList → chunks → EndOfTree).  The receive loop itself is
+/// the daemon's push-receiver loop (`daemon::handle_prsync_files`),
+/// jailed to the local destination.
 fn run_receiver(args: &Args) -> ExitCode {
     let target = match args.parsed_source() {
         Some(t) => t,
         None => {
-            eprintln!("prsync: invalid remote source: {}", args.source());
+            eprintln!("prsync: pull mode requires a remote source");
             return ExitCode::FAILURE;
         }
     };
+    let local_dest = args.effective_dest_path();
+    if !local_dest.exists() {
+        if let Err(e) = std::fs::create_dir_all(&local_dest) {
+            eprintln!(
+                "prsync: cannot create destination {}: {e}",
+                local_dest.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    if !local_dest.is_dir() {
+        eprintln!(
+            "prsync: destination is not a directory: {}",
+            local_dest.display()
+        );
+        return ExitCode::FAILURE;
+    }
 
-    let local_dest = PathBuf::from(args.dest());
-
-    // Resolve transport with SSH orchestration or direct native
     let (mut transport, _orch) = match resolve_receiver_transport(&target, args) {
-        Ok((t, o)) => (t, o),
+        Ok(pair) => pair,
         Err(e) => {
             eprintln!("prsync: {e:#}");
             return ExitCode::FAILURE;
         }
     };
-
-    // ── Read first frame: could be Negotiate or Hello ──────────
-    let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
-
-    let first_buf = match read_frame(&mut *transport) {
-        Ok(buf) => buf,
-        Err(e) => {
-            eprintln!("prsync: failed to read first frame: {e:#}");
-            transport.close().ok();
-            return ExitCode::FAILURE;
-        }
-    };
-    let first_frame = match prsync::transfer::proto::codec::decode_frame(&first_buf) {
-        Ok((f, _)) => f,
-        Err(e) => {
-            eprintln!("prsync: failed to decode first frame: {e:#}");
-            transport.close().ok();
-            return ExitCode::FAILURE;
-        }
-    };
-
-    match &first_frame {
-        prsync::transfer::proto::frame::Frame::Negotiate { .. } => {
-            // Peer wants negotiation
-            let peer_addr = format!("{}:{}", target.host, target.port);
-            match prsync::transfer::negotiate::negotiate_respond(&mut *transport, args, &peer_addr)
-            {
-                Ok(settings) => {
-                    if args.verbose {
-                        eprintln!(
-                            "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
-                            settings.parallel,
-                            settings.compress,
-                            settings.compress_algo,
-                            settings.compress_level,
-                            settings.hash_algo,
-                            settings.chunk_target,
-                        );
-                    }
-                    negotiated = Some(settings);
-                }
-                Err(e) => {
-                    eprintln!("prsync: negotiation failed (using defaults): {e:#}");
-                }
-            }
-
-            // After negotiation, expect Hello
-            let hello_buf = match read_frame(&mut *transport) {
-                Ok(buf) => buf,
-                Err(e) => {
-                    eprintln!("prsync: failed to read Hello after negotiate: {e:#}");
-                    transport.close().ok();
-                    return ExitCode::FAILURE;
-                }
-            };
-            let hello_frame = match prsync::transfer::proto::codec::decode_frame(&hello_buf) {
-                Ok((f, _)) => f,
-                Err(e) => {
-                    eprintln!("prsync: failed to decode Hello frame: {e:#}");
-                    transport.close().ok();
-                    return ExitCode::FAILURE;
-                }
-            };
-            if args.verbose {
-                eprintln!(
-                    "prsync: peer {} v{}",
-                    hello_frame.name(),
-                    match &hello_frame {
-                        prsync::transfer::proto::frame::Frame::Hello { version, .. } => *version,
-                        _ => 0,
-                    }
-                );
-            }
-        }
-        prsync::transfer::proto::frame::Frame::Hello { version, .. } => {
-            if args.verbose {
-                eprintln!("prsync: peer Hello v{} (no negotiation)", version);
-            }
-        }
-        other => {
-            eprintln!("prsync: expected Hello or Negotiate, got: {other}");
-            transport.close().ok();
-            return ExitCode::FAILURE;
-        }
-    }
-
-    // Resolve effective settings: negotiated overrides explicit args
-    let effective_compress = negotiated
-        .as_ref()
-        .map(|s| s.compress)
-        .unwrap_or_else(|| args.effective_compress());
-
-    let effective_algo = negotiated
-        .as_ref()
-        .and_then(|s| prsync::compress::CompressionAlgo::from_name(&s.compress_algo))
-        .unwrap_or_else(|| {
-            prsync::compress::CompressionAlgo::from_name(&args.compress_choice)
-                .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
-        });
-
-    let effective_level = negotiated
-        .as_ref()
-        .map(|s| s.compress_level)
-        .unwrap_or(args.compress_level);
-
-    let _effective_chunk = negotiated.as_ref().map(|s| s.chunk_target).unwrap_or(0u64);
-
-    // Create parent directory
-    if let Some(parent) = local_dest.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-
-    let mut total_stats = prsync::transfer::pipeline::SyncStats::default();
-    let mut file_count = 0usize;
-
-    // Track received paths for --delete (relative to local_dest)
-    let mut received_paths: std::collections::HashSet<std::path::PathBuf> =
-        std::collections::HashSet::new();
-
-    // Receive files until EndOfTree; `None` means the connection closed.
-    while let Some(frame_buf) = read_frame_optional(&mut *transport) {
-        let frame = match prsync::transfer::proto::codec::decode_frame(&frame_buf) {
-            Ok((f, _)) => f,
-            Err(e) => {
-                eprintln!("prsync: failed to decode frame: {e:#}");
-                break;
-            }
-        };
-
-        match frame {
-            prsync::transfer::proto::frame::Frame::EndOfTree => {
-                if args.verbose {
-                    eprintln!("prsync: end of tree");
-                }
-                break;
-            }
-            prsync::transfer::proto::frame::Frame::FileManifest(info) => {
-                file_count += 1;
-
-                let dest_path = if info.path.starts_with('/') {
-                    // Absolute path in manifest — always re-rooted under the
-                    // destination, whatever the target string looked like.
-                    let rel = info.path.trim_start_matches('/');
-                    local_dest.join(rel)
-                } else {
-                    local_dest.join(&info.path)
-                };
-
-                // Track received path for --delete
-                received_paths.insert(info.path.trim_start_matches('/').into());
-
-                if args.verbose {
-                    eprintln!(
-                        "prsync: receiving {} ({} chunks, {})",
-                        info.path,
-                        info.chunks.len(),
-                        bytes_human(info.size),
-                    );
-                }
-
-                let prog = FileProgress::start(
-                    args.progress,
-                    &info.path,
-                    info.size,
-                    file_count,
-                    0, // total files unknown until EndOfTree
-                    args.human_readable,
-                );
-
-                match prsync::transfer::receiver::receive_file_from_manifest(
-                    &mut *transport,
-                    &dest_path,
-                    &info,
-                    effective_compress,
-                    effective_algo,
-                    effective_level,
-                    prog.as_ref(),
-                    false,
-                ) {
-                    Ok(stats) => {
-                        total_stats.total_chunks += stats.total_chunks;
-                        total_stats.missing_chunks += stats.missing_chunks;
-                        total_stats.bytes_sent += stats.bytes_sent;
-                        total_stats.total_bytes += stats.total_bytes;
-                    }
-                    Err(e) => {
-                        eprintln!("prsync: error receiving {}: {e:#}", info.path);
-                        // Send Cancel to inform the peer that transfer is aborted
-                        let cancel = prsync::transfer::proto::frame::Frame::Cancel {
-                            reason: format!("receive error: {e:#}"),
-                        };
-                        if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
-                            let _ = transport.write_all(&encoded);
-                        }
-                        transport.close().ok();
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
-            prsync::transfer::proto::frame::Frame::HardLink { path, link_target } => {
-                file_count += 1;
-
-                // Track for --delete (relative path)
-                received_paths.insert(path.trim_start_matches('/').into());
-
-                let dest_path = if path.starts_with('/') {
-                    let rel = path.trim_start_matches('/');
-                    local_dest.join(rel)
-                } else {
-                    local_dest.join(&path)
-                };
-
-                // Resolve the target path (also relative to dest root)
-                let target_path = if link_target.starts_with('/') {
-                    let rel = link_target.trim_start_matches('/');
-                    local_dest.join(rel)
-                } else {
-                    local_dest.join(&link_target)
-                };
-
-                // Create parent directories
-                if let Some(parent) = dest_path.parent() {
-                    std::fs::create_dir_all(parent).ok();
-                }
-
-                match std::fs::hard_link(&target_path, &dest_path) {
-                    Ok(()) => {
-                        if args.verbose || args.itemize_changes {
-                            eprintln!(
-                                "  hardlink  {} <- {}",
-                                dest_path.display(),
-                                target_path.display()
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "prsync: error hard-linking {} -> {}: {e}",
-                            target_path.display(),
-                            dest_path.display()
-                        );
-                    }
-                }
-            }
-            prsync::transfer::proto::frame::Frame::Symlink { path, target } => {
-                file_count += 1;
-
-                let dest_path = if path.starts_with('/') {
-                    let rel = path.trim_start_matches('/');
-                    local_dest.join(rel)
-                } else {
-                    local_dest.join(&path)
-                };
-
-                // Track for --delete
-                received_paths.insert(path.trim_start_matches('/').into());
-
-                // Create parent directories
-                if let Some(parent) = dest_path.parent() {
-                    std::fs::create_dir_all(parent).ok();
-                }
-
-                // Remove existing file/symlink if present
-                if dest_path.exists() || dest_path.is_symlink() {
-                    std::fs::remove_file(&dest_path).ok();
-                }
-
-                match std::os::unix::fs::symlink(&target, &dest_path) {
-                    Ok(()) => {
-                        if args.verbose || args.itemize_changes {
-                            eprintln!("  symlink   {} -> {}", dest_path.display(), target);
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "prsync: error creating symlink {} -> {}: {e}",
-                            dest_path.display(),
-                            target
-                        );
-                    }
-                }
-            }
-            prsync::transfer::proto::frame::Frame::Cancel { reason } => {
-                eprintln!("prsync: transfer cancelled by peer: {reason}");
-                break;
-            }
-            other => {
-                if args.verbose {
-                    eprintln!("prsync: unexpected frame: {other}");
-                }
-            }
-        }
-    }
-
-    // --delete: remove extraneous files from destination
-    if args.delete && !args.dry_run && !received_paths.is_empty() && local_dest.exists() {
-        let deleted = delete_extraneous(&local_dest, &received_paths, args.verbose);
-        if args.verbose && deleted > 0 {
-            eprintln!(
-                "prsync: deleted {deleted} extraneous files from {}",
-                local_dest.display()
-            );
-        }
-    }
-
-    if args.verbose || args.stats {
+    if args.verbose {
         eprintln!(
-            "prsync: received {} chunks, {} missing, {} transferred",
-            total_stats.total_chunks,
-            total_stats.missing_chunks,
-            bytes_human(total_stats.bytes_sent),
+            "prsync: pulling {} → {}",
+            args.source(),
+            local_dest.display()
         );
     }
 
+    // Handshake mirrors the push client: optional negotiation, then a
+    // Hello whose `"pull"` capability asks the remote to serve its
+    // tree to us instead of receiving one.
+    let negotiated = if args.parallel == 0 && !args.ssh {
+        let connect_addr = format!("{}:{}", target.host, target.port);
+        match prsync::transfer::negotiate::negotiate_initiate(&mut *transport, args, &connect_addr)
+        {
+            Ok(settings) => Some(settings),
+            Err(e) => {
+                eprintln!("prsync: negotiation failed (using defaults): {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let hello = prsync::transfer::proto::frame::Frame::Hello {
+        version: 1,
+        capabilities: vec!["native-v1".to_string(), "pull".to_string()],
+    };
+    let hello_encoded = match prsync::transfer::proto::codec::encode_frame(&hello) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("prsync: failed to encode hello: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = transport
+        .write_all(&hello_encoded)
+        .and_then(|_| transport.flush())
+    {
+        eprintln!(
+            "prsync: connection to {} failed: {e}",
+            transport.peer_ident()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    // The remote now streams its tree; receiving it is the same frame
+    // loop the daemon uses when it is the passive side of a push.
+    let result = prsync::daemon::handle_prsync_files(&mut *transport, args, negotiated.as_ref());
     transport.close().ok();
-    ExitCode::SUCCESS
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("prsync: pull failed: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 // ── Helpers ─────────────────────────────────────────────────────
@@ -1999,20 +1762,6 @@ fn maybe_print_stats(
             verb,
         );
     }
-}
-
-/// Read a complete frame from a transport (4-byte length prefix + payload).
-fn read_frame(
-    transport: &mut dyn prsync::transfer::transport::Transport,
-) -> anyhow::Result<Vec<u8>> {
-    prsync::transfer::proto::codec::read_frame(transport)
-}
-
-/// Read a frame, returning `None` on connection close (EOF).
-fn read_frame_optional(
-    transport: &mut dyn prsync::transfer::transport::Transport,
-) -> Option<Vec<u8>> {
-    read_frame(transport).ok()
 }
 
 /// Format bytes in human-readable form.

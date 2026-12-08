@@ -340,11 +340,13 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
         );
     }
 
-    // Process native prsync protocol with negotiated settings.
-    // Note: we do NOT send a Hello response back — the receiver (push)
-    // path never reads it, and the receiver (pull) path gets its initial
-    // Hello from the first frame read in run_receiver directly.
-    // Sending an unsolicited Hello response would confuse the sender.
+    // No Hello response is ever sent: the push receiver never reads one,
+    // and the direction of a session is carried by the client's Hello
+    // itself — a peer advertising the "pull" capability wants this
+    // connection flipped around, so we serve our own root as a source.
+    if capabilities.iter().any(|cap| cap == "pull") {
+        return handle_prsync_pull(transport, args, negotiated.as_ref());
+    }
     handle_prsync_files(transport, args, negotiated.as_ref())
 }
 
@@ -404,8 +406,18 @@ fn handle_rsync_connection(
     Ok(())
 }
 
-/// Process files after prsync native handshake.
-fn handle_prsync_files(
+/// Receive a pushed tree after the native handshake.
+///
+/// Runs the receiver-side frame loop (dirs, files, batches, links) until
+/// `EndOfTree`, then flushes deferred directory metadata and applies
+/// `--delete`.  The pull client reuses this exact machinery — its roles
+/// are the daemon's mirrored, so one implementation speaks both sides.
+///
+/// # Errors
+///
+/// Transport, decode, or filesystem failures that leave the stream
+/// unsynchronised.
+pub fn handle_prsync_files(
     transport: &mut dyn Transport,
     args: &Args,
     negotiated: Option<&crate::transfer::negotiate::NegotiatedSettings>,
@@ -512,6 +524,441 @@ fn handle_prsync_files(
             );
         }
     }
+    if session.args.stats {
+        eprintln!("prsync: received {} files", session.file_count);
+    }
+    Ok(())
+}
+
+/// A regular file the pull sender will stream in phase 2.
+struct PullMeta {
+    entry_path: std::path::PathBuf,
+    manifest_path: String,
+    size: u64,
+    mtime: u64,
+    mode: u32,
+}
+
+/// Pull sender — serve the daemon's root as a source tree.
+///
+/// Speaks the push client's phase sequence with the roles flipped:
+/// `DirEntry`/`Symlink` listing → `DirBatch` (the client answers with a
+/// change vector, so files it already has cost a stat and nothing
+/// else) → `TinyBatch` → `BatchFileList` + chunk streams → deferred
+/// `HardLink`s → `EndOfTree`.  Which metadata travels is decided by the
+/// **daemon's** flags (`-l`/`-X`/`-H`…), not the client's: the operator
+/// decides what leaves the machine.
+///
+/// # Errors
+///
+/// Transport, decode, or filesystem failures that leave the stream
+/// unsynchronised.
+pub fn handle_prsync_pull(
+    transport: &mut dyn Transport,
+    args: &Args,
+    negotiated: Option<&crate::transfer::negotiate::NegotiatedSettings>,
+) -> Result<()> {
+    let root = args.effective_dest_path();
+    if !root.is_dir() {
+        let msg = format!("pull source {} is not a directory", root.display());
+        send_error_frame(transport, 2, &msg)?;
+        anyhow::bail!("{msg}");
+    }
+
+    let effective_compress = negotiated.map_or(args.compress, |s| s.compress);
+    let effective_algo = negotiated
+        .and_then(|s| crate::compress::CompressionAlgo::from_name(&s.compress_algo))
+        .unwrap_or_else(|| {
+            crate::compress::CompressionAlgo::from_name(&args.compress_choice)
+                .unwrap_or(crate::compress::CompressionAlgo::Lz4)
+        });
+    let effective_level = negotiated.map_or(args.compress_level, |s| s.compress_level);
+    let effective_chunk = negotiated.map_or(0, |s| s.chunk_target); // 0 = per-file sizing
+
+    let mut walker = crate::scan::walker::Walker::new();
+    for pat in &args.exclude {
+        walker.exclude(pat);
+    }
+    for pat in &args.include {
+        walker.include(pat);
+    }
+    walker.set_max_depth(usize::MAX);
+    if args.one_file_system {
+        walker.set_one_file_system(true);
+    }
+    let entries = walker.walk(&root);
+    if args.verbose {
+        eprintln!(
+            "prsync: pull: serving {} — {} entries",
+            root.display(),
+            entries.len()
+        );
+    }
+
+    // ── Phase 1: listing frames + metadata collection ───────────
+    use std::collections::HashMap;
+    let mut hard_link_map: HashMap<(u64, u64), String> = HashMap::new();
+    // Hard links name already-transferred files, so their frames wait
+    // for phase 2 to have landed every content file.
+    let mut deferred_hardlinks: Vec<Vec<u8>> = Vec::new();
+    let mut file_metas: Vec<PullMeta> = Vec::new();
+    let mut tiny_files: Vec<TinyEntry> = Vec::new();
+
+    for entry in &entries {
+        let manifest_path = entry.relative_path.to_string_lossy().into_owned();
+
+        if entry.is_dir {
+            let mtime = entry
+                .modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            write_frame(
+                transport,
+                &Frame::DirEntry {
+                    path: manifest_path.clone(),
+                    mode: entry.mode,
+                    mtime,
+                },
+            )?;
+            if args.verbose || args.itemize_changes {
+                eprintln!("  dir     {manifest_path}");
+            }
+            continue;
+        }
+
+        if entry.is_symlink {
+            if args.should_preserve_links() {
+                let link_target = match std::fs::read_link(&entry.path) {
+                    Ok(t) => t.to_string_lossy().into_owned(),
+                    Err(e) => {
+                        eprintln!(
+                            "prsync: pull: error reading symlink {}: {e}",
+                            entry.path.display()
+                        );
+                        continue;
+                    }
+                };
+                write_frame(
+                    transport,
+                    &Frame::Symlink {
+                        path: manifest_path.clone(),
+                        target: link_target,
+                    },
+                )?;
+                if args.verbose || args.itemize_changes {
+                    eprintln!("  symlink   {manifest_path}");
+                }
+            }
+            continue;
+        }
+
+        let ino_key = (entry.dev, entry.ino);
+        if args.hard_links && entry.nlink > 1 {
+            if let Some(first_path) = hard_link_map.get(&ino_key) {
+                deferred_hardlinks.push(encode_frame(&Frame::HardLink {
+                    path: manifest_path.clone(),
+                    link_target: first_path.clone(),
+                })?);
+                if args.verbose || args.itemize_changes {
+                    eprintln!("  hardlink  {manifest_path} -> {first_path}");
+                }
+                continue;
+            }
+            hard_link_map.insert(ino_key, manifest_path.clone());
+        }
+
+        let carries_xattrs = (args.xattrs || args.acls)
+            && xattr::list(&entry.path).is_ok_and(|mut names| names.next().is_some());
+        if !carries_xattrs
+            && entry.size > 0
+            && entry.size <= crate::transfer::proto::frame::TINY_THRESHOLD
+        {
+            let data = match std::fs::read(&entry.path) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!(
+                        "prsync: pull: error reading tiny file {}: {e}",
+                        entry.path.display()
+                    );
+                    continue;
+                }
+            };
+            let mtime = entry
+                .modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            tiny_files.push(TinyEntry {
+                path: manifest_path,
+                mode: entry.mode,
+                mtime,
+                data,
+            });
+            continue;
+        }
+
+        let mtime = entry
+            .modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        file_metas.push(PullMeta {
+            entry_path: entry.path.clone(),
+            manifest_path,
+            size: entry.size,
+            mtime,
+            mode: entry.mode,
+        });
+    }
+
+    // ── Phase 1b: DirBatch — the client picks what it still needs ──
+    let listed: Vec<DirBatchEntry> = tiny_files
+        .iter()
+        .map(|te| DirBatchEntry {
+            path: te.path.clone(),
+            size: te.data.len() as u64,
+            mtime: te.mtime,
+            mode: te.mode,
+        })
+        .chain(file_metas.iter().map(|fm| DirBatchEntry {
+            path: fm.manifest_path.clone(),
+            size: fm.size,
+            mtime: fm.mtime,
+            mode: fm.mode,
+        }))
+        .collect();
+
+    if !listed.is_empty() {
+        write_frame(
+            transport,
+            &Frame::DirBatch {
+                entries: listed.clone(),
+            },
+        )?;
+        let resp_buf = read_frame(transport)?;
+        let (resp_frame, _) = decode_frame(&resp_buf)?;
+        let changed = match resp_frame {
+            Frame::DirBatchResponse { changed } => changed,
+            other => anyhow::bail!("expected DirBatchResponse, got: {other}"),
+        };
+        if changed.len() != listed.len() {
+            anyhow::bail!(
+                "DirBatchResponse length mismatch: {} vs {} listed",
+                changed.len(),
+                listed.len()
+            );
+        }
+        if args.verbose {
+            let n_changed = changed.iter().filter(|&&c| c).count();
+            eprintln!("prsync: pull: {} listed, {n_changed} to send", listed.len());
+        }
+        let tiny_count = tiny_files.len();
+        let (changed_tiny, changed_meta) = changed.split_at(tiny_count);
+        tiny_files = tiny_files
+            .into_iter()
+            .zip(changed_tiny)
+            .filter(|(_, needs)| **needs)
+            .map(|(e, _)| e)
+            .collect();
+        file_metas = file_metas
+            .into_iter()
+            .zip(changed_meta)
+            .filter(|(_, needs)| **needs)
+            .map(|(e, _)| e)
+            .collect();
+    }
+
+    // ── Phase 1c: TinyBatch, split to stay under the frame limit ──
+    if !tiny_files.is_empty() {
+        let max_tiny_payload = crate::transfer::proto::codec::MAX_FRAME_SIZE as usize - 4096;
+        let mut offset = 0;
+        while offset < tiny_files.len() {
+            let mut sub_entries: Vec<TinyEntry> = Vec::new();
+            let mut estimated_size: usize = 0;
+            for entry in tiny_files[offset..].iter() {
+                let entry_size = entry.path.len() + 20 + entry.data.len();
+                if estimated_size + entry_size + 5 > max_tiny_payload {
+                    break;
+                }
+                estimated_size += entry_size;
+                sub_entries.push(entry.clone());
+            }
+            if sub_entries.is_empty() {
+                sub_entries.push(tiny_files[offset].clone());
+            }
+            let sub_count = sub_entries.len();
+            write_frame(transport, &Frame::TinyBatch { files: sub_entries })?;
+            offset += sub_count;
+        }
+        tiny_files.clear();
+    }
+
+    // ── Phase 2: batched manifests + chunk streams ──────────────
+    let batch_files_limit = args.batch_files;
+    let batch_memory_limit = (args.batch_memory_mb as u64) * 1024 * 1024;
+    let max_frame_payload = crate::transfer::proto::codec::MAX_FRAME_SIZE as u64;
+    let batch_payload_limit = batch_memory_limit.min(max_frame_payload.saturating_sub(4096));
+
+    struct BatchEntry {
+        entry_path: std::path::PathBuf,
+        manifest: FileInfo,
+    }
+
+    let mut total_chunks = 0usize;
+    let mut missing_chunks = 0usize;
+    let mut bytes_sent = 0u64;
+    let mut files_sent = 0usize;
+    let mut meta_offset = 0;
+
+    while meta_offset < file_metas.len() {
+        let slice_start = meta_offset;
+        let mut accumulated_manifest_est: u64 = 0;
+        let mut slice_end = meta_offset;
+        for meta in file_metas[meta_offset..].iter() {
+            let chunk_size_est = if effective_chunk > 0 {
+                effective_chunk
+            } else {
+                256 * 1024
+            };
+            let est_chunks = (meta.size / chunk_size_est).max(1);
+            let est_bytes = meta.manifest_path.len() as u64 + 40 + est_chunks * 28;
+            if (slice_end - slice_start) >= batch_files_limit
+                || accumulated_manifest_est + est_bytes > batch_payload_limit
+            {
+                break;
+            }
+            accumulated_manifest_est += est_bytes;
+            slice_end += 1;
+        }
+        if slice_end == slice_start {
+            slice_end = slice_start + 1;
+        }
+
+        let mut batch_entries: Vec<BatchEntry> = Vec::new();
+        for meta in &file_metas[slice_start..slice_end] {
+            let target_size = if effective_chunk > 0 {
+                effective_chunk
+            } else {
+                args.effective_chunk_size(meta.size)
+            };
+            let mut manifest = match crate::transfer::proto::manifest::build_file_manifest(
+                &meta.entry_path,
+                target_size,
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!(
+                        "prsync: pull: error building manifest for {}: {e:#}",
+                        meta.entry_path.display()
+                    );
+                    continue;
+                }
+            };
+            manifest.path = meta.manifest_path.clone();
+            if args.xattrs {
+                crate::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &meta.entry_path);
+            }
+            if args.acls {
+                crate::transfer::proto::manifest::fill_file_acls(&mut manifest, &meta.entry_path);
+            }
+            batch_entries.push(BatchEntry {
+                entry_path: meta.entry_path.clone(),
+                manifest,
+            });
+        }
+
+        meta_offset = slice_end;
+        if batch_entries.is_empty() {
+            continue;
+        }
+
+        let manifests: Vec<_> = batch_entries.iter().map(|e| e.manifest.clone()).collect();
+        write_frame(transport, &Frame::BatchFileList { files: manifests })?;
+
+        let resp_buf = read_frame(transport)?;
+        let (resp_frame, _) = decode_frame(&resp_buf)?;
+        let results = match resp_frame {
+            Frame::BatchFileResponse { results } => results,
+            other => anyhow::bail!("expected BatchFileResponse, got: {other}"),
+        };
+        if results.len() != batch_entries.len() {
+            anyhow::bail!(
+                "BatchFileResponse length mismatch: {} vs {} files",
+                results.len(),
+                batch_entries.len()
+            );
+        }
+
+        for (be, result) in batch_entries.iter().zip(results.iter()) {
+            match result {
+                crate::transfer::proto::frame::BatchEntry::ChunkRequest { chunk_hashes } => {
+                    match crate::transfer::sender::send_chunks(
+                        transport,
+                        &be.entry_path,
+                        &be.manifest,
+                        chunk_hashes,
+                        effective_compress,
+                        effective_algo,
+                        effective_level,
+                        None,
+                    ) {
+                        Ok(sent) => {
+                            bytes_sent += sent;
+                        }
+                        Err(e) => {
+                            let cancel = Frame::Cancel {
+                                reason: format!("chunk error: {e:#}"),
+                            };
+                            send_frame_best_effort(transport, &cancel);
+                            anyhow::bail!(
+                                "pull: error sending chunks for {}: {e:#}",
+                                be.manifest.path
+                            );
+                        }
+                    }
+                    total_chunks += be.manifest.chunks.len();
+                    missing_chunks += chunk_hashes.len();
+                }
+                crate::transfer::proto::frame::BatchEntry::Complete { .. } => {
+                    total_chunks += be.manifest.chunks.len();
+                }
+            }
+            files_sent += 1;
+        }
+
+        // Read the Completes that follow every ChunkRequest (the client
+        // queued them while we were streaming).
+        for (be, result) in batch_entries.iter().zip(results.iter()) {
+            if matches!(
+                result,
+                crate::transfer::proto::frame::BatchEntry::ChunkRequest { .. }
+            ) {
+                if let Err(e) = crate::transfer::sender::read_complete(transport) {
+                    anyhow::bail!(
+                        "pull: error reading Complete for {}: {e:#}",
+                        be.manifest.path
+                    );
+                }
+            }
+        }
+    }
+
+    // ── Phase 3: deferred hard links, then EndOfTree ────────────
+    if !deferred_hardlinks.is_empty() {
+        for encoded in &deferred_hardlinks {
+            transport.write_all(encoded)?;
+        }
+        transport.flush()?;
+    }
+    write_frame(transport, &Frame::EndOfTree)?;
+
+    if args.verbose || args.stats {
+        eprintln!(
+            "prsync: pull served {files_sent} files, {missing_chunks} of {total_chunks} chunks, {} transferred",
+            bytes_human(bytes_sent)
+        );
+    }
     Ok(())
 }
 
@@ -584,6 +1031,24 @@ impl Session<'_> {
             self.received_paths
                 .insert(info.path.trim_start_matches('/').into());
 
+            if args.dry_run {
+                if args.verbose {
+                    eprintln!(
+                        "prsync: would receive {} ({} chunks, {})",
+                        info.path,
+                        info.chunks.len(),
+                        bytes_human(info.size)
+                    );
+                }
+                // Claim-complete: the sender skips the chunk stream and
+                // Phase 3 below never runs for a `None` target, so the
+                // dry run neither reads chunks nor touches disk.
+                targets.push(None);
+                mtime_fix.push(false);
+                results.push(crate::transfer::proto::frame::BatchEntry::Complete { status: 0 });
+                continue;
+            }
+
             // Compute what's needed for this file
             let plan = match crate::transfer::receiver::compute_file_plan(&dest_path, info) {
                 Ok(p) => p,
@@ -655,6 +1120,9 @@ impl Session<'_> {
                 if created_now || mtime_fix[i] {
                     crate::transfer::receiver::apply_mtime(&dest_path, info.mtime);
                 }
+                if created_now {
+                    crate::transfer::receiver::apply_mode(&dest_path, info.mode);
+                }
                 continue;
             }
 
@@ -712,6 +1180,13 @@ impl Session<'_> {
         self.received_paths
             .insert(path.trim_start_matches('/').into());
 
+        if args.dry_run {
+            if args.verbose || args.itemize_changes {
+                eprintln!("  dir     {path}");
+            }
+            return Ok(Flow::Continue);
+        }
+
         if !dest_path.is_dir() {
             if let Err(e) = std::fs::create_dir_all(&dest_path) {
                 eprintln!("prsync: error creating directory {}: {e}", path);
@@ -755,6 +1230,13 @@ impl Session<'_> {
                 changed.push(false);
                 continue;
             };
+
+            // Every path the sender listed must survive `--delete` —
+            // including entries the change vector calls unchanged, which
+            // the sender then never re-sends and no later handler would
+            // record.
+            self.received_paths
+                .insert(entry.path.trim_start_matches('/').into());
 
             let is_changed = match dest_path.metadata() {
                 Ok(meta) => {
@@ -807,6 +1289,13 @@ impl Session<'_> {
             // Track for --delete
             self.received_paths
                 .insert(entry.path.trim_start_matches('/').into());
+
+            if args.dry_run {
+                if args.verbose || args.itemize_changes {
+                    eprintln!("  tiny    {}", entry.path);
+                }
+                continue;
+            }
 
             // Check if file already has matching mtime + size
             if let Ok(meta) = dest_path.metadata() {
@@ -913,6 +1402,25 @@ impl Session<'_> {
         self.received_paths
             .insert(info.path.trim_start_matches('/').into());
 
+        if args.dry_run {
+            if args.verbose {
+                eprintln!(
+                    "prsync: would receive {} ({} chunks, {})",
+                    info.path,
+                    info.chunks.len(),
+                    bytes_human(info.size)
+                );
+            }
+            // Nothing on disk changed, but the sender still expects the
+            // chunk-selection handshake for this manifest; claim-complete
+            // so it skips sending and the stream stays aligned.
+            let complete = Frame::Complete { status: 0 };
+            let encoded = encode_frame(&complete)?;
+            transport.write_all(&encoded)?;
+            transport.flush()?;
+            return Ok(Flow::Continue);
+        }
+
         if args.verbose {
             eprintln!(
                 "prsync: receiving {} ({} chunks, {})",
@@ -975,6 +1483,13 @@ impl Session<'_> {
         self.received_paths
             .insert(path.trim_start_matches('/').into());
 
+        if args.dry_run {
+            if args.verbose || args.itemize_changes {
+                eprintln!("  hardlink  {path} -> {link_target}");
+            }
+            return Ok(Flow::Continue);
+        }
+
         // Create parent directories
         if let Some(parent) = dest_path.parent() {
             std::fs::create_dir_all(parent).ok();
@@ -1017,6 +1532,13 @@ impl Session<'_> {
         self.received_paths
             .insert(path.trim_start_matches('/').into());
 
+        if args.dry_run {
+            if args.verbose || args.itemize_changes {
+                eprintln!("  symlink   {path} -> {target}");
+            }
+            return Ok(Flow::Continue);
+        }
+
         // Create parent directories
         if let Some(parent) = dest_path.parent() {
             std::fs::create_dir_all(parent).ok();
@@ -1050,6 +1572,26 @@ fn send_error_frame(transport: &mut dyn Transport, code: u32, message: &str) -> 
     transport.write_all(&encoded)?;
     transport.flush()?;
     Ok(())
+}
+
+/// Encode and write one frame, then flush it.
+///
+/// The pull sender uses this for the small control frames (listing and
+/// batch headers) that must reach the peer before it reacts.
+fn write_frame(transport: &mut dyn Transport, frame: &Frame) -> Result<()> {
+    let encoded = encode_frame(frame)?;
+    transport.write_all(&encoded)?;
+    transport.flush()?;
+    Ok(())
+}
+
+/// Best-effort frame write used on abort paths, where the primary error
+/// is already being propagated and a failed goodbye must not mask it.
+fn send_frame_best_effort(transport: &mut dyn Transport, frame: &Frame) {
+    if let Ok(encoded) = encode_frame(frame) {
+        let _ = transport.write_all(&encoded);
+        let _ = transport.flush();
+    }
 }
 
 /// Load or generate a self-signed TLS certificate.
@@ -1646,5 +2188,114 @@ mod tests {
         in_bytes.extend_from_slice(&[0x10, 0x00, 0x00, 0x00]);
         let mut t = BufTransport::new(in_bytes);
         handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+    }
+
+    /// Transport over a connected `UnixStream`, for full-duplex loopback
+    /// where both peers must answer each other's frames interactively.
+    struct PipeTransport(std::os::unix::net::UnixStream);
+
+    impl Read for PipeTransport {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Write for PipeTransport {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    impl Transport for PipeTransport {
+        fn peer_ident(&self) -> &str {
+            "pull-loopback"
+        }
+
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pull_hello_capability_serves_whole_tree_to_receiver_client() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+
+        std::fs::create_dir(src.path().join("empty")).unwrap();
+        std::fs::create_dir(src.path().join("sub")).unwrap();
+        std::fs::write(
+            src.path().join("sub/small.txt"),
+            b"pulled through the pipe\n",
+        )
+        .unwrap();
+        std::fs::write(src.path().join("big.bin"), vec![0xa5u8; 64 * 1024]).unwrap();
+        std::fs::set_permissions(
+            src.path().join("big.bin"),
+            std::fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        let mtime: u64 = 1_700_000_000;
+        let times = [
+            libc::timespec {
+                tv_sec: mtime as libc::time_t,
+                tv_nsec: 0,
+            },
+            libc::timespec {
+                tv_sec: mtime as libc::time_t,
+                tv_nsec: 0,
+            },
+        ];
+        for rel in ["empty", "sub", "sub/small.txt", "big.bin"] {
+            let c = std::ffi::CString::new(src.path().join(rel).to_string_lossy().into_owned())
+                .unwrap();
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), 0) },
+                0
+            );
+        }
+
+        let (server_end, client_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut server = PipeTransport(server_end);
+        let mut client = PipeTransport(client_end);
+        let serve_args = daemon_args(src.path());
+        // The daemon serves through the ordinary handshake, so this also
+        // covers the `Hello{capabilities:["pull"]}` routing branch.
+        let serve = std::thread::spawn(move || handle_connection(&mut server, &serve_args));
+
+        client
+            .write_all(
+                &encode_frame(&Frame::Hello {
+                    version: 1,
+                    capabilities: vec!["native-v1".to_string(), "pull".to_string()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        // Positional SOURCE is unused by the receive loop (the remote
+        // streams whatever it likes); clap still requires it.
+        let client_args = Args::parse_from([
+            "prsync",
+            "unused:",
+            &out.path().to_string_lossy(),
+            "--dest",
+            &out.path().to_string_lossy(),
+        ]);
+        handle_prsync_files(&mut client, &client_args, None).unwrap();
+        serve.join().unwrap().unwrap();
+
+        assert!(out.path().join("empty").is_dir());
+        let small = out.path().join("sub/small.txt");
+        assert_eq!(std::fs::read(&small).unwrap(), b"pulled through the pipe\n");
+        let big = out.path().join("big.bin");
+        assert_eq!(std::fs::read(&big).unwrap(), vec![0xa5u8; 64 * 1024]);
+        assert_eq!(unix_mode(&big), 0o640);
+        assert_eq!(unix_mtime(&big), mtime);
+        // Directory metadata survives the deepest-first meta pass.
+        assert_eq!(unix_mtime(&out.path().join("sub")), mtime);
     }
 }

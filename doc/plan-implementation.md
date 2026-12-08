@@ -33,7 +33,7 @@ prsync/
 │
 ├── src/
 │   ├── main.rs               # ✅ точка входа, dispatch (local/push/daemon-клиент); 2146 строк — сверх лимита 1500
-│   ├── daemon.rs             # 🔶 daemon mode (TCP + TLS + rsync-detect): приёмник. Отдавать файлы не умеет → pull не работает
+│   ├── daemon.rs             # ✅ daemon mode (TCP + TLS + rsync-detect): приёмник + pull-сервер (Hello cap «pull»)
 │   ├── lib.rs                # ✅ crate root, реэкспорты
 │   ├── bench.rs              # ✅ --bench-server / --bench-client
 │   ├── net.rs                # ✅ сокет-хелперы
@@ -1119,12 +1119,16 @@ pub struct FilterEngine { ... }
 | Device nodes (`-D`) | `src/compat/metadata.rs::mknod` | walker не перечисляет устройства |
 | Мёртвые флаги CLI | `--threads`, `--par-streams`, `--batch-buf`, `--checksum-skip` | значения никем не читаются; `--block-size` перебивается нециацией |
 
-Отдельный, самый крупный разрыв: **pull-режим неработоспособен**.
-`resolve_receiver_transport` — passthrough на sender-логику подключения, а в
-`src/daemon.rs` нет ни одного `send_*`; эксперимент `timeout 25 prsync -av
-prsync://127.0.0.1:18733/dest ./pulled` → rc=124, 0 файлов. Починка = sender
-на стороне daemon'а (обмен ролями после Hello) + нормальный receive-транспорт
-на клиенте.
+~~Отдельный, самый крупный разрыв: **pull-режим неработоспособен**.~~
+**Исправлено 2026-12-08 (P3).** Направление сигналит клиент capability
+`"pull"` в Hello; демон отвечает `handle_prsync_pull` — обход своего корня,
+`DirEntry`/`Symlink`/`HardLink`/`TinyBatch`/`DirBatch`+`BatchFileList` и чанки
+в обратную сторону, отдача ограничена **демонскими** флагами. Клиент
+(`run_receiver`) после Hello переиспользует приёмный цикл
+`daemon::handle_prsync_files` (он стал `pub`). Попутно починен pre-existing
+баг: chunked-приёмник терял mode (применялся только в tiny-пути) — теперь
+`receiver::apply_mode` после записи контента. Экспериммент с rc=124 выше
+воспроизводится только на старых коммитах.
 
 Что **работает и проверено**: local-sync, push (TCP/TLS/QUIC/SSH/stdio),
 `--delete` во всех трёх режимах, resume через checkpoint, xattr/symlink/
