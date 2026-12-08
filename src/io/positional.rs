@@ -68,7 +68,12 @@ impl PositionalWriter {
         let fd = self.file.as_raw_fd();
         // SAFETY: fd is valid, offset and length are within bounds
         let ret = unsafe {
-            libc::pwrite64(fd, data.as_ptr() as *const libc::c_void, data.len(), offset as i64)
+            libc::pwrite64(
+                fd,
+                data.as_ptr() as *const libc::c_void,
+                data.len(),
+                offset as i64,
+            )
         };
         if ret < 0 || ret as usize != data.len() {
             anyhow::bail!(

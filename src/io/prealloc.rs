@@ -45,8 +45,12 @@ fn fallocate_linux(file: &File, size: u64) -> io::Result<()> {
     } else {
         let err = io::Error::last_os_error();
         // EOPNOTSUPP or ENOSYS — fallocate not supported
-        if err.raw_os_error() == Some(libc::EOPNOTSUPP) || err.raw_os_error() == Some(libc::ENOSYS) {
-            Err(io::Error::new(io::ErrorKind::Unsupported, "fallocate not supported"))
+        if err.raw_os_error() == Some(libc::EOPNOTSUPP) || err.raw_os_error() == Some(libc::ENOSYS)
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fallocate not supported",
+            ))
         } else {
             Err(err)
         }
@@ -75,8 +79,12 @@ pub fn preallocate_keep_size(file: &File, offset: u64, len: u64) -> io::Result<(
         Ok(())
     } else {
         let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EOPNOTSUPP) || err.raw_os_error() == Some(libc::ENOSYS) {
-            Err(io::Error::new(io::ErrorKind::Unsupported, "fallocate not supported"))
+        if err.raw_os_error() == Some(libc::EOPNOTSUPP) || err.raw_os_error() == Some(libc::ENOSYS)
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fallocate not supported",
+            ))
         } else {
             Err(err)
         }
@@ -123,7 +131,11 @@ mod tests {
 
         let mut file = preallocate_file(&path, size).expect("preallocate");
         let metadata = file.metadata().unwrap();
-        assert_eq!(metadata.len(), size, "file size should match preallocated size");
+        assert_eq!(
+            metadata.len(),
+            size,
+            "file size should match preallocated size"
+        );
 
         // Write some data to verify the file is usable
         file.write_all(b"hello").unwrap();

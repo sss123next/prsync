@@ -27,8 +27,11 @@ pub enum CompressionAlgo {
 
 impl CompressionAlgo {
     /// Parse from a string (cli argument).
+    ///
+    /// Named `from_name`, not `from_str`, so it cannot be mistaken for
+    /// [`std::str::FromStr::from_str`], whose signature it does not have.
     #[must_use]
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn from_name(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "zstd" | "zstandard" => Some(Self::Zstd),
             "lz4" => Some(Self::Lz4),
@@ -97,10 +100,19 @@ mod tests {
 
     #[test]
     fn test_compression_algo_from_str() {
-        assert_eq!(CompressionAlgo::from_str("zstd"), Some(CompressionAlgo::Zstd));
-        assert_eq!(CompressionAlgo::from_str("ZSTD"), Some(CompressionAlgo::Zstd));
-        assert_eq!(CompressionAlgo::from_str("lz4"), Some(CompressionAlgo::Lz4));
-        assert_eq!(CompressionAlgo::from_str("unknown"), None);
+        assert_eq!(
+            CompressionAlgo::from_name("zstd"),
+            Some(CompressionAlgo::Zstd)
+        );
+        assert_eq!(
+            CompressionAlgo::from_name("ZSTD"),
+            Some(CompressionAlgo::Zstd)
+        );
+        assert_eq!(
+            CompressionAlgo::from_name("lz4"),
+            Some(CompressionAlgo::Lz4)
+        );
+        assert_eq!(CompressionAlgo::from_name("unknown"), None);
     }
 
     #[test]
@@ -124,8 +136,12 @@ mod tests {
                      Hello, World! This is a test of zstd compression. \
                      Hello, World! This is a test of zstd compression.";
         let compressed = compressor.compress(data);
-        assert!(compressed.len() < data.len(),
-            "compressed {} >= original {}", compressed.len(), data.len());
+        assert!(
+            compressed.len() < data.len(),
+            "compressed {} >= original {}",
+            compressed.len(),
+            data.len()
+        );
         let decompressed = compressor.decompress(&compressed).unwrap();
         assert_eq!(decompressed, data);
     }

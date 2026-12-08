@@ -4,7 +4,7 @@
 //! key algorithms and levels on representative data patterns.
 
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 
@@ -19,7 +19,9 @@ fn random_data(size: u64) -> Vec<u8> {
     let mut data = Vec::with_capacity(size as usize);
     let mut state: u64 = 42;
     for _ in 0..size {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         data.push((state >> 40) as u8);
     }
     data
@@ -34,9 +36,15 @@ fn text_data(size: u64) -> Vec<u8> {
     let mut data = Vec::with_capacity(size as usize);
     let mut state: u64 = 99;
     for _ in 0..size {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let r = (state >> 40) as u8;
-        data.push(if r < 200 { common[(r % 12) as usize] } else { b'e' });
+        data.push(if r < 200 {
+            common[(r % 12) as usize]
+        } else {
+            b'e'
+        });
     }
     data
 }
@@ -50,29 +58,30 @@ struct Combo {
 }
 
 const KEY_COMBOS: &[Combo] = &[
-    Combo { algo: CompressionAlgo::Zstd, level: 3, name: "zstd_l3" },
-    Combo { algo: CompressionAlgo::Lz4,  level: 1, name: "lz4_l1" },
-    Combo { algo: CompressionAlgo::Lz4,  level: 6, name: "lz4_l6" },
+    Combo {
+        algo: CompressionAlgo::Zstd,
+        level: 3,
+        name: "zstd_l3",
+    },
+    Combo {
+        algo: CompressionAlgo::Lz4,
+        level: 1,
+        name: "lz4_l1",
+    },
+    Combo {
+        algo: CompressionAlgo::Lz4,
+        level: 6,
+        name: "lz4_l6",
+    },
 ];
 
 // ── Custom measurement benchmark ────────────────────────────────
 
-/// Measure throughput of N iterations, return total duration.
-fn measure_throughput<F: Fn()>(f: F, min_duration: Duration) -> Duration {
-    let start = Instant::now();
-    let mut count = 0u64;
-    loop {
-        f();
-        count += 1;
-        if start.elapsed() >= min_duration {
-            break;
-        }
-    }
-    start.elapsed()
-}
+/// A data generator together with its benchmark label.
+type Pattern = (fn(u64) -> Vec<u8>, &'static str);
 
 fn bench_compress_throughput(c: &mut Criterion) {
-    let patterns: &[(fn(u64) -> Vec<u8>, &str)] = &[
+    let patterns: &[Pattern] = &[
         (random_data, "random"),
         (zero_data, "zeroes"),
         (text_data, "text"),
@@ -91,19 +100,23 @@ fn bench_compress_throughput(c: &mut Criterion) {
             });
 
             for combo in KEY_COMBOS {
-                let compressor =
-                    compress::create_compressor(combo.algo, CompressionLevel::clamp(combo.algo, combo.level));
+                let compressor = compress::create_compressor(
+                    combo.algo,
+                    CompressionLevel::clamp(combo.algo, combo.level),
+                );
 
                 // Pre-compress for decompress benchmark
                 let compressed = compressor.compress(&data);
 
-                group.bench_function(format!("{}_{}_compress", combo.name, bytes_human(size)), |b| {
-                    b.iter(|| compressor.compress(black_box(&data)))
-                });
+                group.bench_function(
+                    format!("{}_{}_compress", combo.name, bytes_human(size)),
+                    |b| b.iter(|| compressor.compress(black_box(&data))),
+                );
 
-                group.bench_function(format!("{}_{}_decompress", combo.name, bytes_human(size)), |b| {
-                    b.iter(|| compressor.decompress(black_box(&compressed)))
-                });
+                group.bench_function(
+                    format!("{}_{}_decompress", combo.name, bytes_human(size)),
+                    |b| b.iter(|| compressor.decompress(black_box(&compressed))),
+                );
             }
         }
         group.finish();

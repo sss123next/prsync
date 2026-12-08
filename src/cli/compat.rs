@@ -11,9 +11,7 @@
 
 use anyhow::Result;
 
-use super::rsync_args::{
-    long_option_map, short_option_map, ArgType, CompatConfig, RsyncOption,
-};
+use super::rsync_args::{long_option_map, short_option_map, ArgType, CompatConfig, RsyncOption};
 
 /// Rsync-compatible argument parser.
 pub struct RsyncCompatParser;
@@ -24,11 +22,7 @@ impl RsyncCompatParser {
     /// Expects the first element of `args` to be the program name
     /// (argv[0]), which is skipped. Returns the parsed configuration.
     pub fn parse(args: &[String]) -> Result<CompatConfig> {
-        let prog_name = if args.is_empty() {
-            "prsync"
-        } else {
-            &args[0]
-        };
+        let prog_name = if args.is_empty() { "prsync" } else { &args[0] };
 
         let raw_args = if args.len() > 1 { &args[1..] } else { &[] };
 
@@ -87,11 +81,7 @@ impl ParserState {
     }
 
     /// Parse raw argument list (after argv[0]).
-    fn parse_raw(
-        &self,
-        args: &[String],
-        config: &mut CompatConfig,
-    ) -> Result<Vec<String>> {
+    fn parse_raw(&self, args: &[String], config: &mut CompatConfig) -> Result<Vec<String>> {
         let mut positional = Vec::new();
         let mut i = 0;
 
@@ -109,10 +99,10 @@ impl ParserState {
             if arg.starts_with("--") {
                 // Long option
                 let (name, value) = split_long_option(arg);
-                i = self.handle_long(name, value, &args, i, config)?;
+                i = self.handle_long(name, value, args, i, config)?;
             } else if arg.starts_with('-') && arg.len() > 1 {
                 // Short options (possibly compound)
-                i = self.handle_short(arg, &args, i, config)?;
+                i = self.handle_short(arg, args, i, config)?;
             } else {
                 // Positional argument
                 positional.push(arg.clone());
@@ -242,8 +232,12 @@ impl ParserState {
         match long {
             "archive" => {
                 config.archive = true;
-                if !config.recursive { config.recursive = true; }
-                if !config.times { config.times = true; }
+                if !config.recursive {
+                    config.recursive = true;
+                }
+                if !config.times {
+                    config.times = true;
+                }
                 // archive implies -rlptgoD
             }
             "verbose" => config.verbose = true,
@@ -262,7 +256,7 @@ impl ParserState {
             "checksum" => config.checksum = true,
             "human-readable" => config.human_readable = true,
             "itemize-changes" => config.itemize_changes = true,
-            "partial" => config.partial_progress = true,  // --partial alone
+            "partial" => config.partial_progress = true, // --partial alone
             "delete" => config.delete = true,
             "delete-excluded" => config.delete_excluded = true,
             "remove-source-files" => config.remove_source_files = true,
@@ -333,9 +327,8 @@ impl ParserState {
     }
 
     fn apply_flag_no_value(&self, long: &str, config: &mut CompatConfig, _hint: &str) {
-        match long {
-            "compress" => config.compress = true,
-            _ => {}
+        if long == "compress" {
+            config.compress = true;
         }
     }
 }
@@ -475,10 +468,7 @@ mod tests {
             split_long_option("--block-size=65536"),
             ("block-size", Some("65536"))
         );
-        assert_eq!(
-            split_long_option("--exclude=*.o"),
-            ("exclude", Some("*.o"))
-        );
+        assert_eq!(split_long_option("--exclude=*.o"), ("exclude", Some("*.o")));
     }
 
     #[test]

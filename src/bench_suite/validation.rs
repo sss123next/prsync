@@ -118,9 +118,12 @@ pub fn validate_large_files(tmp_dir: &Path) -> Result<Vec<ValidationResult>> {
         }
 
         // Write some deterministic content (only first/last MiB to keep it fast)
-        let data = crate::bench_suite::generate_bench_data(1024 * 1024, crate::bench_suite::DataPattern::Deterministic);
+        let data = crate::bench_suite::generate_bench_data(
+            1024 * 1024,
+            crate::bench_suite::DataPattern::Deterministic,
+        );
         {
-            use std::io::{Write, Seek, SeekFrom};
+            use std::io::{Seek, SeekFrom, Write};
             let mut file = std::fs::OpenOptions::new().write(true).open(&src_path)?;
             file.write_all(&data)?;
             file.seek(SeekFrom::Start(size - 1024 * 1024))?;
@@ -152,16 +155,27 @@ pub fn validate_large_files(tmp_dir: &Path) -> Result<Vec<ValidationResult>> {
 }
 
 /// Validate many small files.
-pub fn validate_many_small_files(tmp_dir: &Path, count: usize, file_size: u64) -> Result<Vec<ValidationResult>> {
+pub fn validate_many_small_files(
+    tmp_dir: &Path,
+    count: usize,
+    file_size: u64,
+) -> Result<Vec<ValidationResult>> {
     let mut results = Vec::new();
-    eprintln!("\n--- Many small files: {} files of {} ---", count, bytes_human(file_size));
+    eprintln!(
+        "\n--- Many small files: {} files of {} ---",
+        count,
+        bytes_human(file_size)
+    );
 
     // Create source directory with small files
     let src_dir = tmp_dir.join("small_src");
     let dst_dir = tmp_dir.join("small_dst");
     let _ = std::fs::create_dir_all(&src_dir);
 
-    let data = crate::bench_suite::generate_bench_data(file_size, crate::bench_suite::DataPattern::Deterministic);
+    let data = crate::bench_suite::generate_bench_data(
+        file_size,
+        crate::bench_suite::DataPattern::Deterministic,
+    );
 
     for i in 0..count {
         let file_path = src_dir.join(format!("file_{:04}.dat", i));
@@ -170,22 +184,28 @@ pub fn validate_many_small_files(tmp_dir: &Path, count: usize, file_size: u64) -
 
     // Test configurations that matter for small files
     let configs = [
-        ("TCP+no-compress", BenchConfig {
-            transport: ConnType::Tcp,
-            compression: None,
-            hash: HashAlgo::Xxh128,
-            parallel: 1,
-            file_size,
-            data_pattern: crate::bench_suite::DataPattern::Deterministic,
-        }),
-        ("TCP+lz4", BenchConfig {
-            transport: ConnType::Tcp,
-            compression: Some((CompressionAlgo::Lz4, 1)),
-            hash: HashAlgo::Xxh128,
-            parallel: 2,
-            file_size,
-            data_pattern: crate::bench_suite::DataPattern::Deterministic,
-        }),
+        (
+            "TCP+no-compress",
+            BenchConfig {
+                transport: ConnType::Tcp,
+                compression: None,
+                hash: HashAlgo::Xxh128,
+                parallel: 1,
+                file_size,
+                data_pattern: crate::bench_suite::DataPattern::Deterministic,
+            },
+        ),
+        (
+            "TCP+lz4",
+            BenchConfig {
+                transport: ConnType::Tcp,
+                compression: Some((CompressionAlgo::Lz4, 1)),
+                hash: HashAlgo::Xxh128,
+                parallel: 2,
+                file_size,
+                data_pattern: crate::bench_suite::DataPattern::Deterministic,
+            },
+        ),
     ];
 
     for (label, config) in &configs {
@@ -222,8 +242,14 @@ pub fn validate_many_small_files(tmp_dir: &Path, count: usize, file_size: u64) -
             integrity_ok: total_err == 0,
             throughput_mbps: if elapsed.as_secs_f64() > 0.0 {
                 (count as f64 * file_size as f64) / elapsed.as_secs_f64() / 1_048_576.0
-            } else { 0.0 },
-            error: if total_err > 0 { Some(format!("{total_err} files failed")) } else { None },
+            } else {
+                0.0
+            },
+            error: if total_err > 0 {
+                Some(format!("{total_err} files failed"))
+            } else {
+                None
+            },
         });
     }
 
@@ -274,11 +300,14 @@ pub fn run_phase4(use_tmpfs: bool) -> Result<()> {
     let results = validate_all();
     let passed = results.iter().filter(|r| r.success).count();
     let failed = results.iter().filter(|r| !r.success).count();
-    eprintln!("\nValidation: {passed} passed, {failed} failed out of {}", results.len());
+    eprintln!(
+        "\nValidation: {passed} passed, {failed} failed out of {}",
+        results.len()
+    );
 
     // 2. Large file transfer (if space permits)
     let total_space = space_available(&tmp_dir);
-    if total_space.map_or(false, |s| s > 5u64 << 30) {
+    if total_space.is_some_and(|s| s > 5u64 << 30) {
         // 5+ GB free
         validate_large_files(&tmp_dir)?;
     } else {

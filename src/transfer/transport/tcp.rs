@@ -30,8 +30,20 @@ fn set_bufsize(stream: &TcpStream, size: usize) {
     let s = size.min(libc::c_int::MAX as usize) as libc::c_int;
     // SAFETY: fd is valid, size fits in c_int
     unsafe {
-        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, &s as *const _ as *const libc::c_void, std::mem::size_of::<libc::c_int>() as libc::socklen_t);
-        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &s as *const _ as *const libc::c_void, std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &s as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            &s as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
     }
 }
 
@@ -47,8 +59,8 @@ impl TcpTransport {
     /// `socket_buf_size` — send/recv buffer size in bytes (0 = OS default).
     pub fn connect(host: &str, port: u16, socket_buf_size: usize) -> Result<Self> {
         let addr = format!("{host}:{port}");
-        let stream = TcpStream::connect(&addr)
-            .with_context(|| format!("failed to connect to {addr}"))?;
+        let stream =
+            TcpStream::connect(&addr).with_context(|| format!("failed to connect to {addr}"))?;
         tune_stream(&stream)?;
         set_bufsize(&stream, socket_buf_size);
         let peer = addr;
@@ -74,7 +86,10 @@ impl TcpTransport {
     /// Wrap an already-accepted TcpStream.
     pub fn from_stream(stream: TcpStream) -> Self {
         tune_stream(&stream).ok();
-        let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+        let peer = stream
+            .peer_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_default();
         Self { stream, peer }
     }
 }

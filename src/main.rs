@@ -91,7 +91,7 @@ fn main() -> ExitCode {
             match profile {
                 Some(p) => {
                     eprintln!("Running profile: {} — {}", p.name, p.description);
-                    let reports = prsync::bench_suite::run_profiles(&[p.clone()], runs);
+                    let reports = prsync::bench_suite::run_profiles(std::slice::from_ref(p), runs);
                     eprintln!(
                         "Profile '{}' complete — {} benchmarks ({} run(s) each)",
                         profile_name,
@@ -189,7 +189,7 @@ fn run_local(args: &Args) -> ExitCode {
 /// - Otherwise `dest` is treated as the target file path.
 fn run_local_file(source: &std::path::Path, dest: &std::path::Path, args: &Args) -> ExitCode {
     let dest = if dest.is_dir() {
-        &dest.join(source.file_name().unwrap_or_else(|| source.as_os_str()))
+        &dest.join(source.file_name().unwrap_or(source.as_os_str()))
     } else {
         dest
     };
@@ -241,7 +241,11 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     }
 
     if args.verbose {
-        eprintln!("prsync: scanning {} — {} files", source.display(), files.len());
+        eprintln!(
+            "prsync: scanning {} — {} files",
+            source.display(),
+            files.len()
+        );
     }
 
     // Determine trailing-slash semantics from the raw source argument
@@ -251,7 +255,7 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     let path_prefix = if !source_has_trailing_slash {
         source
             .file_name()
-            .map(|n| std::path::PathBuf::from(n))
+            .map(std::path::PathBuf::from)
             .unwrap_or_default()
     } else {
         std::path::PathBuf::new()
@@ -264,7 +268,8 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
     use std::collections::HashMap;
     let mut hard_link_map: HashMap<(u64, u64), std::path::PathBuf> = HashMap::new();
     // Track expected destination paths for --delete
-    let mut expected_dest: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+    let mut expected_dest: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
 
     for entry in &files {
         if entry.is_dir {
@@ -304,15 +309,21 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
                             std::fs::remove_file(&dest_path).ok();
                         }
                         if let Err(e) = std::os::unix::fs::symlink(&target, &dest_path) {
-                            eprintln!("prsync: error creating symlink {} -> {}: {e}",
-                                dest_path.display(), target.display());
+                            eprintln!(
+                                "prsync: error creating symlink {} -> {}: {e}",
+                                dest_path.display(),
+                                target.display()
+                            );
                             errors += 1;
                         } else if args.verbose || args.itemize_changes {
                             eprintln!("  symlink   {}", display_rel.display());
                         }
                     }
                     Err(e) => {
-                        eprintln!("prsync: error reading symlink {}: {e}", entry.path.display());
+                        eprintln!(
+                            "prsync: error reading symlink {}: {e}",
+                            entry.path.display()
+                        );
                         errors += 1;
                     }
                 }
@@ -363,8 +374,11 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
                         continue;
                     }
                     Err(e) => {
-                        eprintln!("prsync: error hard-linking {} → {}: {e}",
-                            first_dest.display(), dest_path.display());
+                        eprintln!(
+                            "prsync: error hard-linking {} → {}: {e}",
+                            first_dest.display(),
+                            dest_path.display()
+                        );
                         errors += 1;
                         continue;
                     }
@@ -376,7 +390,9 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
             Ok(stats) => {
                 // Record this path for future hard links
                 if args.hard_links && entry.nlink > 1 {
-                    hard_link_map.entry(ino_key).or_insert_with(|| dest_path.clone());
+                    hard_link_map
+                        .entry(ino_key)
+                        .or_insert_with(|| dest_path.clone());
                 }
 
                 total_stats.total_chunks += stats.total_chunks;
@@ -392,14 +408,19 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
                     || args.acls
                     || args.should_preserve_devices()
                 {
-                    let preserver = prsync::compat::metadata::MetadataPreserver::from_native_args(args);
+                    let preserver =
+                        prsync::compat::metadata::MetadataPreserver::from_native_args(args);
                     if let Ok(md) = preserver.collect(&entry.path) {
                         preserver.apply(&dest_path, &md).ok();
                     }
                 }
 
                 if args.verbose || args.itemize_changes {
-                    let verb = if stats.missing_chunks > 0 { "updated" } else { "up-to-date" };
+                    let verb = if stats.missing_chunks > 0 {
+                        "updated"
+                    } else {
+                        "up-to-date"
+                    };
                     eprintln!("  {}  {}", verb, display_rel.display());
                 }
             }
@@ -416,7 +437,11 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
         if scan_root.exists() {
             let deleted = delete_extraneous(&scan_root, &expected_dest, args.verbose);
             if args.verbose && deleted > 0 {
-                eprintln!("prsync: deleted {} extraneous files from {}", deleted, scan_root.display());
+                eprintln!(
+                    "prsync: deleted {} extraneous files from {}",
+                    deleted,
+                    scan_root.display()
+                );
             }
         }
     }
@@ -458,7 +483,8 @@ fn connect_native_transport(
                 let quic_cfg = prsync::transfer::transport::quic::QuicConfig::from_args(args);
                 Box::new(
                     prsync::transfer::transport::quic::QuicTransport::connect(
-                        host, port,
+                        host,
+                        port,
                         fingerprint.as_deref(),
                         &quic_cfg,
                     )
@@ -467,14 +493,17 @@ fn connect_native_transport(
             }
             Some(false) => Box::new(
                 prsync::transfer::transport::tls::TlsTransport::connect(
-                    host, port,
+                    host,
+                    port,
                     fingerprint.as_deref(),
                 )
                 .map_err(|e| anyhow::anyhow!("TLS connect to {host}:{port}: {e}"))?,
             ),
             None => Box::new(
                 prsync::transfer::transport::tcp::TcpTransport::connect(
-                    host, port, args.socket_buffer_size(),
+                    host,
+                    port,
+                    args.socket_buffer_size(),
                 )
                 .map_err(|e| anyhow::anyhow!("TCP connect to {host}:{port}: {e}"))?,
             ),
@@ -504,11 +533,8 @@ fn connect_ssh_tunnel_transport(
     let dest = args.effective_dest();
     let remote_cmd = vec!["--server", "--daemon", "--dest", &dest];
 
-    let transport = prsync::transfer::transport::ssh::SshTransport::connect(
-        &host_full,
-        "prsync",
-        &remote_cmd,
-    )?;
+    let transport =
+        prsync::transfer::transport::ssh::SshTransport::connect(&host_full, "prsync", &remote_cmd)?;
     Ok(Box::new(transport))
 }
 
@@ -554,7 +580,8 @@ fn resolve_sender_transport(
                             );
                         }
                         let use_tls = args.transport_for_host(&target.host);
-                        let transport = orch.connect_transport(use_tls, args.socket_buffer_size())?;
+                        let transport =
+                            orch.connect_transport(use_tls, args.socket_buffer_size())?;
                         Ok((transport, Some(orch)))
                     }
                     Err(e) => {
@@ -603,25 +630,63 @@ fn run_rsync_fallback(args: &Args) -> ExitCode {
     let mut cmd = std::process::Command::new("rsync");
 
     // Map prsync flags to rsync flags
-    if args.archive { cmd.arg("-a"); }
-    if args.recursive { cmd.arg("-r"); }
-    if args.verbose { cmd.arg("-v"); }
-    if args.compress { cmd.arg("-z"); }
-    if args.times || args.archive { cmd.arg("-t"); }
-    if args.delete { cmd.arg("--delete"); }
-    if args.progress { cmd.arg("-P"); }
-    if args.dry_run { cmd.arg("-n"); }
-    if args.human_readable { cmd.arg("-h"); }
-    if args.itemize_changes { cmd.arg("-i"); }
-    if args.stats { cmd.arg("--stats"); }
-    if args.one_file_system { cmd.arg("-x"); }
-    if args.hard_links { cmd.arg("-H"); }
-    if args.xattrs { cmd.arg("-X"); }
-    if args.links || args.archive { cmd.arg("-l"); }
-    if args.acls { cmd.arg("-A"); }
-    if args.owner || args.archive { cmd.arg("-o"); }
-    if args.group || args.archive { cmd.arg("-g"); }
-    if args.devices || args.archive { cmd.arg("-D"); }
+    if args.archive {
+        cmd.arg("-a");
+    }
+    if args.recursive {
+        cmd.arg("-r");
+    }
+    if args.verbose {
+        cmd.arg("-v");
+    }
+    if args.compress {
+        cmd.arg("-z");
+    }
+    if args.times || args.archive {
+        cmd.arg("-t");
+    }
+    if args.delete {
+        cmd.arg("--delete");
+    }
+    if args.progress {
+        cmd.arg("-P");
+    }
+    if args.dry_run {
+        cmd.arg("-n");
+    }
+    if args.human_readable {
+        cmd.arg("-h");
+    }
+    if args.itemize_changes {
+        cmd.arg("-i");
+    }
+    if args.stats {
+        cmd.arg("--stats");
+    }
+    if args.one_file_system {
+        cmd.arg("-x");
+    }
+    if args.hard_links {
+        cmd.arg("-H");
+    }
+    if args.xattrs {
+        cmd.arg("-X");
+    }
+    if args.links || args.archive {
+        cmd.arg("-l");
+    }
+    if args.acls {
+        cmd.arg("-A");
+    }
+    if args.owner || args.archive {
+        cmd.arg("-o");
+    }
+    if args.group || args.archive {
+        cmd.arg("-g");
+    }
+    if args.devices || args.archive {
+        cmd.arg("-D");
+    }
 
     // Source and destination
     cmd.arg(source);
@@ -647,7 +712,6 @@ fn run_rsync_fallback(args: &Args) -> ExitCode {
         }
     }
 }
-
 
 /// Run sender: push local source to remote dest.
 fn run_sender(args: &Args) -> ExitCode {
@@ -689,11 +753,8 @@ fn run_sender(args: &Args) -> ExitCode {
     let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
     if args.parallel == 0 && !args.ssh {
         let connect_addr = format!("{}:{}", target.host, target.port);
-        match prsync::transfer::negotiate::negotiate_initiate(
-            &mut *transport,
-            args,
-            &connect_addr,
-        ) {
+        match prsync::transfer::negotiate::negotiate_initiate(&mut *transport, args, &connect_addr)
+        {
             Ok(settings) => {
                 if args.verbose {
                     eprintln!(
@@ -728,9 +789,9 @@ fn run_sender(args: &Args) -> ExitCode {
 
     let effective_algo = negotiated
         .as_ref()
-        .and_then(|s| prsync::compress::CompressionAlgo::from_str(&s.compress_algo))
+        .and_then(|s| prsync::compress::CompressionAlgo::from_name(&s.compress_algo))
         .unwrap_or_else(|| {
-            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+            prsync::compress::CompressionAlgo::from_name(&args.compress_choice)
                 .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
         });
 
@@ -739,10 +800,7 @@ fn run_sender(args: &Args) -> ExitCode {
         .map(|s| s.compress_level)
         .unwrap_or(args.compress_level);
 
-    let effective_chunk = negotiated
-        .as_ref()
-        .map(|s| s.chunk_target)
-        .unwrap_or(0u64); // 0 = use args.effective_chunk_size
+    let effective_chunk = negotiated.as_ref().map(|s| s.chunk_target).unwrap_or(0u64); // 0 = use args.effective_chunk_size
 
     let _effective_checksum = negotiated
         .as_ref()
@@ -754,10 +812,15 @@ fn run_sender(args: &Args) -> ExitCode {
         version: 1,
         capabilities: vec!["native-v1".to_string(), "negotiate".to_string()],
     };
-    let hello_encoded =
-        prsync::transfer::proto::codec::encode_frame(&hello).expect("encode hello");
-    if let Err(e) = transport.write_all(&hello_encoded).and_then(|_| transport.flush()) {
-        eprintln!("prsync: connection to {} failed: {e}", transport.peer_ident());
+    let hello_encoded = prsync::transfer::proto::codec::encode_frame(&hello).expect("encode hello");
+    if let Err(e) = transport
+        .write_all(&hello_encoded)
+        .and_then(|_| transport.flush())
+    {
+        eprintln!(
+            "prsync: connection to {} failed: {e}",
+            transport.peer_ident()
+        );
 
         // ── Fallback to rsync via SSH when prsync transport fails ──
         if target.scheme == RemoteScheme::SshOrchestrated {
@@ -787,12 +850,11 @@ fn run_sender(args: &Args) -> ExitCode {
         }
 
         // Determine trailing-slash semantics from raw source argument
-        let src_has_trailing_slash =
-            args.source().ends_with('/') || args.source().ends_with('\\');
+        let src_has_trailing_slash = args.source().ends_with('/') || args.source().ends_with('\\');
         let manifest_prefix = if !src_has_trailing_slash {
             local_source
                 .file_name()
-                .map(|n| std::path::PathBuf::from(n))
+                .map(std::path::PathBuf::from)
                 .unwrap_or_default()
         } else {
             std::path::PathBuf::new()
@@ -800,6 +862,11 @@ fn run_sender(args: &Args) -> ExitCode {
 
         use std::collections::HashMap;
         let mut hard_link_map: HashMap<(u64, u64), String> = HashMap::new();
+        // Hard links cannot be created the moment their frame is produced:
+        // the target's content is only written in a later phase, and the
+        // receiver's `hard_link` would fail on a missing target.  Frames are
+        // buffered here and flushed once every file exists.
+        let mut deferred_hardlinks: Vec<Vec<u8>> = Vec::new();
 
         // ── Batch + Tiny file transfer ──────────────────────────
         //
@@ -815,25 +882,21 @@ fn run_sender(args: &Args) -> ExitCode {
         #[derive(Debug, Clone)]
         struct FileMeta {
             entry_path: std::path::PathBuf,
-            rel_path: std::path::PathBuf,
             manifest_path: String,
             file_size: u64,
-            dev: u64,
-            ino: u64,
-            nlink: u64,
         }
 
         let mut file_metas: Vec<FileMeta> = Vec::new();
         let mut tiny_files: Vec<prsync::transfer::proto::frame::TinyEntry> = Vec::new();
 
         // ── Phase 1: non-file frames + metadata collection ──────
-        for (_idx, entry) in files.iter().enumerate() {
+        for entry in files.iter() {
             if entry.is_dir {
                 continue;
             }
 
             if entry.is_symlink {
-                if args.links {
+                if args.should_preserve_links() {
                     let manifest_path = if !manifest_prefix.as_os_str().is_empty() {
                         manifest_prefix.join(&entry.relative_path)
                     } else {
@@ -844,7 +907,10 @@ fn run_sender(args: &Args) -> ExitCode {
                     let link_target = match std::fs::read_link(&entry.path) {
                         Ok(t) => t.to_string_lossy().to_string(),
                         Err(e) => {
-                            eprintln!("prsync: error reading symlink {}: {e}", entry.path.display());
+                            eprintln!(
+                                "prsync: error reading symlink {}: {e}",
+                                entry.path.display()
+                            );
                             continue;
                         }
                     };
@@ -882,7 +948,7 @@ fn run_sender(args: &Args) -> ExitCode {
             };
             let manifest_path_str = manifest_path.to_string_lossy().to_string();
 
-            // Hard link: send frame, skip manifest
+            // Hard link: defer frame, skip manifest
             let ino_key = (entry.dev, entry.ino);
             if args.hard_links && entry.nlink > 1 {
                 if let Some(first_path) = hard_link_map.get(&ino_key) {
@@ -892,16 +958,7 @@ fn run_sender(args: &Args) -> ExitCode {
                     };
                     let hl_encoded =
                         prsync::transfer::proto::codec::encode_frame(&hl).expect("encode HardLink");
-                    if let Err(e) = transport.write_all(&hl_encoded) {
-                        eprintln!("prsync: error writing HardLink frame: {e:#}");
-                        transport.close().ok();
-                        return ExitCode::FAILURE;
-                    }
-                    if let Err(e) = transport.flush() {
-                        eprintln!("prsync: error flushing HardLink frame: {e:#}");
-                        transport.close().ok();
-                        return ExitCode::FAILURE;
-                    }
+                    deferred_hardlinks.push(hl_encoded);
                     total_stats.total_bytes += entry.size;
                     if args.verbose || args.itemize_changes {
                         eprintln!("  hardlink  {} -> {}", manifest_path.display(), first_path);
@@ -911,18 +968,39 @@ fn run_sender(args: &Args) -> ExitCode {
             }
 
             // ── Tiny file: read directly, skip chunked transfer ──
-            if entry.size > 0 && entry.size <= prsync::transfer::proto::frame::TINY_THRESHOLD {
+            //
+            // TinyBatch carries only {path, mode, mtime, data}; extended
+            // attributes travel in FileInfo.  A file that actually has them
+            // must take the chunked path or `-X` would silently drop them.
+            let carries_xattrs = (args.xattrs || args.acls)
+                && xattr::list(&entry.path).is_ok_and(|mut names| names.next().is_some());
+            if !carries_xattrs
+                && entry.size > 0
+                && entry.size <= prsync::transfer::proto::frame::TINY_THRESHOLD
+            {
                 let content = match std::fs::read(&entry.path) {
                     Ok(c) => c,
                     Err(e) => {
-                        eprintln!("prsync: error reading tiny file {}: {e}", entry.path.display());
+                        eprintln!(
+                            "prsync: error reading tiny file {}: {e}",
+                            entry.path.display()
+                        );
                         continue;
                     }
                 };
-                let mtime = entry.modified
+                let mtime = entry
+                    .modified
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
+
+                // Record this as the link target before the path is moved, so
+                // a later name for the same inode collapses into a hard link.
+                if args.hard_links && entry.nlink > 1 {
+                    hard_link_map
+                        .entry(ino_key)
+                        .or_insert_with(|| manifest_path_str.clone());
+                }
 
                 tiny_files.push(prsync::transfer::proto::frame::TinyEntry {
                     path: manifest_path_str,
@@ -938,14 +1016,15 @@ fn run_sender(args: &Args) -> ExitCode {
             }
 
             // ── Regular file: store metadata (manifest built later) ─
+            if args.hard_links && entry.nlink > 1 {
+                hard_link_map
+                    .entry(ino_key)
+                    .or_insert_with(|| manifest_path_str.clone());
+            }
             file_metas.push(FileMeta {
                 entry_path: entry.path.clone(),
-                rel_path: entry.relative_path.clone(),
                 manifest_path: manifest_path_str,
                 file_size: entry.size,
-                dev: entry.dev,
-                ino: entry.ino,
-                nlink: entry.nlink,
             });
         }
 
@@ -982,7 +1061,8 @@ fn run_sender(args: &Args) -> ExitCode {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                #[cfg(unix)] {
+                #[cfg(unix)]
+                {
                     use std::os::unix::fs::PermissionsExt;
                     entries.push(prsync::transfer::proto::frame::DirBatchEntry {
                         path: fm.manifest_path.clone(),
@@ -991,7 +1071,8 @@ fn run_sender(args: &Args) -> ExitCode {
                         mode: meta.permissions().mode(),
                     });
                 }
-                #[cfg(not(unix))] {
+                #[cfg(not(unix))]
+                {
                     entries.push(prsync::transfer::proto::frame::DirBatchEntry {
                         path: fm.manifest_path.clone(),
                         size: fm.file_size,
@@ -1004,10 +1085,15 @@ fn run_sender(args: &Args) -> ExitCode {
         };
 
         // Send DirBatch
-        let dir_frame = prsync::transfer::proto::frame::Frame::DirBatch { entries: dir_entries.clone() };
-        let dir_encoded = prsync::transfer::proto::codec::encode_frame(&dir_frame)
-            .expect("encode DirBatch");
-        if let Err(e) = transport.write_all(&dir_encoded).and_then(|_| transport.flush()) {
+        let dir_frame = prsync::transfer::proto::frame::Frame::DirBatch {
+            entries: dir_entries.clone(),
+        };
+        let dir_encoded =
+            prsync::transfer::proto::codec::encode_frame(&dir_frame).expect("encode DirBatch");
+        if let Err(e) = transport
+            .write_all(&dir_encoded)
+            .and_then(|_| transport.flush())
+        {
             eprintln!("prsync: error sending DirBatch: {e:#}");
             transport.close().ok();
             return ExitCode::FAILURE;
@@ -1050,14 +1136,16 @@ fn run_sender(args: &Args) -> ExitCode {
         let changed_tiny: Vec<bool> = changed[..tiny_count].to_vec();
         let changed_meta: Vec<bool> = changed[tiny_count..].to_vec();
 
-        tiny_files = tiny_files.into_iter()
+        tiny_files = tiny_files
+            .into_iter()
             .enumerate()
             .filter(|(i, _)| changed_tiny[*i])
             .map(|(_, e)| e)
             .collect();
 
         let original_meta_len = file_metas.len();
-        file_metas = file_metas.into_iter()
+        file_metas = file_metas
+            .into_iter()
             .enumerate()
             .filter(|(i, _)| changed_meta[*i])
             .map(|(_, e)| e)
@@ -1066,8 +1154,10 @@ fn run_sender(args: &Args) -> ExitCode {
         if args.verbose {
             eprintln!(
                 "prsync: filtered: {} tiny files → {}, {} meta files → {}",
-                tiny_count, tiny_files.len(),
-                original_meta_len, file_metas.len(),
+                tiny_count,
+                tiny_files.len(),
+                original_meta_len,
+                file_metas.len(),
             );
         }
 
@@ -1095,9 +1185,12 @@ fn run_sender(args: &Args) -> ExitCode {
 
                 let sub_count = sub_entries.len();
                 let tb = prsync::transfer::proto::frame::Frame::TinyBatch { files: sub_entries };
-                let encoded = prsync::transfer::proto::codec::encode_frame(&tb)
-                    .expect("encode TinyBatch");
-                if let Err(e) = transport.write_all(&encoded).and_then(|_| transport.flush()) {
+                let encoded =
+                    prsync::transfer::proto::codec::encode_frame(&tb).expect("encode TinyBatch");
+                if let Err(e) = transport
+                    .write_all(&encoded)
+                    .and_then(|_| transport.flush())
+                {
                     eprintln!("prsync: error sending TinyBatch: {e:#}");
                     transport.close().ok();
                     return ExitCode::FAILURE;
@@ -1127,7 +1220,11 @@ fn run_sender(args: &Args) -> ExitCode {
             for meta in file_metas[meta_offset..].iter() {
                 // Estimate manifest memory:
                 //   path.len() + overhead(40) + chunks * 28
-                let chunk_size_est = if effective_chunk > 0 { effective_chunk } else { 256 * 1024 };
+                let chunk_size_est = if effective_chunk > 0 {
+                    effective_chunk
+                } else {
+                    256 * 1024
+                };
                 let est_chunks = (meta.file_size / chunk_size_est).max(1);
                 let est_bytes = meta.manifest_path.len() as u64 + 40 + est_chunks * 28;
 
@@ -1161,9 +1258,6 @@ fn run_sender(args: &Args) -> ExitCode {
             struct BatchEntry {
                 entry_path: std::path::PathBuf,
                 manifest: prsync::transfer::proto::frame::FileInfo,
-                rel_path: std::path::PathBuf,
-                ino_key: (u64, u64),
-                nlink: u64,
                 file_size: u64,
             }
 
@@ -1182,25 +1276,31 @@ fn run_sender(args: &Args) -> ExitCode {
                 ) {
                     Ok(m) => m,
                     Err(e) => {
-                        eprintln!("prsync: error building manifest for {}: {e:#}", meta.entry_path.display());
+                        eprintln!(
+                            "prsync: error building manifest for {}: {e:#}",
+                            meta.entry_path.display()
+                        );
                         continue;
                     }
                 };
                 manifest.path = meta.manifest_path.clone();
 
                 if args.xattrs {
-                    prsync::transfer::proto::manifest::fill_file_xattrs(&mut manifest, &meta.entry_path);
+                    prsync::transfer::proto::manifest::fill_file_xattrs(
+                        &mut manifest,
+                        &meta.entry_path,
+                    );
                 }
                 if args.acls {
-                    prsync::transfer::proto::manifest::fill_file_acls(&mut manifest, &meta.entry_path);
+                    prsync::transfer::proto::manifest::fill_file_acls(
+                        &mut manifest,
+                        &meta.entry_path,
+                    );
                 }
 
                 batch_entries.push(BatchEntry {
                     entry_path: meta.entry_path.clone(),
                     manifest,
-                    rel_path: meta.rel_path.clone(),
-                    ino_key: (meta.dev, meta.ino),
-                    nlink: meta.nlink,
                     file_size: meta.file_size,
                 });
             }
@@ -1212,10 +1312,14 @@ fn run_sender(args: &Args) -> ExitCode {
 
             // ── Send BatchFileList ───────────────────────────────
             let manifests: Vec<_> = batch_entries.iter().map(|e| e.manifest.clone()).collect();
-            let batch_frame = prsync::transfer::proto::frame::Frame::BatchFileList { files: manifests };
+            let batch_frame =
+                prsync::transfer::proto::frame::Frame::BatchFileList { files: manifests };
             let batch_encoded = prsync::transfer::proto::codec::encode_frame(&batch_frame)
                 .expect("encode BatchFileList");
-            if let Err(e) = transport.write_all(&batch_encoded).and_then(|_| transport.flush()) {
+            if let Err(e) = transport
+                .write_all(&batch_encoded)
+                .and_then(|_| transport.flush())
+            {
                 eprintln!("prsync: error sending BatchFileList: {e:#}");
                 transport.close().ok();
                 return ExitCode::FAILURE;
@@ -1263,11 +1367,16 @@ fn run_sender(args: &Args) -> ExitCode {
                         ) {
                             Ok(b) => b,
                             Err(e) => {
-                                eprintln!("prsync: error sending chunks for {}: {e:#}", be.manifest.path);
+                                eprintln!(
+                                    "prsync: error sending chunks for {}: {e:#}",
+                                    be.manifest.path
+                                );
                                 let cancel = prsync::transfer::proto::frame::Frame::Cancel {
                                     reason: format!("chunk error: {e:#}"),
                                 };
-                                if let Ok(encoded) = prsync::transfer::proto::codec::encode_frame(&cancel) {
+                                if let Ok(encoded) =
+                                    prsync::transfer::proto::codec::encode_frame(&cancel)
+                                {
                                     let _ = transport.write_all(&encoded);
                                 }
                                 transport.close().ok();
@@ -1291,18 +1400,13 @@ fn run_sender(args: &Args) -> ExitCode {
             for (i, result) in results.iter().enumerate() {
                 if let prsync::transfer::proto::frame::BatchEntry::ChunkRequest { .. } = result {
                     if let Err(e) = prsync::transfer::sender::read_complete(&mut *transport) {
-                        eprintln!("prsync: error reading Complete for {}: {e:#}", batch_entries[i].manifest.path);
+                        eprintln!(
+                            "prsync: error reading Complete for {}: {e:#}",
+                            batch_entries[i].manifest.path
+                        );
                         transport.close().ok();
                         return ExitCode::FAILURE;
                     }
-                }
-            }
-
-            // ── Update hardlink map ──────────────────────────────
-            for be in &batch_entries {
-                if args.hard_links && be.nlink > 1 {
-                    hard_link_map.entry(be.ino_key)
-                        .or_insert_with(|| be.rel_path.to_string_lossy().to_string());
                 }
             }
 
@@ -1312,11 +1416,30 @@ fn run_sender(args: &Args) -> ExitCode {
 
         // TinyBatch was already sent before Phase 2 (tiny_files cleared).
 
+        // Every file the links point at now exists on the receiver, so the
+        // buffered hard links can finally be created.
+        if !deferred_hardlinks.is_empty() {
+            for encoded in &deferred_hardlinks {
+                if let Err(e) = transport.write_all(encoded) {
+                    eprintln!("prsync: error writing HardLink frame: {e:#}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+            }
+            if let Err(e) = transport.flush() {
+                eprintln!("prsync: error flushing HardLink frames: {e:#}");
+                transport.close().ok();
+                return ExitCode::FAILURE;
+            }
+        }
+
         // Send EndOfTree
         let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
-        let eot_encoded =
-            prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
-        if let Err(e) = transport.write_all(&eot_encoded).and_then(|_| transport.flush()) {
+        let eot_encoded = prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
+        if let Err(e) = transport
+            .write_all(&eot_encoded)
+            .and_then(|_| transport.flush())
+        {
             eprintln!("prsync: failed to send EndOfTree: {e:#}");
             transport.close().ok();
             return ExitCode::FAILURE;
@@ -1359,7 +1482,14 @@ fn run_sender(args: &Args) -> ExitCode {
             prsync::transfer::proto::manifest::fill_file_acls(&mut manifest, &local_source);
         }
 
-        let prog = FileProgress::start(args.progress, &file_name, file_size, 0, 0, args.human_readable);
+        let prog = FileProgress::start(
+            args.progress,
+            &file_name,
+            file_size,
+            0,
+            0,
+            args.human_readable,
+        );
 
         match prsync::transfer::sender::send_file_with_manifest(
             &mut *transport,
@@ -1383,9 +1513,11 @@ fn run_sender(args: &Args) -> ExitCode {
 
         // Send EndOfTree
         let eot = prsync::transfer::proto::frame::Frame::EndOfTree;
-        let eot_encoded =
-            prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
-        if let Err(e) = transport.write_all(&eot_encoded).and_then(|_| transport.flush()) {
+        let eot_encoded = prsync::transfer::proto::codec::encode_frame(&eot).expect("encode EOT");
+        if let Err(e) = transport
+            .write_all(&eot_encoded)
+            .and_then(|_| transport.flush())
+        {
             eprintln!("prsync: failed to send EndOfTree: {e:#}");
             transport.close().ok();
             return ExitCode::FAILURE;
@@ -1439,9 +1571,7 @@ fn run_receiver(args: &Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let first_frame = match
-        prsync::transfer::proto::codec::decode_frame(&first_buf)
-    {
+    let first_frame = match prsync::transfer::proto::codec::decode_frame(&first_buf) {
         Ok((f, _)) => f,
         Err(e) => {
             eprintln!("prsync: failed to decode first frame: {e:#}");
@@ -1454,11 +1584,8 @@ fn run_receiver(args: &Args) -> ExitCode {
         prsync::transfer::proto::frame::Frame::Negotiate { .. } => {
             // Peer wants negotiation
             let peer_addr = format!("{}:{}", target.host, target.port);
-            match prsync::transfer::negotiate::negotiate_respond(
-                &mut *transport,
-                args,
-                &peer_addr,
-            ) {
+            match prsync::transfer::negotiate::negotiate_respond(&mut *transport, args, &peer_addr)
+            {
                 Ok(settings) => {
                     if args.verbose {
                         eprintln!(
@@ -1487,9 +1614,7 @@ fn run_receiver(args: &Args) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let hello_frame = match
-                prsync::transfer::proto::codec::decode_frame(&hello_buf)
-            {
+            let hello_frame = match prsync::transfer::proto::codec::decode_frame(&hello_buf) {
                 Ok((f, _)) => f,
                 Err(e) => {
                     eprintln!("prsync: failed to decode Hello frame: {e:#}");
@@ -1528,9 +1653,9 @@ fn run_receiver(args: &Args) -> ExitCode {
 
     let effective_algo = negotiated
         .as_ref()
-        .and_then(|s| prsync::compress::CompressionAlgo::from_str(&s.compress_algo))
+        .and_then(|s| prsync::compress::CompressionAlgo::from_name(&s.compress_algo))
         .unwrap_or_else(|| {
-            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+            prsync::compress::CompressionAlgo::from_name(&args.compress_choice)
                 .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
         });
 
@@ -1539,10 +1664,7 @@ fn run_receiver(args: &Args) -> ExitCode {
         .map(|s| s.compress_level)
         .unwrap_or(args.compress_level);
 
-    let _effective_chunk = negotiated
-        .as_ref()
-        .map(|s| s.chunk_target)
-        .unwrap_or(0u64);
+    let _effective_chunk = negotiated.as_ref().map(|s| s.chunk_target).unwrap_or(0u64);
 
     // Create parent directory
     if let Some(parent) = local_dest.parent() {
@@ -1553,18 +1675,12 @@ fn run_receiver(args: &Args) -> ExitCode {
     let mut file_count = 0usize;
 
     // Track received paths for --delete (relative to local_dest)
-    let mut received_paths: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+    let mut received_paths: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
 
-    // Receive files until EndOfTree
-    loop {
-        let frame_buf = match read_frame_optional(&mut *transport) {
-            Some(buf) => buf,
-            None => break, // connection closed
-        };
-
-        let frame = match
-            prsync::transfer::proto::codec::decode_frame(&frame_buf)
-        {
+    // Receive files until EndOfTree; `None` means the connection closed.
+    while let Some(frame_buf) = read_frame_optional(&mut *transport) {
+        let frame = match prsync::transfer::proto::codec::decode_frame(&frame_buf) {
             Ok((f, _)) => f,
             Err(e) => {
                 eprintln!("prsync: failed to decode frame: {e:#}");
@@ -1583,13 +1699,10 @@ fn run_receiver(args: &Args) -> ExitCode {
                 file_count += 1;
 
                 let dest_path = if info.path.starts_with('/') {
-                    // Absolute path in manifest — map under dest root
+                    // Absolute path in manifest — always re-rooted under the
+                    // destination, whatever the target string looked like.
                     let rel = info.path.trim_start_matches('/');
-                    if target.path == "/" || target.path.is_empty() {
-                        local_dest.join(rel)
-                    } else {
-                        local_dest.join(rel)
-                    }
+                    local_dest.join(rel)
                 } else {
                     local_dest.join(&info.path)
                 };
@@ -1674,12 +1787,19 @@ fn run_receiver(args: &Args) -> ExitCode {
                 match std::fs::hard_link(&target_path, &dest_path) {
                     Ok(()) => {
                         if args.verbose || args.itemize_changes {
-                            eprintln!("  hardlink  {} <- {}", dest_path.display(), target_path.display());
+                            eprintln!(
+                                "  hardlink  {} <- {}",
+                                dest_path.display(),
+                                target_path.display()
+                            );
                         }
                     }
                     Err(e) => {
-                        eprintln!("prsync: error hard-linking {} -> {}: {e}",
-                            target_path.display(), dest_path.display());
+                        eprintln!(
+                            "prsync: error hard-linking {} -> {}: {e}",
+                            target_path.display(),
+                            dest_path.display()
+                        );
                     }
                 }
             }
@@ -1713,8 +1833,11 @@ fn run_receiver(args: &Args) -> ExitCode {
                         }
                     }
                     Err(e) => {
-                        eprintln!("prsync: error creating symlink {} -> {}: {e}",
-                            dest_path.display(), target);
+                        eprintln!(
+                            "prsync: error creating symlink {} -> {}: {e}",
+                            dest_path.display(),
+                            target
+                        );
                     }
                 }
             }
@@ -1731,12 +1854,13 @@ fn run_receiver(args: &Args) -> ExitCode {
     }
 
     // --delete: remove extraneous files from destination
-    if args.delete && !args.dry_run && !received_paths.is_empty() {
-        if local_dest.exists() {
-            let deleted = delete_extraneous(&local_dest, &received_paths, args.verbose);
-            if args.verbose && deleted > 0 {
-                eprintln!("prsync: deleted {deleted} extraneous files from {}", local_dest.display());
-            }
+    if args.delete && !args.dry_run && !received_paths.is_empty() && local_dest.exists() {
+        let deleted = delete_extraneous(&local_dest, &received_paths, args.verbose);
+        if args.verbose && deleted > 0 {
+            eprintln!(
+                "prsync: deleted {deleted} extraneous files from {}",
+                local_dest.display()
+            );
         }
     }
 
@@ -1803,18 +1927,10 @@ fn maybe_print_stats(
 }
 
 /// Read a complete frame from a transport (4-byte length prefix + payload).
-fn read_frame(transport: &mut dyn prsync::transfer::transport::Transport) -> anyhow::Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    transport
-        .read_exact(&mut len_buf)
-        .map_err(|e| anyhow::anyhow!("failed to read frame length: {e}"))?;
-    let frame_len = u32::from_le_bytes(len_buf) as usize;
-    let mut frame_buf = vec![0u8; frame_len + 4];
-    frame_buf[..4].copy_from_slice(&len_buf);
-    transport
-        .read_exact(&mut frame_buf[4..])
-        .map_err(|e| anyhow::anyhow!("failed to read frame payload: {e}"))?;
-    Ok(frame_buf)
+fn read_frame(
+    transport: &mut dyn prsync::transfer::transport::Transport,
+) -> anyhow::Result<Vec<u8>> {
+    prsync::transfer::proto::codec::read_frame(transport)
 }
 
 /// Read a frame, returning `None` on connection close (EOF).
@@ -1848,7 +1964,11 @@ fn bytes_human(bytes: u64) -> String {
 /// Walks `root` recursively and removes files (and empty directories)
 /// whose paths (relative to `root`) are absent from `keep`.
 /// Returns the number of deleted files.
-pub(crate) fn delete_extraneous(root: &std::path::Path, keep: &std::collections::HashSet<std::path::PathBuf>, verbose: bool) -> usize {
+pub(crate) fn delete_extraneous(
+    root: &std::path::Path,
+    keep: &std::collections::HashSet<std::path::PathBuf>,
+    verbose: bool,
+) -> usize {
     let mut count = 0usize;
     if !root.exists() {
         return 0;
@@ -1864,7 +1984,7 @@ pub(crate) fn delete_extraneous(root: &std::path::Path, keep: &std::collections:
         if path.is_dir() {
             // Recurse, then try to remove empty dirs
             count += delete_extraneous(&path, keep, verbose);
-            if path.read_dir().map_or(false, |mut d| d.next().is_none()) {
+            if path.read_dir().is_ok_and(|mut d| d.next().is_none()) {
                 std::fs::remove_dir(&path).ok();
                 if verbose {
                     eprintln!("  deleting   {}", rel.display());
@@ -1957,7 +2077,11 @@ fn run_rsync_compat(raw_args: &[String]) -> ExitCode {
 }
 
 /// Build a native Args from a parsed CompatConfig.
-fn build_native_args(config: &prsync::cli::rsync_args::CompatConfig, sources: &[String], dest: &str) -> prsync::cli::args::Args {
+fn build_native_args(
+    config: &prsync::cli::rsync_args::CompatConfig,
+    sources: &[String],
+    dest: &str,
+) -> prsync::cli::args::Args {
     use clap::Parser;
 
     // Build clap-style args from the parsed config
@@ -2015,9 +2139,8 @@ fn build_native_args(config: &prsync::cli::rsync_args::CompatConfig, sources: &[
     cli_args.push(dest.to_string());
 
     // Parse as native Args
-    prsync::cli::args::Args::try_parse_from(cli_args)
-        .unwrap_or_else(|e| {
-            eprintln!("prsync: failed to convert rsync-compat args: {e}");
-            std::process::exit(1);
-        })
+    prsync::cli::args::Args::try_parse_from(cli_args).unwrap_or_else(|e| {
+        eprintln!("prsync: failed to convert rsync-compat args: {e}");
+        std::process::exit(1);
+    })
 }

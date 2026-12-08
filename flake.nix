@@ -116,7 +116,7 @@
         meta = with pkgs.lib; {
           description = "High-performance rsync-compatible file synchronizer";
           homepage = "https://github.com/russellromney/prsync";
-          license = licenses.mit;
+          license = licenses.gpl3Only;
           mainProgram = "prsync";
           platforms = platforms.linux;
         };

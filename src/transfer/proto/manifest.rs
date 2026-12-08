@@ -41,30 +41,30 @@ pub fn build_file_manifest_streaming(path: &Path, target_size: u64) -> Result<Fi
 /// Internal implementation: if `use_mmap` is true, memory-map the file
 /// and hash chunks in parallel; otherwise stream it sequentially.
 fn build_file_manifest_impl(path: &Path, target_size: u64, use_mmap: bool) -> Result<FileInfo> {
-    let file_size = std::fs::metadata(path)
-        .with_context(|| format!("failed to stat: {}", path.display()))?
-        .len();
-
-    if file_size == 0 {
-        return Ok(FileInfo {
-            path: path.to_string_lossy().to_string(),
-            size: 0,
-            mtime: 0,
-            mode: 0o644,
-            chunk_target: target_size as u32,
-            chunks: Vec::new(),
-            xattrs: Vec::new(),
-        });
-    }
-
-    let metadata = std::fs::metadata(path)
-        .with_context(|| format!("failed to stat: {}", path.display()))?;
+    let metadata =
+        std::fs::metadata(path).with_context(|| format!("failed to stat: {}", path.display()))?;
+    let file_size = metadata.len();
     let mtime = metadata
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     let mode = mode_from_metadata(&metadata);
+
+    if file_size == 0 {
+        // Empty files still carry metadata.  Hard-coding mtime here used to
+        // stamp the destination with epoch 0, which then never matched the
+        // source again, so every later run re-transferred the file.
+        return Ok(FileInfo {
+            path: path.to_string_lossy().to_string(),
+            size: 0,
+            mtime,
+            mode,
+            chunk_target: target_size as u32,
+            chunks: Vec::new(),
+            xattrs: Vec::new(),
+        });
+    }
 
     if use_mmap && file_size <= 64 * 1024 * 1024 {
         // Small files: mmap + parallel hash.
@@ -132,8 +132,8 @@ fn build_file_manifest_read(
     let chunker = Chunker::new(file_size, target_size);
     let max_chunk = chunker.max_size as usize; // 2 × target
     let mut buf = vec![0u8; max_chunk];
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("failed to open: {}", path.display()))?;
+    let file =
+        std::fs::File::open(path).with_context(|| format!("failed to open: {}", path.display()))?;
     let fd = file.as_raw_fd();
 
     let mut file_pos: u64 = 0;
@@ -220,8 +220,12 @@ fn build_file_manifest_read(
 ///
 /// Returns `ChunkRequest` containing hashes of chunks that need transfer.
 pub fn find_missing_chunks(source: &FileInfo, target: &FileInfo) -> Vec<[u8; 16]> {
-    let target_hashes: std::collections::HashSet<[u8; 16]> =
-        target.chunks.iter().filter(|c| c.length > 0).map(|c| c.hash).collect();
+    let target_hashes: std::collections::HashSet<[u8; 16]> = target
+        .chunks
+        .iter()
+        .filter(|c| c.length > 0)
+        .map(|c| c.hash)
+        .collect();
 
     source
         .chunks

@@ -24,8 +24,7 @@ impl ZstdCompressor {
 impl Compressor for ZstdCompressor {
     fn compress(&self, data: &[u8]) -> Vec<u8> {
         // Level 0 = default (3). Use the level directly.
-        zstd::encode_all(std::io::Cursor::new(data), self.level)
-            .expect("zstd compression failed")
+        zstd::encode_all(std::io::Cursor::new(data), self.level).expect("zstd compression failed")
     }
 
     fn decompress(&self, data: &[u8]) -> Option<Vec<u8>> {

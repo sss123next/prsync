@@ -213,8 +213,8 @@ mod tests {
         let chunker = ParallelChunker::new(data.len() as u64, 1024);
         let chunks = chunker.chunk_all(&data);
 
-        let min_size = 512u32;   // target/2
-        let max_size = 2048u32;  // target*2
+        let min_size = 512u32; // target/2
+        let max_size = 2048u32; // target*2
 
         for c in &chunks {
             assert!(
@@ -244,7 +244,11 @@ mod tests {
         let chunks1 = chunker.chunk_all(&data);
         let chunks2 = chunker.chunk_all(&data);
 
-        assert_eq!(chunks1.len(), chunks2.len(), "chunk count differs between runs");
+        assert_eq!(
+            chunks1.len(),
+            chunks2.len(),
+            "chunk count differs between runs"
+        );
         for (i, (a, b)) in chunks1.iter().zip(chunks2.iter()).enumerate() {
             assert_eq!(a.offset, b.offset, "offset mismatch at chunk {i}");
             assert_eq!(a.length, b.length, "length mismatch at chunk {i}");

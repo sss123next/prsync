@@ -201,7 +201,11 @@ mod tests {
         ];
         let out = sanitize_argv_for_native(&raw);
         // -x and -H are now known, only -S stripped
-        assert_eq!(out.len(), 4, "compound with known flags should be preserved");
+        assert_eq!(
+            out.len(),
+            4,
+            "compound with known flags should be preserved"
+        );
         assert_eq!(out[0], "prsync");
         assert_eq!(out[1], "-xH");
         assert_eq!(out[2], "src");
@@ -217,7 +221,10 @@ mod tests {
         ];
         let out = sanitize_argv_for_native(&raw);
         // -a, -P, -h kept (-h is now --human-readable)
-        assert_eq!(out[1], "-aPh", "-h inside compound should be kept (human-readable)");
+        assert_eq!(
+            out[1], "-aPh",
+            "-h inside compound should be kept (human-readable)"
+        );
     }
 
     #[test]

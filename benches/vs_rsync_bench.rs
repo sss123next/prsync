@@ -40,17 +40,62 @@ struct Scenario {
 
 const SCENARIOS: &[Scenario] = &[
     // Fresh copy
-    Scenario { name: "fresh_1MB",       src_size: 1 << 20,          keep_fraction: 1.0, incremental: false },
-    Scenario { name: "fresh_100MB",     src_size: 100 << 20,        keep_fraction: 1.0, incremental: false },
-    Scenario { name: "fresh_1GB",       src_size: 1 << 30,          keep_fraction: 1.0, incremental: false },
+    Scenario {
+        name: "fresh_1MB",
+        src_size: 1 << 20,
+        keep_fraction: 1.0,
+        incremental: false,
+    },
+    Scenario {
+        name: "fresh_100MB",
+        src_size: 100 << 20,
+        keep_fraction: 1.0,
+        incremental: false,
+    },
+    Scenario {
+        name: "fresh_1GB",
+        src_size: 1 << 30,
+        keep_fraction: 1.0,
+        incremental: false,
+    },
     // Incremental — identical
-    Scenario { name: "incr_identical_1GB",  src_size: 1 << 30,      keep_fraction: 1.0, incremental: true },
+    Scenario {
+        name: "incr_identical_1GB",
+        src_size: 1 << 30,
+        keep_fraction: 1.0,
+        incremental: true,
+    },
     // Incremental — various change levels on 100 MB
-    Scenario { name: "incr_0pct_100MB",     src_size: 100 << 20,    keep_fraction: 1.0,   incremental: true },
-    Scenario { name: "incr_1pct_100MB",     src_size: 100 << 20,    keep_fraction: 0.99,  incremental: true },
-    Scenario { name: "incr_5pct_100MB",     src_size: 100 << 20,    keep_fraction: 0.95,  incremental: true },
-    Scenario { name: "incr_25pct_100MB",    src_size: 100 << 20,    keep_fraction: 0.75,  incremental: true },
-    Scenario { name: "incr_50pct_100MB",    src_size: 100 << 20,    keep_fraction: 0.50,  incremental: true },
+    Scenario {
+        name: "incr_0pct_100MB",
+        src_size: 100 << 20,
+        keep_fraction: 1.0,
+        incremental: true,
+    },
+    Scenario {
+        name: "incr_1pct_100MB",
+        src_size: 100 << 20,
+        keep_fraction: 0.99,
+        incremental: true,
+    },
+    Scenario {
+        name: "incr_5pct_100MB",
+        src_size: 100 << 20,
+        keep_fraction: 0.95,
+        incremental: true,
+    },
+    Scenario {
+        name: "incr_25pct_100MB",
+        src_size: 100 << 20,
+        keep_fraction: 0.75,
+        incremental: true,
+    },
+    Scenario {
+        name: "incr_50pct_100MB",
+        src_size: 100 << 20,
+        keep_fraction: 0.50,
+        incremental: true,
+    },
 ];
 
 /// Fresh-copy 10 GB scenario (behind env gate).
@@ -85,8 +130,10 @@ fn main() {
 
 fn run_single_file_scenarios(include_large: bool) {
     println!("── Single-file scenarios ──────────────────────────────");
-    println!("{:<25} {:>12} {:>12} {:>12} {:>12} {:>12}",
-        "Scenario", "rsync(s)", "prsync(s)", "ratio", "rsync/MB/s", "prsync/MB/s");
+    println!(
+        "{:<25} {:>12} {:>12} {:>12} {:>12} {:>12}",
+        "Scenario", "rsync(s)", "prsync(s)", "ratio", "rsync/MB/s", "prsync/MB/s"
+    );
     println!("{}", "─".repeat(90));
 
     for scenario in SCENARIOS {
@@ -118,9 +165,11 @@ fn run_one_scenario(scenario: &Scenario) {
             let mut d = src_data.clone();
             // Scramble the fraction that should differ
             let mut state: u64 = 99;
-            for i in keep_bytes..d.len() {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                d[i] = (state >> 40) as u8;
+            for byte in &mut d[keep_bytes..] {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                *byte = (state >> 40) as u8;
             }
             d
         } else {
@@ -155,7 +204,7 @@ fn run_one_scenario(scenario: &Scenario) {
 
     // ── Run prsync ─────────────────────────────────────────────
     let prsync_time = measure(|| {
-        let output = Command::new(&prsync_bin)
+        let output = Command::new(prsync_bin)
             .args([&src_str, &dest_prsync_str])
             .output()
             .expect("prsync execution failed");
@@ -183,10 +232,9 @@ fn run_one_scenario(scenario: &Scenario) {
         0.0
     };
 
-    println!("{:<25} {:>8.3}s {:>8.3}s {:>7.2}× {:>9.1} {:>9.1}",
-        scenario.name,
-        rsync_secs, prsync_secs, ratio,
-        rsync_mbps, prsync_mbps,
+    println!(
+        "{:<25} {:>8.3}s {:>8.3}s {:>7.2}× {:>9.1} {:>9.1}",
+        scenario.name, rsync_secs, prsync_secs, ratio, rsync_mbps, prsync_mbps,
     );
 }
 
@@ -200,8 +248,11 @@ fn run_directory_scenario() {
     let src_root = src_dir.path().join("src");
     std::fs::create_dir_all(&src_root).expect("create src root");
 
-    eprint!("  Generating {} files ({NUM_DIRS} dirs × {FILES_PER_DIR} files, {}) ... ",
-        TOTAL_SMALL_FILES, bytes_human(SMALL_FILE_SIZE * TOTAL_SMALL_FILES as u64));
+    eprint!(
+        "  Generating {} files ({NUM_DIRS} dirs × {FILES_PER_DIR} files, {}) ... ",
+        TOTAL_SMALL_FILES,
+        bytes_human(SMALL_FILE_SIZE * TOTAL_SMALL_FILES as u64)
+    );
 
     for d in 0..NUM_DIRS {
         let dir_path = src_root.join(format!("dir_{:04}", d));
@@ -240,7 +291,7 @@ fn run_directory_scenario() {
     let prsync_bin = env!("CARGO_BIN_EXE_prsync");
     let dest_prsync = dir_path_sibling(&src_root, "dest_prsync");
     let prsync_time = measure(|| {
-        let output = Command::new(&prsync_bin)
+        let output = Command::new(prsync_bin)
             .args([
                 "-r",
                 &src_root.to_string_lossy(),
@@ -273,10 +324,9 @@ fn run_directory_scenario() {
         0.0
     };
 
-    println!("{:<25} {:>8.3}s {:>8.3}s {:>7.2}× {:>9.1} {:>9.1}",
-        "10k_files",
-        rsync_secs, prsync_secs, ratio,
-        rsync_mbps, prsync_mbps,
+    println!(
+        "{:<25} {:>8.3}s {:>8.3}s {:>7.2}× {:>9.1} {:>9.1}",
+        "10k_files", rsync_secs, prsync_secs, ratio, rsync_mbps, prsync_mbps,
     );
 }
 
@@ -284,9 +334,13 @@ fn run_directory_scenario() {
 fn directory_file_content(dir_idx: usize, file_idx: usize) -> Vec<u8> {
     let seed = (dir_idx as u64) << 32 | file_idx as u64;
     let mut data = Vec::with_capacity(SMALL_FILE_SIZE as usize);
-    let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mut state = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     for _ in 0..SMALL_FILE_SIZE {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         data.push((state >> 40) as u8);
     }
     data
@@ -301,9 +355,10 @@ fn dir_path_sibling(base: &std::path::Path, name: &str) -> PathBuf {
 
 fn run_delta_efficiency() {
     println!("── Scenario E: Delta efficiency (100 MB at various change levels) ────");
-    println!("{:<25} {:>12} {:>12} {:>12} {:>12} {:>12} {:>12}",
-        "Change", "rsync(s)", "prsync(s)", "ratio",
-        "rsync/MB/s", "prsync/MB/s", "delta_eff%");
+    println!(
+        "{:<25} {:>12} {:>12} {:>12} {:>12} {:>12} {:>12}",
+        "Change", "rsync(s)", "prsync(s)", "ratio", "rsync/MB/s", "prsync/MB/s", "delta_eff%"
+    );
     println!("{}", "─".repeat(105));
 
     let size: u64 = 100 << 20; // 100 MB
@@ -316,17 +371,25 @@ fn run_delta_efficiency() {
 
     for &change_pct in &[0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0] {
         // Build destination
-        let dest_rsync = dir.path().join(format!("dest_rsync_{}.dat", change_pct as u8));
-        let dest_prsync = dir.path().join(format!("dest_prsync_{}.dat", change_pct as u8));
+        let dest_rsync = dir
+            .path()
+            .join(format!("dest_rsync_{}.dat", change_pct as u8));
+        let dest_prsync = dir
+            .path()
+            .join(format!("dest_prsync_{}.dat", change_pct as u8));
         let mut dest_data = src_data.clone();
 
         if change_pct > 0.0 {
             let num_changes = ((size as f64) * change_pct / 100.0) as usize;
             let mut state: u64 = 123;
             for _ in 0..num_changes {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let pos = (state >> 40) as usize % size as usize;
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 dest_data[pos] = (state >> 40) as u8;
             }
         }
@@ -355,7 +418,7 @@ fn run_delta_efficiency() {
 
         // ── prsync (delta-aware) ────────────────────────────────
         let prsync_time = measure(|| {
-            let output = Command::new(&prsync_bin)
+            let output = Command::new(prsync_bin)
                 .args([&src_str, &dest_p])
                 .output()
                 .expect("prsync exec");
@@ -414,10 +477,14 @@ fn run_delta_efficiency() {
             }
         };
 
-        println!("{:<25} {:>8.3}s {:>8.3}s {:>7.2}× {:>9.1} {:>9.1} {:>7.1}%",
+        println!(
+            "{:<25} {:>8.3}s {:>8.3}s {:>7.2}× {:>9.1} {:>9.1} {:>7.1}%",
             format!("change_{}%", change_pct as u8),
-            rsync_secs, prsync_secs, ratio,
-            rsync_mbps, prsync_mbps,
+            rsync_secs,
+            prsync_secs,
+            ratio,
+            rsync_mbps,
+            prsync_mbps,
             eff,
         );
     }
@@ -430,7 +497,9 @@ fn generate_data(size: u64) -> Vec<u8> {
     let mut data = Vec::with_capacity(size as usize);
     let mut state: u64 = 42;
     for _ in 0..size {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         data.push((state >> 40) as u8);
     }
     data

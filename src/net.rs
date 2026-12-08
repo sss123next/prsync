@@ -48,7 +48,11 @@ pub fn interface_mtu(iface: &str) -> Option<u16> {
 /// Determine the egress interface name for a destination.
 fn resolve_interface(dst: &str) -> Option<String> {
     // Fast path: loopback destination → always "lo"
-    if dst.starts_with("127.") || dst.starts_with("localhost") || dst.starts_with("[::1]") || dst == "::1" {
+    if dst.starts_with("127.")
+        || dst.starts_with("localhost")
+        || dst.starts_with("[::1]")
+        || dst == "::1"
+    {
         return Some("lo".to_string());
     }
 
@@ -124,8 +128,8 @@ fn ip_link_mtu(iface: &str) -> Option<u16> {
 /// Fallback: return the first well-known interface that exists.
 fn fallback_interfaces() -> Option<String> {
     for name in &[
-        "lo", "br0", "br1", "eth0", "enp0s1", "enp1s0", "enp2s0", "enp3s0",
-        "enp4s0", "enp5s0", "enp6s0", "enp7s0",
+        "lo", "br0", "br1", "eth0", "enp0s1", "enp1s0", "enp2s0", "enp3s0", "enp4s0", "enp5s0",
+        "enp6s0", "enp7s0",
     ] {
         let out = std::process::Command::new("ip")
             .args(["-o", "link", "show", name])
@@ -154,7 +158,11 @@ mod tests {
         }
         let mtu = read_sysfs_mtu("lo");
         assert!(mtu.is_some(), "failed to read loopback MTU");
-        assert!(mtu.unwrap() >= 65536, "loopback MTU >= 65536, got {}", mtu.unwrap());
+        assert!(
+            mtu.unwrap() >= 65536,
+            "loopback MTU >= 65536, got {}",
+            mtu.unwrap()
+        );
     }
 
     #[test]

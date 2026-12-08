@@ -95,7 +95,8 @@ fn generate_probe_data(size: u64) -> Vec<u8> {
     let mut data = Vec::with_capacity(size as usize);
     let mut state: u64 = 42;
     for _ in 0..size {
-        state = state.wrapping_mul(6364136223846793005)
+        state = state
+            .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         data.push((state >> 40) as u8);
     }

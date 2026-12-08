@@ -156,9 +156,7 @@ pub enum Frame {
     /// File metadata and chunk index (sender → receiver).
     FileManifest(FileInfo),
     /// Request missing chunks by hash (receiver → sender).
-    ChunkRequest {
-        chunk_hashes: Vec<[u8; 16]>,
-    },
+    ChunkRequest { chunk_hashes: Vec<[u8; 16]> },
     /// Chunk data payload (sender → receiver).
     ChunkData {
         offset: u64,
@@ -167,27 +165,18 @@ pub enum Frame {
         data: Vec<u8>,
     },
     /// A chunk that could not be matched in the receiver.
-    ChunkMissing {
-        hash: [u8; 16],
-    },
+    ChunkMissing { hash: [u8; 16] },
     /// Transfer complete with status code.
-    Complete {
-        status: u32,
-    },
+    Complete { status: u32 },
     /// Protocol error.
-    Error {
-        code: u32,
-        message: String,
-    },
+    Error { code: u32, message: String },
     /// Progress update.
     Progress {
         bytes_transferred: u64,
         total_bytes: u64,
     },
     /// Cancel the transfer.
-    Cancel {
-        reason: String,
-    },
+    Cancel { reason: String },
     /// Connection keepalive (no payload).
     KeepAlive,
     /// Transfer statistics (sender → receiver).
@@ -202,28 +191,15 @@ pub enum Frame {
         file_hash: [u8; 16],
     },
     /// Acknowledge manifest receipt.
-    ManifestAck {
-        file_count: u32,
-    },
+    ManifestAck { file_count: u32 },
     /// Directory entry.
-    DirEntry {
-        path: String,
-        mode: u32,
-    },
+    DirEntry { path: String, mode: u32 },
     /// Symlink entry.
-    Symlink {
-        path: String,
-        target: String,
-    },
+    Symlink { path: String, target: String },
     /// Hard link: link `path` to `link_target` (already transferred file).
-    HardLink {
-        path: String,
-        link_target: String,
-    },
+    HardLink { path: String, link_target: String },
     /// Delete extraneous file.
-    Delete {
-        path: String,
-    },
+    Delete { path: String },
     /// End of directory tree marker.
     EndOfTree,
     /// Chunk data compressed with zstd/lz4.
@@ -258,25 +234,17 @@ pub enum Frame {
         link_speed_mbps: f64,
     },
     /// Batch file list: all manifests at once (sender → receiver).
-    BatchFileList {
-        files: Vec<FileInfo>,
-    },
+    BatchFileList { files: Vec<FileInfo> },
     /// Batch response: per-file Complete or ChunkRequest (receiver → sender).
-    BatchFileResponse {
-        results: Vec<BatchEntry>,
-    },
+    BatchFileResponse { results: Vec<BatchEntry> },
     /// Batch of tiny files (sender → receiver): packed {path, mode, mtime, data}.
     ///
     /// Files below [`TINY_THRESHOLD`] bytes are sent in this frame
     /// instead of going through chunked transfer, avoiding per-file
     /// mmap/hash/fsync syscall overhead.
-    TinyBatch {
-        files: Vec<TinyEntry>,
-    },
+    TinyBatch { files: Vec<TinyEntry> },
     /// Lightweight directory listing (sender → receiver): metadata only, no content.
-    DirBatch {
-        entries: Vec<DirBatchEntry>,
-    },
+    DirBatch { entries: Vec<DirBatchEntry> },
     /// Response to DirBatch (receiver → sender).
     DirBatchResponse {
         /// One bool per entry: `true` = file is changed or absent, needs transfer.

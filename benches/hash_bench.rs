@@ -12,11 +12,11 @@ use prsync::hash;
 use prsync::hash::HashAlgo;
 
 const CHUNK_SIZES: &[usize] = &[
-    16 * 1024,    // 16 KiB — min chunk
-    64 * 1024,    // 64 KiB — typical small-file target
-    256 * 1024,   // 256 KiB — typical large-file target
-    1 << 20,      // 1 MiB — max chunk
-    1 << 24,      // 16 MiB — large single chunk
+    16 * 1024,  // 16 KiB — min chunk
+    64 * 1024,  // 64 KiB — typical small-file target
+    256 * 1024, // 256 KiB — typical large-file target
+    1 << 20,    // 1 MiB — max chunk
+    1 << 24,    // 16 MiB — large single chunk
 ];
 
 /// Benchmark single-hash throughput for both algorithms.

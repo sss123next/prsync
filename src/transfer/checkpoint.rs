@@ -48,9 +48,7 @@ fn checkpoint_path(dest: &Path) -> PathBuf {
     let mut p = dest.to_path_buf();
     let name = format!(
         "{}.prsync-checkpoint.json",
-        dest.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
+        dest.file_name().unwrap_or_default().to_string_lossy()
     );
     p.set_file_name(&name);
     // Put checkpoint in parent dir (or current dir if dest is root)
@@ -132,7 +130,10 @@ mod tests {
         assert_eq!(loaded.source, "host:/path/to/file");
 
         remove_checkpoint(&dest)?;
-        assert!(!checkpoint_path(&dest).exists(), "checkpoint should be removed");
+        assert!(
+            !checkpoint_path(&dest).exists(),
+            "checkpoint should be removed"
+        );
 
         Ok(())
     }
@@ -152,7 +153,10 @@ mod tests {
 
         // If file is larger than expected, verification fails
         std::fs::write(&dest, vec![0u8; 2_000_000])?;
-        assert!(!verify_checkpoint(&dest, &cp), "oversized file should fail verify");
+        assert!(
+            !verify_checkpoint(&dest, &cp),
+            "oversized file should fail verify"
+        );
 
         Ok(())
     }

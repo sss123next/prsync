@@ -21,6 +21,13 @@ result-*
 # Project-specific
 doc/research/code/
 
+# Bench-suite scratch trees (`bench_suite` / `bench_release.sh` generate
+# these in the working directory; they are outputs, never inputs).
+/meta_*.txt
+/tiny_*.txt
+/bench_suite_*/
+
 # Qwen/OpenCode project config
 .opencode/
+.qwen/
 /.cargo-target/

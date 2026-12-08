@@ -25,8 +25,8 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::os::linux::fs::MetadataExt;
 
-use crate::cli::rsync_args::CompatConfig;
 use crate::cli::args::Args;
+use crate::cli::rsync_args::CompatConfig;
 use crate::scan::walker::FileEntry;
 
 // ── Types ────────────────────────────────────────────────────────
@@ -375,10 +375,7 @@ fn file_device(meta: &std::fs::Metadata) -> Option<(u32, u32)> {
     let rdev = meta.st_rdev();
     // st_rdev holds the device number for device special files
     if rdev != 0 {
-        Some((
-            libc::major(rdev) as u32,
-            libc::minor(rdev) as u32,
-        ))
+        Some((libc::major(rdev) as u32, libc::minor(rdev) as u32))
     } else {
         None
     }
@@ -393,9 +390,7 @@ fn file_device(_meta: &std::fs::Metadata) -> Option<(u32, u32)> {
 fn read_xattrs(path: &Path) -> io::Result<HashMap<String, Vec<u8>>> {
     let mut xattrs = HashMap::new();
     let names: Vec<String> = match xattr::list(path) {
-        Ok(names) => names
-            .map(|os| os.to_string_lossy().into_owned())
-            .collect(),
+        Ok(names) => names.map(|os| os.to_string_lossy().into_owned()).collect(),
         Err(_) => return Ok(xattrs), // no xattrs or FS doesn't support them
     };
     for name in names {
@@ -427,12 +422,8 @@ fn write_xattrs(path: &Path, xattrs: &HashMap<String, Vec<u8>>) -> io::Result<()
 /// Read POSIX ACLs via the xattr interface (Linux).
 #[cfg(target_os = "linux")]
 fn read_acls(path: &Path) -> io::Result<AclData> {
-    let access = xattr::get(path, "system.posix_acl_access")
-        .ok()
-        .flatten();
-    let default = xattr::get(path, "system.posix_acl_default")
-        .ok()
-        .flatten();
+    let access = xattr::get(path, "system.posix_acl_access").ok().flatten();
+    let default = xattr::get(path, "system.posix_acl_default").ok().flatten();
     Ok(AclData { access, default })
 }
 
@@ -467,7 +458,10 @@ fn make_symlink(path: &Path, target: &str) -> io::Result<()> {
     #[cfg(not(target_family = "unix"))]
     {
         let _ = target;
-        Err(io::Error::new(io::ErrorKind::Unsupported, "symlinks not supported on this platform"))
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "symlinks not supported on this platform",
+        ))
     }
 }
 
@@ -491,15 +485,26 @@ fn make_device(path: &Path, mode: u32, major: u32, minor: u32) -> io::Result<()>
 #[cfg(not(target_family = "unix"))]
 fn make_device(path: &Path, _mode: u32, _major: u32, _minor: u32) -> io::Result<()> {
     let _ = path;
-    Err(io::Error::new(io::ErrorKind::Unsupported, "device files not supported on this platform"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "device files not supported on this platform",
+    ))
 }
 
 /// Set owner and group of a file.
 #[cfg(target_family = "unix")]
 fn set_owner_group(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
     let current = std::fs::symlink_metadata(path)?;
-    let uid = if uid == u32::MAX { current.st_uid() } else { uid };
-    let gid = if gid == u32::MAX { current.st_gid() } else { gid };
+    let uid = if uid == u32::MAX {
+        current.st_uid()
+    } else {
+        uid
+    };
+    let gid = if gid == u32::MAX {
+        current.st_gid()
+    } else {
+        gid
+    };
     std::os::unix::fs::chown(path, Some(uid), Some(gid))
 }
 
@@ -526,7 +531,7 @@ fn set_times(path: &Path, mtime_sec: i64, mtime_nsec: u32) -> io::Result<()> {
     // Use utimensat for nanosecond precision.
     let times = [
         libc::timespec {
-            tv_sec: 0,      // atime = current
+            tv_sec: 0, // atime = current
             tv_nsec: libc::UTIME_OMIT,
         },
         libc::timespec {
@@ -716,7 +721,11 @@ mod tests {
 
         // Mode should be a regular file (S_IFREG | permissions).
         #[cfg(target_family = "unix")]
-        assert!(md.mode & 0o170000 == 0o100000, "expected regular file mode, got {:#o}", md.mode);
+        assert!(
+            md.mode & 0o170000 == 0o100000,
+            "expected regular file mode, got {:#o}",
+            md.mode
+        );
 
         std::fs::remove_file(&file_path).ok();
         std::fs::remove_dir(&dir).ok();
@@ -732,7 +741,11 @@ mod tests {
 
         assert!(md.is_dir);
         #[cfg(target_family = "unix")]
-        assert!(md.mode & 0o170000 == 0o040000, "expected directory mode, got {:#o}", md.mode);
+        assert!(
+            md.mode & 0o170000 == 0o040000,
+            "expected directory mode, got {:#o}",
+            md.mode
+        );
 
         std::fs::remove_dir(&dir).ok();
     }

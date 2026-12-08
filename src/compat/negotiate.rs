@@ -81,24 +81,19 @@ impl Negotiator {
         if nread >= 5 {
             let tag = head[4];
             if tag == 0x01 {
-                // Looks like a prsync Hello frame — try to decode
-                match decode_frame(head) {
-                    Ok((Frame::Hello { version: _, capabilities: _ }, _)) => {
-                        // Confirm by sending our Hello back
-                        let hello = Frame::Hello {
-                            version: 1,
-                            capabilities: vec!["native-v1".to_string()],
-                        };
-                        let encoded = encode_frame(&hello)?;
-                        transport.write_all(&encoded)?;
-                        transport.flush()?;
+                // Looks like a prsync Hello frame — try to decode.  Anything
+                // else falls through to the rsync banner probe below.
+                if let Ok((Frame::Hello { .. }, _)) = decode_frame(head) {
+                    // Confirm by sending our Hello back
+                    let hello = Frame::Hello {
+                        version: 1,
+                        capabilities: vec!["native-v1".to_string()],
+                    };
+                    let encoded = encode_frame(&hello)?;
+                    transport.write_all(&encoded)?;
+                    transport.flush()?;
 
-                        return Ok((
-                            NegotiatedProtocol::PrsyncV1,
-                            transport,
-                        ));
-                    }
-                    _ => {} // Not a valid Hello — fall through
+                    return Ok((NegotiatedProtocol::PrsyncV1, transport));
                 }
             }
         }
@@ -116,10 +111,7 @@ impl Negotiator {
                 .parse()
                 .unwrap_or(30);
 
-            return Ok((
-                NegotiatedProtocol::RsyncCompat(version),
-                transport,
-            ));
+            return Ok((NegotiatedProtocol::RsyncCompat(version), transport));
         }
 
         // Unknown protocol — fallback to rsync-compat conservatively
@@ -132,9 +124,7 @@ impl Negotiator {
     }
 
     /// Try prsync native handshake: send Hello, expect Hello back.
-    pub fn try_prsync_handshake(
-        transport: &mut dyn Transport,
-    ) -> Result<NegotiatedProtocol> {
+    pub fn try_prsync_handshake(transport: &mut dyn Transport) -> Result<NegotiatedProtocol> {
         let hello = Frame::Hello {
             version: 1,
             capabilities: vec!["native-v1".to_string()],
@@ -153,7 +143,11 @@ impl Negotiator {
             Err(e) => return Err(e.into()),
         }
 
-        let frame_len = u32::from_le_bytes(len_buf) as usize;
+        // Bound the prefix before allocating: this runs the instant we connect
+        // to a port, which may be speaking an entirely different protocol.
+        let frame_len =
+            crate::transfer::proto::codec::check_frame_len(u32::from_le_bytes(len_buf) as usize)
+                .context("peer sent an invalid prsync handshake frame length")?;
         let mut frame_buf = vec![0u8; frame_len];
         transport
             .read_exact(&mut frame_buf)
@@ -172,10 +166,7 @@ impl Negotiator {
                 if payload.starts_with(b"@RSYNCD:") {
                     Ok(NegotiatedProtocol::RsyncCompat(31))
                 } else {
-                    anyhow::bail!(
-                        "expected Hello frame for prsync, got: {}",
-                        other
-                    );
+                    anyhow::bail!("expected Hello frame for prsync, got: {}", other);
                 }
             }
             Err(_) => {
@@ -190,9 +181,7 @@ impl Negotiator {
     }
 
     /// Read and check for rsync daemon banner (@RSYNCD:).
-    pub fn try_rsync_handshake(
-        transport: &mut dyn Transport,
-    ) -> Result<NegotiatedProtocol> {
+    pub fn try_rsync_handshake(transport: &mut dyn Transport) -> Result<NegotiatedProtocol> {
         let mut buf = [0u8; 32];
         let nread = transport.read(&mut buf)?;
         if nread == 0 {
@@ -244,7 +233,10 @@ impl SshProxy {
         &self,
         host: &str,
         args: &[&str],
-    ) -> Result<(crate::transfer::transport::ssh::SshTransport, NegotiatedProtocol)> {
+    ) -> Result<(
+        crate::transfer::transport::ssh::SshTransport,
+        NegotiatedProtocol,
+    )> {
         // Try prsync first
         let result = self.try_connect(host, &self.remote_prsync, args);
         match result {
@@ -262,12 +254,7 @@ impl SshProxy {
         // Fallback to rsync
         let transport = self
             .try_connect(host, &self.remote_rsync, args)
-            .with_context(|| {
-                format!(
-                    "neither prsync nor rsync available on {} via SSH",
-                    host
-                )
-            })?;
+            .with_context(|| format!("neither prsync nor rsync available on {} via SSH", host))?;
 
         Ok((transport, NegotiatedProtocol::RsyncCompat(31)))
     }
@@ -287,22 +274,14 @@ impl SshProxy {
 
         // Spawn SSH with the given remote command
         let transport = SshTransport::connect(host, remote_cmd, &cmd_args)
-            .with_context(|| {
-                format!(
-                    "failed to spawn ssh {} {} --server",
-                    host, remote_cmd
-                )
-            })?;
+            .with_context(|| format!("failed to spawn ssh {} {} --server", host, remote_cmd))?;
 
         Ok(transport)
     }
 
     /// Check if prsync is available on the remote host.
-    pub fn check_prsync_available(
-        host: &str,
-        rsh: &str,
-    ) -> Result<bool> {
-        let output = std::process::Command::new(&rsh)
+    pub fn check_prsync_available(host: &str, rsh: &str) -> Result<bool> {
+        let output = std::process::Command::new(rsh)
             .arg(host)
             .arg("prsync --version")
             .output()
@@ -395,10 +374,7 @@ mod tests {
         let encoded = encode_frame(&hello)?;
 
         let mock = MockTransport::new(encoded);
-        let (proto, _transport) = Negotiator::detect(
-            Box::new(mock),
-            Duration::from_secs(1),
-        )?;
+        let (proto, _transport) = Negotiator::detect(Box::new(mock), Duration::from_secs(1))?;
 
         assert_eq!(proto, NegotiatedProtocol::PrsyncV1);
         Ok(())
@@ -408,10 +384,7 @@ mod tests {
     fn test_detect_rsync_banner() -> Result<()> {
         let banner = b"@RSYNCD: 31\n";
         let mock = MockTransport::new(banner.to_vec());
-        let (proto, _transport) = Negotiator::detect(
-            Box::new(mock),
-            Duration::from_secs(1),
-        )?;
+        let (proto, _transport) = Negotiator::detect(Box::new(mock), Duration::from_secs(1))?;
 
         assert_eq!(proto, NegotiatedProtocol::RsyncCompat(31));
         Ok(())
@@ -421,10 +394,7 @@ mod tests {
     fn test_detect_rsync_banner_30() -> Result<()> {
         let banner = b"@RSYNCD: 30\n";
         let mock = MockTransport::new(banner.to_vec());
-        let (proto, _transport) = Negotiator::detect(
-            Box::new(mock),
-            Duration::from_secs(1),
-        )?;
+        let (proto, _transport) = Negotiator::detect(Box::new(mock), Duration::from_secs(1))?;
 
         assert_eq!(proto, NegotiatedProtocol::RsyncCompat(30));
         Ok(())
@@ -449,10 +419,7 @@ mod tests {
     fn test_detect_unknown_fallback() -> Result<()> {
         let unknown = b"HTTP/1.1 200 OK\n";
         let mock = MockTransport::new(unknown.to_vec());
-        let (proto, _transport) = Negotiator::detect(
-            Box::new(mock),
-            Duration::from_secs(1),
-        )?;
+        let (proto, _transport) = Negotiator::detect(Box::new(mock), Duration::from_secs(1))?;
 
         // Unknown should fallback to rsync-compat
         assert_eq!(proto, NegotiatedProtocol::RsyncCompat(30));
@@ -476,10 +443,7 @@ mod tests {
 
     #[test]
     fn test_negotiated_protocol_display() {
-        assert_eq!(
-            format!("{}", NegotiatedProtocol::PrsyncV1),
-            "prsync-v1"
-        );
+        assert_eq!(format!("{}", NegotiatedProtocol::PrsyncV1), "prsync-v1");
         assert_eq!(
             format!("{}", NegotiatedProtocol::RsyncCompat(31)),
             "rsync-compat(v31)"

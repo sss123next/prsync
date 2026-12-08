@@ -54,8 +54,14 @@ fn set_mtime(path: &Path, mtime: SystemTime) -> std::io::Result<()> {
     let nsecs = duration.subsec_nanos() as i64;
 
     let times = [
-        libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }, // atime unchanged
-        libc::timespec { tv_sec: secs, tv_nsec: nsecs },
+        libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        }, // atime unchanged
+        libc::timespec {
+            tv_sec: secs,
+            tv_nsec: nsecs,
+        },
     ];
 
     let path_c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
@@ -108,7 +114,10 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
 
         if src_meta.len() == dst_meta.len() && same_mtime(&src_meta, &dst_meta) {
             if args.verbose {
-                eprintln!("prsync: {} — up to date (mtime+size match)", source.display());
+                eprintln!(
+                    "prsync: {} — up to date (mtime+size match)",
+                    source.display()
+                );
             }
             return Ok(SyncStats {
                 total_bytes: src_meta.len(),
@@ -119,8 +128,7 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
 
     // ── Fast path: destination doesn't exist → plain copy ──────
     if !dest.exists() {
-        let file_size = std::fs::metadata(source)
-            .map(|m| m.len()).unwrap_or(0);
+        let file_size = std::fs::metadata(source).map(|m| m.len()).unwrap_or(0);
 
         if file_size == 0 {
             std::fs::write(dest, b"")
@@ -181,7 +189,7 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
     let prog = FileProgress::start(
         args.progress,
         &file_name,
-        file_size,     // total = full file size — percentage reflects progress
+        file_size, // total = full file size — percentage reflects progress
         0,
         0,
         args.human_readable,
@@ -211,9 +219,8 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
 
     // Phase 4: compare with destination using two-level delta matcher
     let missing = if dest.exists() {
-        let dest_file = MappedFile::open(dest).with_context(|| {
-            format!("failed to mmap destination: {}", dest.display())
-        })?;
+        let dest_file = MappedFile::open(dest)
+            .with_context(|| format!("failed to mmap destination: {}", dest.display()))?;
         let dest_data = dest_file.as_slice();
 
         // Build delta matcher and find chunks not in destination.
@@ -271,7 +278,11 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
                 writer
                     .write_at(chunk.offset, &src_data[start..end])
                     .with_context(|| {
-                        format!("failed to write at offset {} in {}", chunk.offset, dest.display())
+                        format!(
+                            "failed to write at offset {} in {}",
+                            chunk.offset,
+                            dest.display()
+                        )
                     })?;
                 if let Some(ref p) = prog {
                     p.update(chunk.length as u64);
@@ -297,7 +308,11 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
                 writer
                     .write_at(chunk.offset, &src_data[start..end])
                     .with_context(|| {
-                        format!("failed to write at offset {} in {}", chunk.offset, dest.display())
+                        format!(
+                            "failed to write at offset {} in {}",
+                            chunk.offset,
+                            dest.display()
+                        )
                     })?;
                 if let Some(ref p) = prog {
                     p.update(chunk.length as u64);
@@ -348,7 +363,10 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
 
         if src_meta.len() == dst_meta.len() && same_mtime(&src_meta, &dst_meta) {
             if args.verbose {
-                eprintln!("prsync: {} — up to date (mtime+size match)", source.display());
+                eprintln!(
+                    "prsync: {} — up to date (mtime+size match)",
+                    source.display()
+                );
             }
             return Ok(SyncStats {
                 total_bytes: src_meta.len(),
@@ -359,8 +377,7 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
 
     // ── Fast path: destination doesn't exist → plain copy ──────
     if !dest.exists() {
-        let file_size = std::fs::metadata(source)
-            .map(|m| m.len()).unwrap_or(0);
+        let file_size = std::fs::metadata(source).map(|m| m.len()).unwrap_or(0);
 
         if file_size == 0 {
             std::fs::write(dest, b"")
@@ -464,18 +481,13 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
     src_chunks.sort_by_key(|c| c.offset);
 
     if args.verbose {
-        eprintln!(
-            "prsync: {} → {} chunks",
-            source.display(),
-            src_chunks.len(),
-        );
+        eprintln!("prsync: {} → {} chunks", source.display(), src_chunks.len(),);
     }
 
     // Phase 3: match against destination
     let missing = if dest.exists() {
-        let dest_file = MappedFile::open(dest).with_context(|| {
-            format!("failed to mmap destination: {}", dest.display())
-        })?;
+        let dest_file = MappedFile::open(dest)
+            .with_context(|| format!("failed to mmap destination: {}", dest.display()))?;
         let dest_data = dest_file.as_slice();
         let matcher = DeltaMatcher::new(src_data, dest_data);
         matcher.find_missing(&src_chunks)
@@ -505,7 +517,14 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let prog = FileProgress::start(args.progress, &file_name, bytes_to_write, 0, 0, args.human_readable);
+    let prog = FileProgress::start(
+        args.progress,
+        &file_name,
+        bytes_to_write,
+        0,
+        0,
+        args.human_readable,
+    );
 
     if bytes_to_write > 0 {
         if dest.exists() {
@@ -522,14 +541,22 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
             for chunk in &missing {
                 let start = chunk.offset as usize;
                 let end = start + chunk.length as usize;
-                writer.write_at(chunk.offset, &src_data[start..end]).with_context(|| {
-                    format!("write failed at offset {} in {}", chunk.offset, dest.display())
-                })?;
+                writer
+                    .write_at(chunk.offset, &src_data[start..end])
+                    .with_context(|| {
+                        format!(
+                            "write failed at offset {} in {}",
+                            chunk.offset,
+                            dest.display()
+                        )
+                    })?;
                 if let Some(ref p) = prog {
                     p.update(chunk.length as u64);
                 }
             }
-            writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
+            writer
+                .finalize()
+                .with_context(|| format!("finalize failed: {}", dest.display()))?;
             // Preserve source mtime for subsequent skip via mtime+size
             if let Ok(mtime) = std::fs::metadata(source).and_then(|m| m.modified()) {
                 set_mtime(dest, mtime).ok();
@@ -540,14 +567,22 @@ pub fn sync_file_parallel(source: &Path, dest: &Path, args: &Args) -> Result<Syn
             for chunk in &missing {
                 let start = chunk.offset as usize;
                 let end = start + chunk.length as usize;
-                writer.write_at(chunk.offset, &src_data[start..end]).with_context(|| {
-                    format!("write failed at offset {} in {}", chunk.offset, dest.display())
-                })?;
+                writer
+                    .write_at(chunk.offset, &src_data[start..end])
+                    .with_context(|| {
+                        format!(
+                            "write failed at offset {} in {}",
+                            chunk.offset,
+                            dest.display()
+                        )
+                    })?;
                 if let Some(ref p) = prog {
                     p.update(chunk.length as u64);
                 }
             }
-            writer.finalize().with_context(|| format!("finalize failed: {}", dest.display()))?;
+            writer
+                .finalize()
+                .with_context(|| format!("finalize failed: {}", dest.display()))?;
             // Preserve source mtime for subsequent skip via mtime+size
             if let Ok(mtime) = std::fs::metadata(source).and_then(|m| m.modified()) {
                 set_mtime(dest, mtime).ok();

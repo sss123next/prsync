@@ -29,11 +29,10 @@ impl Compressor for Lz4Compressor {
 
     fn decompress(&self, data: &[u8]) -> Option<Vec<u8>> {
         // Try prepend-size format first (more common)
-        lz4_flex::decompress_size_prepended(data).ok()
-            .or_else(|| {
-                // Fall back to raw frame decompression
-                lz4_flex::block::decompress(data, data.len().checked_mul(4)?).ok()
-            })
+        lz4_flex::decompress_size_prepended(data).ok().or_else(|| {
+            // Fall back to raw frame decompression
+            lz4_flex::block::decompress(data, data.len().checked_mul(4)?).ok()
+        })
     }
 
     fn algo(&self) -> CompressionAlgo {

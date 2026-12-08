@@ -60,11 +60,7 @@ impl SshTransport {
     ///     Ok(())
     /// }
     /// ```
-    pub fn connect(
-        host: &str,
-        remote_cmd: &str,
-        args: &[&str],
-    ) -> Result<Self> {
+    pub fn connect(host: &str, remote_cmd: &str, args: &[&str]) -> Result<Self> {
         let (ssh_host, port) = parse_ssh_host(host);
 
         let mut ssh = Command::new("ssh");
@@ -121,10 +117,7 @@ impl SshTransport {
             }
         }
 
-        let stdin = child
-            .stdin
-            .take()
-            .context("failed to capture ssh stdin")?;
+        let stdin = child.stdin.take().context("failed to capture ssh stdin")?;
         let stdout = child
             .stdout
             .take()
@@ -180,10 +173,7 @@ impl Transport for SshTransport {
         let _ = self.stdin.flush();
 
         // Wait for the child to exit gracefully
-        let status = self
-            .child
-            .wait()
-            .context("failed to wait for ssh child")?;
+        let status = self.child.wait().context("failed to wait for ssh child")?;
 
         if !status.success() {
             // Non-zero exit is common for rsync --server when transfer

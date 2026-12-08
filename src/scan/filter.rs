@@ -244,9 +244,7 @@ impl FilterEngine {
                                         '-' => FilterRule::Exclude(
                                             Pattern::new(line[1..].trim()).unwrap(),
                                         ),
-                                        _ => FilterRule::Include(
-                                            Pattern::new(line).unwrap(),
-                                        ),
+                                        _ => FilterRule::Include(Pattern::new(line).unwrap()),
                                     },
                                 );
                                 new_rules.push(rule);

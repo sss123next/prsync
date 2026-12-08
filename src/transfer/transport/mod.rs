@@ -12,10 +12,10 @@ use std::io::{Read, Write};
 use anyhow::Result;
 
 pub mod quic;
-pub mod tcp;
-pub mod tls;
 pub mod ssh;
 pub mod stdio;
+pub mod tcp;
+pub mod tls;
 
 /// Abstract transport trait: a bidirectional byte stream.
 ///

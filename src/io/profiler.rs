@@ -70,35 +70,35 @@ impl IoProfile {
         match storage {
             StorageType::Hdd => Self {
                 storage,
-                read_batch_size: 4 * 1024 * 1024,    // 4 MiB — large sequential reads
-                write_batch_size: 1 * 1024 * 1024,   // 1 MiB — amortise seek time
+                read_batch_size: 4 * 1024 * 1024, // 4 MiB — large sequential reads
+                write_batch_size: 1024 * 1024,    // 1 MiB — amortise seek time
                 coalesce_writes: true,
-                min_write_size: 256 * 1024,           // 256 KiB — avoid small random writes
-                prefer_direct_io: false,               // O_DIRECT can hurt on HDD with kernel cache
-                prefetch_pages: 128,                   // ~512 KiB read-ahead
+                min_write_size: 256 * 1024, // 256 KiB — avoid small random writes
+                prefer_direct_io: false,    // O_DIRECT can hurt on HDD with kernel cache
+                prefetch_pages: 128,        // ~512 KiB read-ahead
             },
             StorageType::SsdSata => Self {
                 storage,
-                read_batch_size: 1 * 1024 * 1024,    // 1 MiB
-                write_batch_size: 512 * 1024,         // 512 KiB — balance latency vs throughput
-                coalesce_writes: false,                // SATA SSD handles random writes fine
-                min_write_size: 64 * 1024,            // 64 KiB
+                read_batch_size: 1024 * 1024, // 1 MiB
+                write_batch_size: 512 * 1024, // 512 KiB — balance latency vs throughput
+                coalesce_writes: false,       // SATA SSD handles random writes fine
+                min_write_size: 64 * 1024,    // 64 KiB
                 prefer_direct_io: false,
-                prefetch_pages: 64,                    // ~256 KiB read-ahead
+                prefetch_pages: 64, // ~256 KiB read-ahead
             },
             StorageType::Nvme => Self {
                 storage,
-                read_batch_size: 256 * 1024,          // 256 KiB — NVMe excels at small I/O depth
-                write_batch_size: 128 * 1024,         // 128 KiB
+                read_batch_size: 256 * 1024, // 256 KiB — NVMe excels at small I/O depth
+                write_batch_size: 128 * 1024, // 128 KiB
                 coalesce_writes: false,
-                min_write_size: 64 * 1024,            // 64 KiB
+                min_write_size: 64 * 1024, // 64 KiB
                 prefer_direct_io: false,
-                prefetch_pages: 32,                    // ~128 KiB read-ahead
+                prefetch_pages: 32, // ~128 KiB read-ahead
             },
             StorageType::Unknown => Self {
                 storage,
-                read_batch_size: 1 * 1024 * 1024,    // Conservative: 1 MiB
-                write_batch_size: 512 * 1024,         // 512 KiB
+                read_batch_size: 1024 * 1024, // Conservative: 1 MiB
+                write_batch_size: 512 * 1024, // 512 KiB
                 coalesce_writes: false,
                 min_write_size: 64 * 1024,
                 prefer_direct_io: false,
@@ -186,7 +186,9 @@ fn resolve_device(path: &Path) -> Option<String> {
                                     if dmajor == major && dminor == minor {
                                         let name = fields[2];
                                         // Skip partitions — look for the parent device
-                                        if !name.chars().any(|c| c.is_ascii_digit()) || name.ends_with('p') {
+                                        if !name.chars().any(|c| c.is_ascii_digit())
+                                            || name.ends_with('p')
+                                        {
                                             return Some(name.to_string());
                                         }
                                         // It might be a partition; try to find parent
@@ -224,7 +226,7 @@ fn trim_partition_number(name: &str) -> &str {
         // nvme0n1p2 → nvme0n1 (trim everything after last 'p')
         if let Some(p) = name.rfind(|c: char| c == 'p' && name[..].contains("n")) {
             // Only trim if there's a digit after the 'p'
-            let after = &name[p+1..];
+            let after = &name[p + 1..];
             if after.chars().all(|c| c.is_ascii_digit()) {
                 return &name[..p];
             }
@@ -275,7 +277,8 @@ fn benchmark_storage(path: &Path) -> Option<StorageType> {
 
     eprintln!(
         "prsync: I/O probe — {:.0} MB/s write, {:.0} MB/s read on {}",
-        write_mbps, read_mbps,
+        write_mbps,
+        read_mbps,
         bench_dir.display(),
     );
 

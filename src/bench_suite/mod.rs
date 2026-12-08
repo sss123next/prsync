@@ -10,18 +10,18 @@
 //!
 //! Report is written to `bench_report.md` (append) and optionally as JSON.
 
-pub mod runner;
-pub mod report;
 pub mod profile;
+pub mod report;
+pub mod runner;
 pub mod validation;
 
-use std::time::Duration;
 use std::path::Path;
+use std::time::Duration;
 
-use serde::Serialize;
 use crate::compress::CompressionAlgo;
 use crate::hash::HashAlgo;
 use crate::transfer::transport::ConnType;
+use serde::Serialize;
 
 pub use report::BenchReport;
 pub use runner::run_bench;
@@ -40,7 +40,11 @@ pub fn run_suite(configs: &[BenchConfig], runs: usize, report_path: Option<&Path
     let mut results = Vec::with_capacity(total);
 
     for (i, config) in configs.iter().enumerate() {
-        let runs_label = if runs > 1 { format!(" ×{runs}") } else { String::new() };
+        let runs_label = if runs > 1 {
+            format!(" ×{runs}")
+        } else {
+            String::new()
+        };
         eprint!(
             "\r[{}/{}] {} | {} | {} | p{} | {}{} ... ",
             i + 1,
@@ -104,7 +108,10 @@ pub fn run_suite(configs: &[BenchConfig], runs: usize, report_path: Option<&Path
 pub fn run_profiles(profiles: &[profile::BenchProfile], runs: usize) -> Vec<(String, BenchReport)> {
     let mut reports = Vec::new();
     for profile in profiles {
-        eprintln!("\n═══════════════ Profile: {} ═══════════════", profile.name);
+        eprintln!(
+            "\n═══════════════ Profile: {} ═══════════════",
+            profile.name
+        );
         eprintln!("{}", profile.description);
 
         let report = run_suite(&profile.configs, runs, None);
@@ -158,7 +165,9 @@ fn chrono_now() -> String {
     let mut d = days as i64;
     loop {
         let days_in_year = if is_leap(y) { 366 } else { 365 };
-        if d < days_in_year { break; }
+        if d < days_in_year {
+            break;
+        }
         d -= days_in_year;
         y += 1;
     }
@@ -169,13 +178,21 @@ fn chrono_now() -> String {
     };
     let mut m = 0usize;
     for (i, &md) in months_days.iter().enumerate() {
-        if d < md { m = i; break; }
+        if d < md {
+            m = i;
+            break;
+        }
         d -= md;
     }
 
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        y, m + 1, d + 1, hours, minutes, seconds,
+        y,
+        m + 1,
+        d + 1,
+        hours,
+        minutes,
+        seconds,
     )
 }
 
@@ -395,7 +412,8 @@ pub fn generate_bench_data(size: u64, pattern: DataPattern) -> Vec<u8> {
                 _ => 42,
             };
             for _ in 0..size {
-                state = state.wrapping_mul(6364136223846793005)
+                state = state
+                    .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
                 data.push((state >> 40) as u8);
             }

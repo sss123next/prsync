@@ -157,8 +157,14 @@ impl CompatConfig {
 
     /// True if any preserve flag is set.
     pub fn any_preserve(&self) -> bool {
-        self.hard_links || self.acls || self.xattrs || self.owner
-            || self.group || self.devices || self.times || self.sparse
+        self.hard_links
+            || self.acls
+            || self.xattrs
+            || self.owner
+            || self.group
+            || self.devices
+            || self.times
+            || self.sparse
     }
 }
 
@@ -174,64 +180,343 @@ impl fmt::Display for ArgType {
 
 /// The full rsync 3.5.2 option table.
 pub const RSYNC_OPTIONS: &[RsyncOption] = &[
-    RsyncOption { short: Some('a'), long: "archive", arg_type: ArgType::Flag, description: "archive mode (equivalent to -rlptgoD)" },
-    RsyncOption { short: Some('v'), long: "verbose", arg_type: ArgType::Flag, description: "increase verbosity" },
-    RsyncOption { short: Some('z'), long: "compress", arg_type: ArgType::Optional("LEVEL"), description: "compress during transfer" },
-    RsyncOption { short: Some('r'), long: "recursive", arg_type: ArgType::Flag, description: "recurse into directories" },
-    RsyncOption { short: Some('R'), long: "relative", arg_type: ArgType::Flag, description: "use relative path names" },
-    RsyncOption { short: Some('H'), long: "hard-links", arg_type: ArgType::Flag, description: "preserve hard links" },
-    RsyncOption { short: Some('A'), long: "acls", arg_type: ArgType::Flag, description: "preserve ACLs" },
-    RsyncOption { short: Some('X'), long: "xattrs", arg_type: ArgType::Flag, description: "preserve extended attributes" },
-    RsyncOption { short: Some('o'), long: "owner", arg_type: ArgType::Flag, description: "preserve owner (super-user only)" },
-    RsyncOption { short: Some('g'), long: "group", arg_type: ArgType::Flag, description: "preserve group" },
-    RsyncOption { short: Some('D'), long: "devices", arg_type: ArgType::Flag, description: "preserve device files (super-user only)" },
-    RsyncOption { short: Some('t'), long: "times", arg_type: ArgType::Flag, description: "preserve modification times" },
-    RsyncOption { short: Some('S'), long: "sparse", arg_type: ArgType::Flag, description: "handle sparse files efficiently" },
-    RsyncOption { short: Some('n'), long: "dry-run", arg_type: ArgType::Flag, description: "perform a trial run with no changes" },
-    RsyncOption { short: Some('c'), long: "checksum", arg_type: ArgType::Flag, description: "skip based on checksum, not mod-time & size" },
-    RsyncOption { short: Some('h'), long: "human-readable", arg_type: ArgType::Flag, description: "output numbers in human-readable format" },
-    RsyncOption { short: Some('i'), long: "itemize-changes", arg_type: ArgType::Flag, description: "output a change-summary for all updates" },
-    RsyncOption { short: Some('P'), long: "partial", arg_type: ArgType::Flag, description: "keep partial files & show progress (same as --partial --progress)" },
-    RsyncOption { short: None, long: "delete", arg_type: ArgType::Flag, description: "delete extraneous files from dest dirs" },
-    RsyncOption { short: None, long: "delete-excluded", arg_type: ArgType::Flag, description: "also delete excluded files from dest dirs" },
-    RsyncOption { short: None, long: "remove-source-files", arg_type: ArgType::Flag, description: "sender removes synchronized files" },
-    RsyncOption { short: Some('u'), long: "update", arg_type: ArgType::Flag, description: "skip files that are newer on the receiver" },
-    RsyncOption { short: Some('q'), long: "quiet", arg_type: ArgType::Flag, description: "suppress non-error messages" },
-    RsyncOption { short: Some('e'), long: "rsh", arg_type: ArgType::Required("COMMAND"), description: "specify the remote shell to use" },
-    RsyncOption { short: None, long: "rsync-path", arg_type: ArgType::Required("PROGRAM"), description: "specify the rsync to run on remote machine" },
-    RsyncOption { short: None, long: "partial-dir", arg_type: ArgType::Required("DIR"), description: "put partial transfers in DIR" },
-    RsyncOption { short: None, long: "backup-dir", arg_type: ArgType::Required("DIR"), description: "make backups into DIR" },
-    RsyncOption { short: None, long: "link-dest", arg_type: ArgType::Required("DIR"), description: "hardlink to files in DIR when unchanged" },
-    RsyncOption { short: None, long: "copy-dest", arg_type: ArgType::Required("DIR"), description: "copy files into DIR when unchanged" },
-    RsyncOption { short: None, long: "compare-dest", arg_type: ArgType::Required("DIR"), description: "also compare received files relative to DIR" },
-    RsyncOption { short: None, long: "filter", arg_type: ArgType::Required("RULE"), description: "add a file-filtering RULE" },
-    RsyncOption { short: Some('F'), long: "filter", arg_type: ArgType::Flag, description: "same as --filter='dir-merge /.rsync-filter'" },
-    RsyncOption { short: None, long: "exclude", arg_type: ArgType::Required("PATTERN"), description: "exclude files matching PATTERN" },
-    RsyncOption { short: None, long: "include", arg_type: ArgType::Required("PATTERN"), description: "don't exclude files matching PATTERN" },
-    RsyncOption { short: None, long: "exclude-from", arg_type: ArgType::Required("FILE"), description: "read exclude patterns from FILE" },
-    RsyncOption { short: None, long: "include-from", arg_type: ArgType::Required("FILE"), description: "read include patterns from FILE" },
-    RsyncOption { short: None, long: "files-from", arg_type: ArgType::Required("FILE"), description: "read list of source-file names from FILE" },
-    RsyncOption { short: None, long: "block-size", arg_type: ArgType::Required("SIZE"), description: "force a fixed checksum block-size" },
-    RsyncOption { short: None, long: "checksum-choice", arg_type: ArgType::Required("STR"), description: "choose the file checksum algorithm" },
-    RsyncOption { short: None, long: "compress-choice", arg_type: ArgType::Required("STR"), description: "choose the compression algorithm" },
-    RsyncOption { short: None, long: "compress-level", arg_type: ArgType::Required("NUM"), description: "set compression level" },
-    RsyncOption { short: None, long: "bwlimit", arg_type: ArgType::Required("RATE"), description: "limit I/O bandwidth" },
-    RsyncOption { short: None, long: "timeout", arg_type: ArgType::Required("SECS"), description: "set I/O timeout in seconds" },
-    RsyncOption { short: None, long: "contimeout", arg_type: ArgType::Required("SECS"), description: "set daemon connection timeout" },
-    RsyncOption { short: None, long: "stats", arg_type: ArgType::Flag, description: "give some file-transfer stats" },
-    RsyncOption { short: None, long: "progress", arg_type: ArgType::Flag, description: "show progress during transfer" },
-    RsyncOption { short: None, long: "log-file", arg_type: ArgType::Required("FILE"), description: "log what we're doing to the specified FILE" },
-    RsyncOption { short: None, long: "log-file-format", arg_type: ArgType::Required("FMT"), description: "log updates using the specified FMT" },
-
+    RsyncOption {
+        short: Some('a'),
+        long: "archive",
+        arg_type: ArgType::Flag,
+        description: "archive mode (equivalent to -rlptgoD)",
+    },
+    RsyncOption {
+        short: Some('v'),
+        long: "verbose",
+        arg_type: ArgType::Flag,
+        description: "increase verbosity",
+    },
+    RsyncOption {
+        short: Some('z'),
+        long: "compress",
+        arg_type: ArgType::Optional("LEVEL"),
+        description: "compress during transfer",
+    },
+    RsyncOption {
+        short: Some('r'),
+        long: "recursive",
+        arg_type: ArgType::Flag,
+        description: "recurse into directories",
+    },
+    RsyncOption {
+        short: Some('R'),
+        long: "relative",
+        arg_type: ArgType::Flag,
+        description: "use relative path names",
+    },
+    RsyncOption {
+        short: Some('H'),
+        long: "hard-links",
+        arg_type: ArgType::Flag,
+        description: "preserve hard links",
+    },
+    RsyncOption {
+        short: Some('A'),
+        long: "acls",
+        arg_type: ArgType::Flag,
+        description: "preserve ACLs",
+    },
+    RsyncOption {
+        short: Some('X'),
+        long: "xattrs",
+        arg_type: ArgType::Flag,
+        description: "preserve extended attributes",
+    },
+    RsyncOption {
+        short: Some('o'),
+        long: "owner",
+        arg_type: ArgType::Flag,
+        description: "preserve owner (super-user only)",
+    },
+    RsyncOption {
+        short: Some('g'),
+        long: "group",
+        arg_type: ArgType::Flag,
+        description: "preserve group",
+    },
+    RsyncOption {
+        short: Some('D'),
+        long: "devices",
+        arg_type: ArgType::Flag,
+        description: "preserve device files (super-user only)",
+    },
+    RsyncOption {
+        short: Some('t'),
+        long: "times",
+        arg_type: ArgType::Flag,
+        description: "preserve modification times",
+    },
+    RsyncOption {
+        short: Some('S'),
+        long: "sparse",
+        arg_type: ArgType::Flag,
+        description: "handle sparse files efficiently",
+    },
+    RsyncOption {
+        short: Some('n'),
+        long: "dry-run",
+        arg_type: ArgType::Flag,
+        description: "perform a trial run with no changes",
+    },
+    RsyncOption {
+        short: Some('c'),
+        long: "checksum",
+        arg_type: ArgType::Flag,
+        description: "skip based on checksum, not mod-time & size",
+    },
+    RsyncOption {
+        short: Some('h'),
+        long: "human-readable",
+        arg_type: ArgType::Flag,
+        description: "output numbers in human-readable format",
+    },
+    RsyncOption {
+        short: Some('i'),
+        long: "itemize-changes",
+        arg_type: ArgType::Flag,
+        description: "output a change-summary for all updates",
+    },
+    RsyncOption {
+        short: Some('P'),
+        long: "partial",
+        arg_type: ArgType::Flag,
+        description: "keep partial files & show progress (same as --partial --progress)",
+    },
+    RsyncOption {
+        short: None,
+        long: "delete",
+        arg_type: ArgType::Flag,
+        description: "delete extraneous files from dest dirs",
+    },
+    RsyncOption {
+        short: None,
+        long: "delete-excluded",
+        arg_type: ArgType::Flag,
+        description: "also delete excluded files from dest dirs",
+    },
+    RsyncOption {
+        short: None,
+        long: "remove-source-files",
+        arg_type: ArgType::Flag,
+        description: "sender removes synchronized files",
+    },
+    RsyncOption {
+        short: Some('u'),
+        long: "update",
+        arg_type: ArgType::Flag,
+        description: "skip files that are newer on the receiver",
+    },
+    RsyncOption {
+        short: Some('q'),
+        long: "quiet",
+        arg_type: ArgType::Flag,
+        description: "suppress non-error messages",
+    },
+    RsyncOption {
+        short: Some('e'),
+        long: "rsh",
+        arg_type: ArgType::Required("COMMAND"),
+        description: "specify the remote shell to use",
+    },
+    RsyncOption {
+        short: None,
+        long: "rsync-path",
+        arg_type: ArgType::Required("PROGRAM"),
+        description: "specify the rsync to run on remote machine",
+    },
+    RsyncOption {
+        short: None,
+        long: "partial-dir",
+        arg_type: ArgType::Required("DIR"),
+        description: "put partial transfers in DIR",
+    },
+    RsyncOption {
+        short: None,
+        long: "backup-dir",
+        arg_type: ArgType::Required("DIR"),
+        description: "make backups into DIR",
+    },
+    RsyncOption {
+        short: None,
+        long: "link-dest",
+        arg_type: ArgType::Required("DIR"),
+        description: "hardlink to files in DIR when unchanged",
+    },
+    RsyncOption {
+        short: None,
+        long: "copy-dest",
+        arg_type: ArgType::Required("DIR"),
+        description: "copy files into DIR when unchanged",
+    },
+    RsyncOption {
+        short: None,
+        long: "compare-dest",
+        arg_type: ArgType::Required("DIR"),
+        description: "also compare received files relative to DIR",
+    },
+    RsyncOption {
+        short: None,
+        long: "filter",
+        arg_type: ArgType::Required("RULE"),
+        description: "add a file-filtering RULE",
+    },
+    RsyncOption {
+        short: Some('F'),
+        long: "filter",
+        arg_type: ArgType::Flag,
+        description: "same as --filter='dir-merge /.rsync-filter'",
+    },
+    RsyncOption {
+        short: None,
+        long: "exclude",
+        arg_type: ArgType::Required("PATTERN"),
+        description: "exclude files matching PATTERN",
+    },
+    RsyncOption {
+        short: None,
+        long: "include",
+        arg_type: ArgType::Required("PATTERN"),
+        description: "don't exclude files matching PATTERN",
+    },
+    RsyncOption {
+        short: None,
+        long: "exclude-from",
+        arg_type: ArgType::Required("FILE"),
+        description: "read exclude patterns from FILE",
+    },
+    RsyncOption {
+        short: None,
+        long: "include-from",
+        arg_type: ArgType::Required("FILE"),
+        description: "read include patterns from FILE",
+    },
+    RsyncOption {
+        short: None,
+        long: "files-from",
+        arg_type: ArgType::Required("FILE"),
+        description: "read list of source-file names from FILE",
+    },
+    RsyncOption {
+        short: None,
+        long: "block-size",
+        arg_type: ArgType::Required("SIZE"),
+        description: "force a fixed checksum block-size",
+    },
+    RsyncOption {
+        short: None,
+        long: "checksum-choice",
+        arg_type: ArgType::Required("STR"),
+        description: "choose the file checksum algorithm",
+    },
+    RsyncOption {
+        short: None,
+        long: "compress-choice",
+        arg_type: ArgType::Required("STR"),
+        description: "choose the compression algorithm",
+    },
+    RsyncOption {
+        short: None,
+        long: "compress-level",
+        arg_type: ArgType::Required("NUM"),
+        description: "set compression level",
+    },
+    RsyncOption {
+        short: None,
+        long: "bwlimit",
+        arg_type: ArgType::Required("RATE"),
+        description: "limit I/O bandwidth",
+    },
+    RsyncOption {
+        short: None,
+        long: "timeout",
+        arg_type: ArgType::Required("SECS"),
+        description: "set I/O timeout in seconds",
+    },
+    RsyncOption {
+        short: None,
+        long: "contimeout",
+        arg_type: ArgType::Required("SECS"),
+        description: "set daemon connection timeout",
+    },
+    RsyncOption {
+        short: None,
+        long: "stats",
+        arg_type: ArgType::Flag,
+        description: "give some file-transfer stats",
+    },
+    RsyncOption {
+        short: None,
+        long: "progress",
+        arg_type: ArgType::Flag,
+        description: "show progress during transfer",
+    },
+    RsyncOption {
+        short: None,
+        long: "log-file",
+        arg_type: ArgType::Required("FILE"),
+        description: "log what we're doing to the specified FILE",
+    },
+    RsyncOption {
+        short: None,
+        long: "log-file-format",
+        arg_type: ArgType::Required("FMT"),
+        description: "log updates using the specified FMT",
+    },
     // ── Additional common rsync flags ──────────────────────────
-    RsyncOption { short: Some('x'), long: "one-file-system", arg_type: ArgType::Flag, description: "don't cross filesystem boundaries" },
-    RsyncOption { short: Some('l'), long: "links", arg_type: ArgType::Flag, description: "copy symlinks as symlinks" },
-    RsyncOption { short: Some('p'), long: "perms", arg_type: ArgType::Flag, description: "preserve permissions" },
-    RsyncOption { short: Some('b'), long: "backup", arg_type: ArgType::Flag, description: "make backups (see --backup-dir)" },
-    RsyncOption { short: Some('W'), long: "whole-file", arg_type: ArgType::Flag, description: "copy files whole (without delta-xfer)" },
-    RsyncOption { short: Some('C'), long: "cvs-exclude", arg_type: ArgType::Flag, description: "auto-ignore files in the same way CVS does" },
-    RsyncOption { short: None, long: "existing", arg_type: ArgType::Flag, description: "skip creating new files on receiver" },
-    RsyncOption { short: None, long: "ignore-existing", arg_type: ArgType::Flag, description: "skip updating files that exist on receiver" },
+    RsyncOption {
+        short: Some('x'),
+        long: "one-file-system",
+        arg_type: ArgType::Flag,
+        description: "don't cross filesystem boundaries",
+    },
+    RsyncOption {
+        short: Some('l'),
+        long: "links",
+        arg_type: ArgType::Flag,
+        description: "copy symlinks as symlinks",
+    },
+    RsyncOption {
+        short: Some('p'),
+        long: "perms",
+        arg_type: ArgType::Flag,
+        description: "preserve permissions",
+    },
+    RsyncOption {
+        short: Some('b'),
+        long: "backup",
+        arg_type: ArgType::Flag,
+        description: "make backups (see --backup-dir)",
+    },
+    RsyncOption {
+        short: Some('W'),
+        long: "whole-file",
+        arg_type: ArgType::Flag,
+        description: "copy files whole (without delta-xfer)",
+    },
+    RsyncOption {
+        short: Some('C'),
+        long: "cvs-exclude",
+        arg_type: ArgType::Flag,
+        description: "auto-ignore files in the same way CVS does",
+    },
+    RsyncOption {
+        short: None,
+        long: "existing",
+        arg_type: ArgType::Flag,
+        description: "skip creating new files on receiver",
+    },
+    RsyncOption {
+        short: None,
+        long: "ignore-existing",
+        arg_type: ArgType::Flag,
+        description: "skip updating files that exist on receiver",
+    },
 ];
 
 /// Build a short → option lookup map.
@@ -260,7 +545,10 @@ mod tests {
 
     #[test]
     fn test_option_table_not_empty() {
-        assert!(!RSYNC_OPTIONS.is_empty(), "option table should have entries");
+        assert!(
+            !RSYNC_OPTIONS.is_empty(),
+            "option table should have entries"
+        );
     }
 
     #[test]
@@ -279,7 +567,10 @@ mod tests {
         assert!(map.contains_key("verbose"), "should have --verbose");
         assert!(map.contains_key("compress"), "should have --compress");
         assert!(map.contains_key("delete"), "should have --delete");
-        assert!(map.contains_key("delete-excluded"), "should have --delete-excluded");
+        assert!(
+            map.contains_key("delete-excluded"),
+            "should have --delete-excluded"
+        );
         assert_eq!(map.len(), 55, "should have 55 long options");
     }
 

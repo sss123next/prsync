@@ -141,10 +141,7 @@ impl ChunkIndex {
     ///
     /// Creates parent directories as needed.
     pub fn save(&self, root: &Path) -> Result<()> {
-        let relpath = self
-            .path
-            .strip_prefix(root)
-            .unwrap_or(&self.path);
+        let relpath = self.path.strip_prefix(root).unwrap_or(&self.path);
 
         let idx_path = Self::index_path(root, relpath);
 
@@ -195,10 +192,7 @@ impl ChunkIndex {
     /// match). If stale, the index file is silently deleted and `None` is
     /// returned.
     pub fn load(root: &Path, file: &FileEntry) -> Result<Option<Self>> {
-        let relpath = file
-            .path
-            .strip_prefix(root)
-            .unwrap_or(&file.path);
+        let relpath = file.path.strip_prefix(root).unwrap_or(&file.path);
 
         let idx_path = Self::index_path(root, relpath);
 
@@ -272,7 +266,10 @@ impl ChunkIndex {
         // Convert stored mtime back to SystemTime (full nanosecond precision)
         let stored_mtime = if stored_mtime_secs >= 0 {
             std::time::UNIX_EPOCH
-                .checked_add(std::time::Duration::new(stored_mtime_secs as u64, stored_mtime_nsecs))
+                .checked_add(std::time::Duration::new(
+                    stored_mtime_secs as u64,
+                    stored_mtime_nsecs,
+                ))
                 .unwrap_or(std::time::UNIX_EPOCH)
         } else {
             std::time::UNIX_EPOCH // fallback for pre-1970 timestamps
@@ -370,7 +367,7 @@ impl ChunkIndex {
             if path.is_dir() {
                 Self::prune_recursive(&path, root, current)?;
                 // Remove empty directory
-                if path.read_dir().map_or(false, |mut d| d.next().is_none()) {
+                if path.read_dir().is_ok_and(|mut d| d.next().is_none()) {
                     let _ = std::fs::remove_dir(&path);
                 }
             } else if path.extension().is_some_and(|e| e == "idx") {
@@ -467,8 +464,7 @@ mod tests {
         };
 
         // Load
-        let loaded = ChunkIndex::load(&dir, &entry)?
-            .expect("index should load successfully");
+        let loaded = ChunkIndex::load(&dir, &entry)?.expect("index should load successfully");
         assert_eq!(loaded.chunks.len(), chunks.len());
         assert_eq!(loaded.file_size, file_size);
 
@@ -551,18 +547,27 @@ mod tests {
         let chunker = Chunker::new(data.len() as u64, 64);
         let mut chunks = chunker.chunk_all(data);
         for chunk in &mut chunks {
-            chunk.hash = hash::hash_default(&data[chunk.offset as usize..][..chunk.length as usize]);
+            chunk.hash =
+                hash::hash_default(&data[chunk.offset as usize..][..chunk.length as usize]);
         }
 
         let index = ChunkIndex::from_chunks(file_path.clone(), &chunks, data.len() as u64)?;
         index.save(&dir)?;
-        assert!(dir.join(".prsync").join("index").join("todelete.bin.idx").exists());
+        assert!(dir
+            .join(".prsync")
+            .join("index")
+            .join("todelete.bin.idx")
+            .exists());
 
         // Delete the file and prune
         std::fs::remove_file(&file_path)?;
         ChunkIndex::prune_deleted(&dir, &[])?;
 
-        assert!(!dir.join(".prsync").join("index").join("todelete.bin.idx").exists());
+        assert!(!dir
+            .join(".prsync")
+            .join("index")
+            .join("todelete.bin.idx")
+            .exists());
 
         Ok(())
     }

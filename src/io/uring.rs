@@ -43,16 +43,14 @@ impl UringFile {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(path)?;
         Ok(Self { file })
     }
 
     /// Open an existing file without truncation (for incremental sync).
     pub fn open_existing(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)?;
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
         Ok(Self { file })
     }
 
@@ -69,6 +67,11 @@ impl UringFile {
     /// Get the file size.
     pub fn len(&self) -> io::Result<u64> {
         self.file.metadata().map(|m| m.len())
+    }
+
+    /// Whether the file is zero-length.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        self.len().map(|n| n == 0)
     }
 
     /// Set the file size (truncate or extend).

@@ -68,28 +68,42 @@ pub fn setup_signal_handlers() {
 
         // SIGINT / SIGTERM → graceful abort
         let sigint_result = unsafe {
-            libc::signal(libc::SIGINT, handle_sigint as *const () as libc::sighandler_t)
+            libc::signal(
+                libc::SIGINT,
+                handle_sigint as *const () as libc::sighandler_t,
+            )
         };
         if sigint_result != libc::SIG_ERR {
-            ORIGINAL_SIGINT.set(match sigint_result {
-                libc::SIG_DFL => None,
-                libc::SIG_IGN => None,
-                _ => None,
-            }).ok();
+            ORIGINAL_SIGINT
+                .set(match sigint_result {
+                    libc::SIG_DFL => None,
+                    libc::SIG_IGN => None,
+                    _ => None,
+                })
+                .ok();
         }
 
         unsafe {
-            libc::signal(libc::SIGTERM, handle_sigint as *const () as libc::sighandler_t);
+            libc::signal(
+                libc::SIGTERM,
+                handle_sigint as *const () as libc::sighandler_t,
+            );
         }
 
         // SIGUSR1 → print progress
         unsafe {
-            libc::signal(libc::SIGUSR1, handle_sigusr1 as *const () as libc::sighandler_t);
+            libc::signal(
+                libc::SIGUSR1,
+                handle_sigusr1 as *const () as libc::sighandler_t,
+            );
         }
 
         // SIGUSR2 → print stats and exit
         unsafe {
-            libc::signal(libc::SIGUSR2, handle_sigusr2 as *const () as libc::sighandler_t);
+            libc::signal(
+                libc::SIGUSR2,
+                handle_sigusr2 as *const () as libc::sighandler_t,
+            );
         }
 
         // SIGPIPE → ignore (handled by I/O errors)
@@ -152,6 +166,6 @@ mod tests {
         // Fork a child to avoid affecting the test runner's signal state
         // We can't easily fork in Rust, so this is a best-effort test.
         // Instead, we verify the handler compiles and links correctly.
-        assert!(PROGRESS_REQUESTED.load(Ordering::Relaxed) == false);
+        assert!(!PROGRESS_REQUESTED.load(Ordering::Relaxed));
     }
 }

@@ -35,14 +35,10 @@ impl TlsTransport {
     /// If `expected_fingerprint` is `Some`, the server's certificate
     /// is verified against it. If `None`, the connection proceeds
     /// without fingerprint verification (TOFU mode).
-    pub fn connect(
-        host: &str,
-        port: u16,
-        expected_fingerprint: Option<&[u8]>,
-    ) -> Result<Self> {
+    pub fn connect(host: &str, port: u16, expected_fingerprint: Option<&[u8]>) -> Result<Self> {
         let addr = format!("{host}:{port}");
-        let tcp = TcpStream::connect(&addr)
-            .with_context(|| format!("failed to connect to {addr}"))?;
+        let tcp =
+            TcpStream::connect(&addr).with_context(|| format!("failed to connect to {addr}"))?;
         tcp.set_nodelay(true)?;
 
         let server_name = ServerName::try_from(host)
@@ -148,14 +144,14 @@ pub fn accept_tls(
 
     // Parse PEM certificate
     let cert_pem_str = std::str::from_utf8(cert_pem)?;
-    let cert_parsed = parse(cert_pem_str)
-        .map_err(|e| anyhow::anyhow!("failed to parse cert PEM: {e}"))?;
+    let cert_parsed =
+        parse(cert_pem_str).map_err(|e| anyhow::anyhow!("failed to parse cert PEM: {e}"))?;
     let cert_der = CertificateDer::from(cert_parsed.contents().to_vec());
 
     // Parse PEM private key
     let key_pem_str = std::str::from_utf8(key_pem)?;
-    let key_parsed = parse(key_pem_str)
-        .map_err(|e| anyhow::anyhow!("failed to parse key PEM: {e}"))?;
+    let key_parsed =
+        parse(key_pem_str).map_err(|e| anyhow::anyhow!("failed to parse key PEM: {e}"))?;
     let key_der = rustls::pki_types::PrivateKeyDer::from(
         rustls::pki_types::PrivatePkcs8KeyDer::from(key_parsed.contents().to_vec()),
     );
@@ -168,7 +164,10 @@ pub fn accept_tls(
     let conn = rustls::ServerConnection::new(Arc::new(config))
         .context("failed to create TLS server connection")?;
 
-    let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
     let stream = rustls::StreamOwned::new(conn, stream);
 
     Ok(TlsTransportServer { stream, peer })

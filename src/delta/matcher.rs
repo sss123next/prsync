@@ -104,7 +104,11 @@ mod tests {
         let chunks = chunk_and_hash(&src, 256);
         let matcher = DeltaMatcher::new(&src, &dst);
         let missing = matcher.find_missing(&chunks);
-        assert_eq!(missing.len(), chunks.len(), "all chunks missing for different content");
+        assert_eq!(
+            missing.len(),
+            chunks.len(),
+            "all chunks missing for different content"
+        );
     }
 
     #[test]
@@ -119,7 +123,10 @@ mod tests {
         let matcher = DeltaMatcher::new(&src, &dst);
         let missing = matcher.find_missing(&chunks);
 
-        assert!(!missing.is_empty(), "changed src should have missing chunks");
+        assert!(
+            !missing.is_empty(),
+            "changed src should have missing chunks"
+        );
         assert!(
             missing.len() <= 3,
             "should have few missing chunks near the change; missing={}",

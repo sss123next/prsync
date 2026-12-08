@@ -30,16 +30,16 @@ use prsync::delta::rsync_matcher::RsyncMatcher;
 
 /// File sizes for benchmarking.
 const FILE_SIZES: &[u64] = &[
-    1 << 20,   // 1 MiB
-    1 << 24,   // 16 MiB
-    1 << 26,   // 64 MiB
+    1 << 20, // 1 MiB
+    1 << 24, // 16 MiB
+    1 << 26, // 64 MiB
 ];
 
 /// Block sizes to test.
 const BLOCK_SIZES: &[u32] = &[
-    256,    // small blocks → more index entries, higher precision
-    700,    // rsync default block size
-    1024,   // 1 KiB blocks
+    256,  // small blocks → more index entries, higher precision
+    700,  // rsync default block size
+    1024, // 1 KiB blocks
 ];
 
 // ── index_blocks() benchmarks ───────────────────────────────────

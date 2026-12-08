@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::bench_suite::{BenchResult, bytes_human};
+use crate::bench_suite::{bytes_human, BenchResult};
 
 /// Standard report column format — avoids duplication for the transpose
 /// variant used in the Markdown table.
@@ -18,7 +18,10 @@ fn result_row(r: &BenchResult) -> String {
         format!("{:.1}", r.throughput_mbps)
     };
     let apparent = if r.n_runs > 1 {
-        format!("{:.1} ± {:.1}", r.apparent_throughput_mbps, r.apparent_throughput_std_mbps)
+        format!(
+            "{:.1} ± {:.1}",
+            r.apparent_throughput_mbps, r.apparent_throughput_std_mbps
+        )
     } else {
         format!("{:.1}", r.apparent_throughput_mbps)
     };
@@ -106,10 +109,16 @@ pub struct BestConfigs {
 impl BenchReport {
     /// Identify the best configurations from the results.
     pub fn best_configs(&self) -> BestConfigs {
-        let mut bests = self.results.iter()
+        let mut bests = self
+            .results
+            .iter()
             .filter(|r| r.error.is_none())
             .collect::<Vec<_>>();
-        bests.sort_by(|a, b| b.throughput_mbps.partial_cmp(&a.throughput_mbps).unwrap_or(std::cmp::Ordering::Equal));
+        bests.sort_by(|a, b| {
+            b.throughput_mbps
+                .partial_cmp(&a.throughput_mbps)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         let fastest = bests.first().cloned().cloned().unwrap_or(
             // fallback empty result
@@ -133,22 +142,48 @@ impl BenchReport {
                 throughput_std_mbps: 0.0,
                 apparent_throughput_std_mbps: 0.0,
                 error: None,
-            }
+            },
         );
 
-        let best_tcp = self.results.iter()
-            .filter(|r| r.config.transport == crate::transfer::transport::ConnType::Tcp && r.error.is_none())
-            .max_by(|a, b| a.throughput_mbps.partial_cmp(&b.throughput_mbps).unwrap_or(std::cmp::Ordering::Equal))
-            .cloned().unwrap_or(fastest.clone());
+        let best_tcp = self
+            .results
+            .iter()
+            .filter(|r| {
+                r.config.transport == crate::transfer::transport::ConnType::Tcp && r.error.is_none()
+            })
+            .max_by(|a, b| {
+                a.throughput_mbps
+                    .partial_cmp(&b.throughput_mbps)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .cloned()
+            .unwrap_or(fastest.clone());
 
-        let best_tls = self.results.iter()
-            .filter(|r| r.config.transport == crate::transfer::transport::ConnType::Tls && r.error.is_none())
-            .max_by(|a, b| a.throughput_mbps.partial_cmp(&b.throughput_mbps).unwrap_or(std::cmp::Ordering::Equal))
+        let best_tls = self
+            .results
+            .iter()
+            .filter(|r| {
+                r.config.transport == crate::transfer::transport::ConnType::Tls && r.error.is_none()
+            })
+            .max_by(|a, b| {
+                a.throughput_mbps
+                    .partial_cmp(&b.throughput_mbps)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .cloned();
 
-        let best_quic = self.results.iter()
-            .filter(|r| r.config.transport == crate::transfer::transport::ConnType::Quic && r.error.is_none())
-            .max_by(|a, b| a.throughput_mbps.partial_cmp(&b.throughput_mbps).unwrap_or(std::cmp::Ordering::Equal))
+        let best_quic = self
+            .results
+            .iter()
+            .filter(|r| {
+                r.config.transport == crate::transfer::transport::ConnType::Quic
+                    && r.error.is_none()
+            })
+            .max_by(|a, b| {
+                a.throughput_mbps
+                    .partial_cmp(&b.throughput_mbps)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .cloned();
 
         let mut recommendations = Vec::new();

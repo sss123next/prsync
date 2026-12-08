@@ -109,7 +109,8 @@ mod tests {
             // Verify /sys/class/net is either absent or empty to confirm isolation.
             let net_dir = std::path::Path::new("/sys/class/net");
             if net_dir.exists() {
-                let has_entries = net_dir.read_dir()
+                let has_entries = net_dir
+                    .read_dir()
                     .map(|mut d| d.next().is_some())
                     .unwrap_or(false);
                 if has_entries {

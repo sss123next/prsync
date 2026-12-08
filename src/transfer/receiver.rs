@@ -1,10 +1,10 @@
 //! Receiving engine — accepts file manifests, compares with local
 //! files, requests missing chunks, and reconstructs files.
 
+use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use anyhow::{Context, Result};
 
 use xattr;
 
@@ -12,7 +12,7 @@ use crate::cli::args::adaptive_target;
 use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
 use crate::delta::patch::{find_received_chunks, should_resume};
 use crate::io::positional::PositionalWriter;
-use crate::transfer::proto::codec::{decode_frame, encode_frame};
+use crate::transfer::proto::codec::{check_frame_len, decode_frame, encode_frame};
 use crate::transfer::proto::frame::{FileInfo, Frame};
 use crate::transfer::proto::manifest::find_missing_chunks;
 use crate::transfer::transport::Transport;
@@ -20,6 +20,15 @@ use crate::transfer::workpool::WorkPool;
 use crate::utils::progress::FileProgress;
 
 use super::pipeline::SyncStats;
+
+/// Fixed header of a `ChunkData` / `CompressedChunkData` frame on the wire:
+/// tag (1) + offset (8) + length (4) + hash (16).
+const CHUNK_HEADER_LEN: usize = 29;
+
+/// Size of the per-connection frame buffer that chunk receipts are read into.
+/// It grows on demand for a larger frame and is never handed back, so a long
+/// transfer pays one allocation rather than one per chunk.
+const REUSABLE_FRAME_CAP: usize = 8 * 1024 * 1024 + 64;
 
 /// Receive a single file from the sender over the given transport.
 ///
@@ -54,7 +63,16 @@ pub fn receive_file(
         }
     };
 
-    receive_file_from_manifest(transport, dest, &manifest, compress, compress_algo, compress_level, progress, false)
+    receive_file_from_manifest(
+        transport,
+        dest,
+        &manifest,
+        compress,
+        compress_algo,
+        compress_level,
+        progress,
+        false,
+    )
 }
 
 /// Outcome of planning a file receive — used both by the per-file
@@ -68,6 +86,12 @@ pub struct ReceivePlan {
     pub request_hashes: Vec<[u8; 16]>,
     /// Total chunk count from the manifest.
     pub total_chunks: usize,
+    /// The destination exists but its mtime differs from the manifest's.
+    ///
+    /// Callers use this to skip `utimensat` on files that already carry the
+    /// right timestamp — the common case on a re-sync, where the syscall would
+    /// otherwise run once per file for nothing.
+    pub mtime_mismatch: bool,
 }
 
 impl ReceivePlan {
@@ -85,22 +109,26 @@ pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan
     let total_chunks = manifest.chunks.len();
 
     // ── Determine which chunks are missing locally ──────────────
+    // A file that does not exist has to be written, and writing stamps it with
+    // the current time, so its mtime always needs correcting afterwards.
+    let mut mtime_mismatch = true;
     let (all_missing_hashes, _received_count) = if full_dest.exists() {
         let meta = full_dest
             .metadata()
             .with_context(|| format!("failed to stat: {}", full_dest.display()))?;
         let local_len = meta.len();
+        let local_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        mtime_mismatch = local_mtime != manifest.mtime;
 
         if local_len == manifest.size {
             // Fast path: mtime + size match — file is likely identical.
             // Avoid re-chunking and re-hashing the entire local file.
-            let local_mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            if local_mtime == manifest.mtime {
+            if !mtime_mismatch {
                 // All chunks are present — no transfer needed.
                 (Vec::new(), manifest.chunks.len())
             } else {
@@ -133,9 +161,8 @@ pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan
                     );
                 }
             }
-            let received =
-                find_received_chunks(&full_dest, &manifest.chunks)
-                    .with_context(|| format!("resume scan failed: {}", full_dest.display()))?;
+            let received = find_received_chunks(&full_dest, &manifest.chunks)
+                .with_context(|| format!("resume scan failed: {}", full_dest.display()))?;
             let received_set: std::collections::HashSet<[u8; 16]> =
                 received.iter().cloned().collect();
             let missing: Vec<_> = manifest
@@ -179,7 +206,22 @@ pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan
         inline_hashes,
         request_hashes,
         total_chunks,
+        mtime_mismatch,
     })
+}
+
+/// Sets a file's mtime, reporting rather than swallowing a failure.
+///
+/// A timestamp we failed to write is not cosmetic: the next sync decides
+/// "already identical" from mtime + size, so a stale mtime either forces a
+/// pointless re-chunk or, worse, hides a real difference.
+pub fn apply_mtime(path: &Path, mtime_secs: u64) {
+    if let Err(e) = set_file_mtime(path, mtime_secs) {
+        eprintln!(
+            "prsync: warning: failed to set mtime on {}: {e}",
+            path.display()
+        );
+    }
 }
 
 /// Receive a file given a pre-decoded manifest.
@@ -194,6 +236,9 @@ pub fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<ReceivePlan
 /// If the destination file already exists (even if partially),
 /// the receiver scans existing data to find fully-received chunks
 /// and requests only the truly missing ones from the sender.
+// One argument over the limit; every value is already threaded through the
+// chunk-transfer helpers below.
+#[expect(clippy::too_many_arguments)]
 pub fn receive_file_from_manifest(
     transport: &mut dyn Transport,
     dest: &Path,
@@ -228,8 +273,9 @@ pub fn receive_file_from_manifest(
                     .read(true)
                     .open(&full_dest)
                     .with_context(|| format!("failed to open partial: {}", full_dest.display()))?;
-                file.set_len(manifest.size)
-                    .with_context(|| format!("failed to extend partial file: {}", full_dest.display()))?;
+                file.set_len(manifest.size).with_context(|| {
+                    format!("failed to extend partial file: {}", full_dest.display())
+                })?;
                 PositionalWriter::from_file(file, full_dest.display().to_string())?
             } else {
                 let file = std::fs::OpenOptions::new()
@@ -245,8 +291,11 @@ pub fn receive_file_from_manifest(
         let mut bytes_sent: u64 = 0;
         for chunk in &manifest.chunks {
             if let Some(ref data) = chunk.data {
-                writer.write_at_pwrite(chunk.offset, data)
-                    .with_context(|| format!("failed to write inline data at offset {}", chunk.offset))?;
+                writer
+                    .write_at_pwrite(chunk.offset, data)
+                    .with_context(|| {
+                        format!("failed to write inline data at offset {}", chunk.offset)
+                    })?;
                 bytes_sent += data.len() as u64;
                 if let Some(p) = progress {
                     p.update(data.len() as u64);
@@ -265,8 +314,9 @@ pub fn receive_file_from_manifest(
                 transport.flush()?;
             } // else: batch mode — Complete was already in BatchFileResponse
 
-            // Preserve source mtime on the destination file.
-            set_file_mtime(&full_dest, manifest.mtime).ok();
+            // Inline data was just written, which stamped the file with the
+            // current time — restore the source mtime.
+            apply_mtime(&full_dest, manifest.mtime);
 
             return Ok(SyncStats {
                 total_chunks: manifest.chunks.len(),
@@ -295,8 +345,12 @@ pub fn receive_file_from_manifest(
             transport.write_all(&encoded)?;
             transport.flush()?;
 
-            // Fix mtime so subsequent syncs can skip via mtime+size.
-            set_file_mtime(&full_dest, manifest.mtime).ok();
+            // Fix mtime so subsequent syncs can skip via mtime+size.  Nothing
+            // was written on this path, so only pay for the syscall when the
+            // timestamp really is wrong.
+            if plan.mtime_mismatch {
+                apply_mtime(&full_dest, manifest.mtime);
+            }
 
             return Ok(SyncStats {
                 total_chunks: manifest.chunks.len(),
@@ -316,11 +370,27 @@ pub fn receive_file_from_manifest(
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("failed to create dir: {}", parent.display()))?;
             }
-            std::fs::write(&full_dest, &[])
+            std::fs::write(&full_dest, [])
                 .with_context(|| format!("failed to create empty file: {}", full_dest.display()))?;
         }
-        // Fix mtime so subsequent syncs can skip via mtime+size.
-        set_file_mtime(&full_dest, manifest.mtime).ok();
+        let mut created_now = false;
+        if full_dest.is_dir() {
+            // Should not happen, but skip to avoid errors
+        } else if !full_dest.exists() && manifest.size == 0 {
+            if let Some(parent) = full_dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create dir: {}", parent.display()))?;
+            }
+            std::fs::write(&full_dest, [])
+                .with_context(|| format!("failed to create empty file: {}", full_dest.display()))?;
+            created_now = true;
+        }
+        // Fix mtime so subsequent syncs can skip via mtime+size.  A file we
+        // just created carries the current time and always needs it; a file we
+        // left alone only when it is actually off.
+        if created_now || plan.mtime_mismatch {
+            apply_mtime(&full_dest, manifest.mtime);
+        }
 
         return Ok(SyncStats {
             total_chunks: manifest.chunks.len(),
@@ -350,8 +420,9 @@ pub fn receive_file_from_manifest(
                 .read(true)
                 .open(&full_dest)
                 .with_context(|| format!("failed to reopen partial: {}", full_dest.display()))?;
-            file.set_len(manifest.size)
-                .with_context(|| format!("failed to extend partial file: {}", full_dest.display()))?;
+            file.set_len(manifest.size).with_context(|| {
+                format!("failed to extend partial file: {}", full_dest.display())
+            })?;
             PositionalWriter::from_file(file, full_dest.display().to_string())?
         } else {
             let file = std::fs::OpenOptions::new()
@@ -368,8 +439,9 @@ pub fn receive_file_from_manifest(
                 .read(true)
                 .open(&full_dest)
                 .with_context(|| format!("failed to open partial: {}", full_dest.display()))?;
-            file.set_len(manifest.size)
-                .with_context(|| format!("failed to extend partial file: {}", full_dest.display()))?;
+            file.set_len(manifest.size).with_context(|| {
+                format!("failed to extend partial file: {}", full_dest.display())
+            })?;
             PositionalWriter::from_file(file, full_dest.display().to_string())?
         } else {
             let file = std::fs::OpenOptions::new()
@@ -396,9 +468,10 @@ pub fn receive_file_from_manifest(
     let mut bytes_sent: u64 = 0;
     let mut remaining = missing_hashes.len();
 
-    // Pre-allocate reusable buffer for receiving chunk frames — avoids
-    // per-chunk mmap+alloc+copy overhead from read_frame + decode_frame.
-    let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64); // 8 MiB + header
+    // Reusable frame buffer for receiving chunk frames — avoids per-chunk
+    // mmap+alloc overhead.  Allocated and zeroed once here and refilled in
+    // place; `frame_len` bytes of the front are the live frame each iteration.
+    let mut recv_buf = vec![0u8; REUSABLE_FRAME_CAP]; // 8 MiB + header
 
     while remaining > 0 {
         // Read 4-byte length prefix
@@ -406,36 +479,33 @@ pub fn receive_file_from_manifest(
         transport
             .read_exact(&mut len_buf)
             .context("failed to read frame length")?;
-        let frame_len = u32::from_le_bytes(len_buf) as usize;
+        let frame_len = check_frame_len(u32::from_le_bytes(len_buf) as usize)?;
 
-        // Read frame payload into reusable buffer (tag + payload)
-        recv_buf.clear();
-        recv_buf.reserve(frame_len);
-        // SAFETY: read_exact writes exactly frame_len bytes on success
-        #[allow(unsafe_code)]
-        unsafe {
-            recv_buf.set_len(frame_len);
+        // Read frame payload (tag + payload) into the reusable buffer.
+        if frame_len > recv_buf.len() {
+            recv_buf.resize(frame_len, 0);
         }
         transport
-            .read_exact(&mut recv_buf)
+            .read_exact(&mut recv_buf[..frame_len])
             .context("failed to read frame payload")?;
-
-        let tag = recv_buf[0];
+        let buf: &[u8] = &recv_buf[..frame_len];
+        let tag = buf[0];
         match tag {
             0x04 => {
                 // ChunkData: [tag:1][offset:8][length:4][hash:16][data…]
-                let offset = u64::from_le_bytes(
-                    recv_buf[1..9].try_into().unwrap(),
-                );
-                let data = &recv_buf[29..];
-                writer
-                    .write_at(offset, data)
-                    .with_context(|| {
-                        format!(
-                            "failed to write at offset {offset} in {}",
-                            full_dest.display()
-                        )
-                    })?;
+                if frame_len < CHUNK_HEADER_LEN {
+                    anyhow::bail!(
+                        "truncated ChunkData frame: {frame_len} bytes, need {CHUNK_HEADER_LEN}"
+                    );
+                }
+                let offset = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                let data = &buf[CHUNK_HEADER_LEN..];
+                writer.write_at(offset, data).with_context(|| {
+                    format!(
+                        "failed to write at offset {offset} in {}",
+                        full_dest.display()
+                    )
+                })?;
                 bytes_sent += data.len() as u64;
                 remaining -= 1;
                 if let Some(p) = progress {
@@ -444,13 +514,15 @@ pub fn receive_file_from_manifest(
             }
             0x12 => {
                 // CompressedChunkData: same header layout, data = compressed
-                let offset = u64::from_le_bytes(
-                    recv_buf[1..9].try_into().unwrap(),
-                );
-                let uncompressed_length = u32::from_le_bytes(
-                    recv_buf[9..13].try_into().unwrap(),
-                );
-                let compressed = &recv_buf[29..];
+                if frame_len < CHUNK_HEADER_LEN {
+                    anyhow::bail!(
+                        "truncated CompressedChunkData frame: {frame_len} bytes, \
+                         need {CHUNK_HEADER_LEN}"
+                    );
+                }
+                let offset = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                let uncompressed_length = u32::from_le_bytes(buf[9..13].try_into().unwrap());
+                let compressed = &buf[CHUNK_HEADER_LEN..];
                 let decompressed = compressor
                     .as_ref()
                     .context("received compressed data but compressor not configured")?
@@ -468,14 +540,12 @@ pub fn receive_file_from_manifest(
                         decompressed.len(),
                     );
                 }
-                writer
-                    .write_at(offset, &decompressed)
-                    .with_context(|| {
-                        format!(
-                            "failed to write at offset {offset} in {}",
-                            full_dest.display()
-                        )
-                    })?;
+                writer.write_at(offset, &decompressed).with_context(|| {
+                    format!(
+                        "failed to write at offset {offset} in {}",
+                        full_dest.display()
+                    )
+                })?;
                 bytes_sent += compressed.len() as u64;
                 remaining -= 1;
                 if let Some(p) = progress {
@@ -483,18 +553,19 @@ pub fn receive_file_from_manifest(
                 }
             }
             _ => {
-                // Fall back to full decode for non-chunk frames
-                let (chunk_frame, _) = crate::transfer::proto::codec::decode_frame(
-                    &recv_buf,
-                )?;
+                // Fall back to full decode for non-chunk frames.  The buffer
+                // holds tag + payload only, so put the length prefix back
+                // before handing it to the codec.
+                let mut full = Vec::with_capacity(4 + frame_len);
+                full.extend_from_slice(&(frame_len as u32).to_le_bytes());
+                full.extend_from_slice(buf);
+                let (chunk_frame, _) = crate::transfer::proto::codec::decode_frame(&full)?;
                 match chunk_frame {
                     Frame::Error { code, message } => {
                         anyhow::bail!("sender error {code}: {message}");
                     }
                     other => {
-                        anyhow::bail!(
-                            "expected ChunkData or CompressedChunkData, got: {other}"
-                        );
+                        anyhow::bail!("expected ChunkData or CompressedChunkData, got: {other}");
                     }
                 }
             }
@@ -514,8 +585,10 @@ pub fn receive_file_from_manifest(
                 if name.starts_with("security.") || name.starts_with("system.") {
                     continue;
                 }
-                eprintln!("prsync: warning: failed to set xattr {name} on {}: {e}",
-                    full_dest.display());
+                eprintln!(
+                    "prsync: warning: failed to set xattr {name} on {}: {e}",
+                    full_dest.display()
+                );
             }
         }
     }
@@ -525,8 +598,9 @@ pub fn receive_file_from_manifest(
         .with_context(|| format!("failed to remove checkpoint for {}", full_dest.display()))?;
 
     // Preserve source mtime on the destination file so subsequent
-    // syncs can skip it via mtime+size comparison.
-    set_file_mtime(&full_dest, manifest.mtime).ok();
+    // syncs can skip it via mtime+size comparison.  The chunks above
+    // rewrote the file, so its timestamp is the current time.
+    apply_mtime(&full_dest, manifest.mtime);
 
     // Send Complete
     let complete = Frame::Complete { status: 0 };
@@ -547,8 +621,14 @@ pub fn receive_file_from_manifest(
 pub fn set_file_mtime(path: &Path, mtime_secs: u64) -> std::io::Result<()> {
     let secs = mtime_secs as i64;
     let times = [
-        libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
-        libc::timespec { tv_sec: secs, tv_nsec: 0 },
+        libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
+        libc::timespec {
+            tv_sec: secs,
+            tv_nsec: 0,
+        },
     ];
     let path_c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))?;
@@ -674,7 +754,7 @@ pub fn receive_file_parallel(
             let _comp_ref = &compressor;
             let handle = s.spawn(move || {
                 let mut count = 0usize;
-                let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
+                let mut recv_buf = vec![0u8; REUSABLE_FRAME_CAP];
                 // Read frames until EOF
                 loop {
                     // Read 4-byte length prefix
@@ -692,46 +772,52 @@ pub fn receive_file_parallel(
                             return Err(anyhow::anyhow!("failed to read frame length: {e}"));
                         }
                     }
-                    let frame_len = u32::from_le_bytes(len_buf) as usize;
+                    let frame_len = match check_frame_len(u32::from_le_bytes(len_buf) as usize) {
+                        Ok(len) => len,
+                        Err(e) => return Err(e.context("bad frame length from peer")),
+                    };
 
-                    // Read frame payload
-                    recv_buf.clear();
-                    recv_buf.reserve(frame_len);
-                    #[allow(unsafe_code)]
-                    unsafe {
-                        recv_buf.set_len(frame_len);
+                    // Read frame payload into the reusable buffer.
+                    if frame_len > recv_buf.len() {
+                        recv_buf.resize(frame_len, 0);
                     }
-                    transport
-                        .read_exact(&mut recv_buf)
-                        .with_context(|| "failed to read frame payload")?;
+                    if let Err(e) = transport.read_exact(&mut recv_buf[..frame_len]) {
+                        return Err(anyhow::anyhow!("failed to read frame payload: {e}"));
+                    }
+                    let buf: &[u8] = &recv_buf[..frame_len];
 
-                    let tag = recv_buf[0];
+                    let tag = buf[0];
                     match tag {
                         0x04 => {
                             // Uncompressed: write directly (fast path)
-                            let offset = u64::from_le_bytes(
-                                recv_buf[1..9].try_into().unwrap(),
-                            );
-                            let data = &recv_buf[29..];
-                            writer_arc
-                                .write_at_pwrite(offset, data)
-                                .with_context(|| {
-                                    format!("pwrite failed at offset {offset} in {dest_ref}")
-                                })?;
+                            if frame_len < CHUNK_HEADER_LEN {
+                                anyhow::bail!(
+                                    "truncated ChunkData frame: {frame_len} bytes, \
+                                     need {CHUNK_HEADER_LEN}"
+                                );
+                            }
+                            let offset = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                            let data = &buf[CHUNK_HEADER_LEN..];
+                            writer_arc.write_at_pwrite(offset, data).with_context(|| {
+                                format!("pwrite failed at offset {offset} in {dest_ref}")
+                            })?;
                             bytes_ref.fetch_add(data.len() as u64, Ordering::Relaxed);
                             count += 1;
                         }
                         0x12 => {
                             // Compressed: offload decompress + write to work pool.
                             // Compressor is stateless and cheap to create per task.
-                            let offset = u64::from_le_bytes(
-                                recv_buf[1..9].try_into().unwrap(),
-                            );
-                            let uncompressed_length = u32::from_le_bytes(
-                                recv_buf[9..13].try_into().unwrap(),
-                            );
+                            if frame_len < CHUNK_HEADER_LEN {
+                                anyhow::bail!(
+                                    "truncated CompressedChunkData frame: {frame_len} bytes, \
+                                     need {CHUNK_HEADER_LEN}"
+                                );
+                            }
+                            let offset = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                            let uncompressed_length =
+                                u32::from_le_bytes(buf[9..13].try_into().unwrap());
                             // Copy compressed data into owned Vec for 'static lifetime
-                            let compressed = recv_buf[29..].to_vec();
+                            let compressed = buf[CHUNK_HEADER_LEN..].to_vec();
                             let compressed_len = compressed.len();
                             let w = Arc::clone(&writer_arc);
                             let p = Arc::clone(&pending_ref);
@@ -810,8 +896,9 @@ pub fn receive_file_parallel(
         .finalize()
         .with_context(|| format!("failed to fsync: {}", full_dest.display()))?;
 
-    // Preserve source mtime on the destination file.
-    set_file_mtime(&full_dest, manifest.mtime).ok();
+    // Preserve source mtime on the destination file; the parallel receive
+    // above rewrote it, so its timestamp is the current time.
+    apply_mtime(&full_dest, manifest.mtime);
 
     // Send Complete on control stream
     let complete = Frame::Complete { status: 0 };
@@ -831,17 +918,7 @@ pub fn receive_file_parallel(
 
 /// Read a complete frame from a transport.
 fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    transport
-        .read_exact(&mut len_buf)
-        .context("failed to read frame length")?;
-    let frame_len = u32::from_le_bytes(len_buf) as usize;
-    let mut frame_buf = vec![0u8; frame_len + 4];
-    frame_buf[..4].copy_from_slice(&len_buf);
-    transport
-        .read_exact(&mut frame_buf[4..])
-        .context("failed to read frame payload")?;
-    Ok(frame_buf)
+    crate::transfer::proto::codec::read_frame(transport)
 }
 
 #[cfg(test)]
@@ -912,7 +989,9 @@ mod tests {
 
             // Control: send ChunkRequest for all hashes
             let hashes: Vec<[u8; 16]> = manifest.chunks.iter().map(|c| c.hash).collect();
-            let req = Frame::ChunkRequest { chunk_hashes: hashes };
+            let req = Frame::ChunkRequest {
+                chunk_hashes: hashes,
+            };
             let re = proto_codec::encode_frame(&req).expect("encode req");
             t1.write_all(&re).expect("write req");
             t1.flush().expect("flush req");
@@ -932,7 +1011,9 @@ mod tests {
             assert!(stats.bytes_sent > 0);
         });
 
-        let port = ready_rx.recv_timeout(Duration::from_secs(10)).expect("port");
+        let port = ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("port");
         std::thread::sleep(Duration::from_millis(50));
 
         let config = TransportConfig {
@@ -946,10 +1027,8 @@ mod tests {
             quic_config: None,
         };
 
-        let stats = send_file_parallel(
-            &config, &src, 64 * 1024, 2, false, CompressionAlgo::Lz4, 1,
-        )
-        .expect("send_file_parallel");
+        let stats = send_file_parallel(&config, &src, 64 * 1024, 2, false, CompressionAlgo::Lz4, 1)
+            .expect("send_file_parallel");
         assert!(stats.bytes_sent > 0);
         assert_eq!(stats.total_chunks, stats.missing_chunks);
 

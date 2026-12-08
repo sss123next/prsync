@@ -173,10 +173,7 @@ mod simd {
     #[inline]
     unsafe fn hsum_i32(v: std::arch::x86_64::__m128i) -> u64 {
         let mut tmp: [i32; 4] = [0; 4];
-        std::arch::x86_64::_mm_storeu_si128(
-            tmp.as_mut_ptr() as *mut std::arch::x86_64::__m128i,
-            v,
-        );
+        std::arch::x86_64::_mm_storeu_si128(tmp.as_mut_ptr() as *mut std::arch::x86_64::__m128i, v);
         (tmp[0] + tmp[1] + tmp[2] + tmp[3]) as u64
     }
 
@@ -196,9 +193,7 @@ mod simd {
 
         // Precompute 16-byte weights.
         // _mm_set_epi8 args are HIGH to LOW; we want byte[0]→16, byte[15]→1.
-        let weights = _mm_set_epi8(
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-        );
+        let weights = _mm_set_epi8(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
         let zero = _mm_setzero_si128();
 
         while i + 16 <= data.len() {
@@ -252,9 +247,7 @@ mod simd {
         let mut i = 0usize;
 
         // Precompute 16-byte weights for each lane.
-        let weights = _mm_set_epi8(
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-        );
+        let weights = _mm_set_epi8(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
         let zero128 = _mm_setzero_si128();
         let weights_lo = _mm_unpacklo_epi8(weights, zero128);
         let weights_hi = _mm_unpackhi_epi8(weights, zero128);
@@ -268,8 +261,8 @@ mod simd {
             let sums_lo = _mm256_extracti128_si256::<0>(sums);
             let sums_hi = _mm256_extracti128_si256::<1>(sums);
             let sums_tot = _mm_add_epi64(sums_lo, sums_hi); // 2 × u64
-            let total_byte_sum = _mm_cvtsi128_si64(sums_tot) as u64
-                + _mm_extract_epi64::<1>(sums_tot) as u64;
+            let total_byte_sum =
+                _mm_cvtsi128_si64(sums_tot) as u64 + _mm_extract_epi64::<1>(sums_tot) as u64;
 
             // ── weighted_sum ─────────────────────────────────────────
             let lo128 = _mm256_extracti128_si256::<0>(block);
@@ -407,12 +400,7 @@ mod tests {
         for i in window_size as usize..data.len() {
             rolling.roll(data[i - window_size as usize], data[i]);
             let expected = adler32(&data[i - window_size as usize + 1..=i]);
-            assert_eq!(
-                rolling.value(),
-                expected,
-                "mismatch at position {}",
-                i
-            );
+            assert_eq!(rolling.value(), expected, "mismatch at position {}", i);
         }
     }
 
@@ -442,7 +430,8 @@ mod tests {
             let expected = adler32_scalar(case);
             let actual = adler32_ab(case);
             assert_eq!(
-                expected, actual,
+                expected,
+                actual,
                 "adler32_ab mismatch at case {idx} (len={})",
                 case.len()
             );
@@ -465,9 +454,8 @@ mod tests {
 
         // Test sizes around SIMD boundaries and common block sizes.
         let sizes: &[usize] = &[
-            0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65,
-            127, 128, 129, 255, 256, 511, 512, 700, 1023, 1024, 4096,
-            10_000,
+            0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 127, 128, 129, 255, 256, 511,
+            512, 700, 1023, 1024, 4096, 10_000,
         ];
 
         for &size in sizes {

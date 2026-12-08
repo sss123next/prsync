@@ -6,10 +6,10 @@
 use anyhow::{Context, Result};
 
 use prsync::cli::args::Args;
-use prsync::transfer::proto::codec::{decode_frame, encode_frame};
+use prsync::transfer::proto::codec::{check_frame_len, decode_frame, encode_frame};
 use prsync::transfer::proto::frame::Frame;
-use prsync::transfer::transport::Transport;
 use prsync::transfer::transport::stdio::StdioTransport;
+use prsync::transfer::transport::Transport;
 
 /// Run the daemon: bind to listen address, accept connections, handle sync.
 ///
@@ -25,7 +25,9 @@ pub fn run_daemon(args: &Args) -> Result<()> {
     eprintln!("prsync: daemon starting on {listen_addr}");
 
     if args.quic {
-        eprintln!("prsync: QUIC daemon mode requested but not yet implemented, falling back to TCP");
+        eprintln!(
+            "prsync: QUIC daemon mode requested but not yet implemented, falling back to TCP"
+        );
         run_tcp_daemon(listen_addr, args)
     } else if args.tls {
         run_tls_daemon(listen_addr, args)
@@ -63,8 +65,8 @@ fn run_server_mode(args: &Args) -> Result<()> {
 
 /// Run a plain TCP daemon.
 fn run_tcp_daemon(addr: &str, args: &Args) -> Result<()> {
-    let listener = bind_tcp_first_available(addr)
-        .with_context(|| format!("failed to bind to {addr}"))?;
+    let listener =
+        bind_tcp_first_available(addr).with_context(|| format!("failed to bind to {addr}"))?;
 
     let local_addr = listener.local_addr()?;
     eprintln!("prsync: listening on tcp://{}", local_addr);
@@ -155,10 +157,7 @@ fn run_tls_daemon(addr: &str, args: &Args) -> Result<()> {
 
     // Print machine-parseable port for SSH orchestration
     println!("PRSYNC_PORT: {}", local_addr.port());
-    eprintln!(
-        "prsync: server fingerprint: {}",
-        fingerprint_hex(&cert)
-    );
+    eprintln!("prsync: server fingerprint: {}", fingerprint_hex(&cert));
 
     for stream in listener.incoming() {
         let stream = match stream {
@@ -208,10 +207,7 @@ fn run_tls_daemon(addr: &str, args: &Args) -> Result<()> {
 }
 
 /// Handle a single connection: detect protocol, then handle accordingly.
-fn handle_connection(
-    transport: &mut dyn Transport,
-    args: &Args,
-) -> Result<()> {
+fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
     // Read first 5 bytes to detect protocol:
     // - prsync Hello: [length: u32 LE][tag: 0x01]
     // - rsync banner: "@RSYN"
@@ -228,17 +224,19 @@ fn handle_connection(
     // Otherwise, treat as prsync native protocol.
     // We already read the first 5 bytes of what should be a Hello frame
     // (or a Negotiate frame).
-    let frame_len = u32::from_le_bytes([
-        peek_buf[0], peek_buf[1], peek_buf[2], peek_buf[3],
-    ]) as usize;
+    let frame_len =
+        u32::from_le_bytes([peek_buf[0], peek_buf[1], peek_buf[2], peek_buf[3]]) as usize;
     let tag = peek_buf[4];
+    // Both branches below allocate from this length, and this runs before any
+    // handshake completes — refuse a bogus prefix before spending memory.
+    let frame_len = check_frame_len(frame_len)?;
 
     // ── Handle Negotiate frame (auto-negotiation) ──────────────
     let mut negotiated: Option<prsync::transfer::negotiate::NegotiatedSettings> = None;
 
     if tag == 0x13 {
         // Read remaining Negotiate payload
-        let payload_len = if frame_len >= 1 { frame_len - 1 } else { 0 };
+        let payload_len = frame_len.saturating_sub(1);
         let mut payload = vec![0u8; payload_len];
         if payload_len > 0 {
             transport
@@ -252,22 +250,20 @@ fn handle_connection(
         already_read.extend_from_slice(&peek_buf[..5]);
         already_read.extend_from_slice(&payload);
 
-        let (nego_frame, _) = decode_frame(&already_read)
-            .context("failed to decode Negotiate frame")?;
+        let (nego_frame, _) =
+            decode_frame(&already_read).context("failed to decode Negotiate frame")?;
         let remote = prsync::transfer::negotiate::parse_negotiate_frame(&nego_frame)
             .context("expected Negotiate frame")?;
 
         // Run local benchmarks and respond
         let local = prsync::transfer::negotiate::run_cpu_benchmarks();
         let peer_addr = transport.peer_ident();
-        let link = prsync::transfer::negotiate::detect_link_speed(&peer_addr, args.target_speed);
+        let link = prsync::transfer::negotiate::detect_link_speed(peer_addr, args.target_speed);
 
         if args.verbose {
             eprintln!(
                 "prsync: negotiate: peer {} cores, xxh128 {} MB/s — local {} cores",
-                remote.cpu_cores,
-                remote.hash_xxh128_mbps as u64,
-                local.cpu_cores,
+                remote.cpu_cores, remote.hash_xxh128_mbps as u64, local.cpu_cores,
             );
         }
 
@@ -283,7 +279,8 @@ fn handle_connection(
             None => link.mbps.min(remote.link_speed_mbps),
         };
 
-        let settings = prsync::transfer::negotiate::negotiate(&local, &remote, effective_link_mbps, args);
+        let settings =
+            prsync::transfer::negotiate::negotiate(&local, &remote, effective_link_mbps, args);
 
         eprintln!(
             "prsync: negotiated: parallel={} compress={} {} l{} hash={} chunk={}",
@@ -301,17 +298,19 @@ fn handle_connection(
         transport
             .read_exact(&mut hello_peek)
             .context("failed to read Hello frame length after negotiate")?;
-        let hello_len = u32::from_le_bytes([
-            hello_peek[0], hello_peek[1], hello_peek[2], hello_peek[3],
-        ]) as usize;
+        let hello_len =
+            u32::from_le_bytes([hello_peek[0], hello_peek[1], hello_peek[2], hello_peek[3]])
+                as usize;
         let hello_tag = hello_peek[4];
         if hello_tag != 0x01 {
-            send_error_frame(transport, 1, &format!(
-                "expected Hello after Negotiate, got tag {:#04x}", hello_tag
-            ))?;
+            send_error_frame(
+                transport,
+                1,
+                &format!("expected Hello after Negotiate, got tag {:#04x}", hello_tag),
+            )?;
             anyhow::bail!("expected Hello after Negotiate, got tag {:#04x}", hello_tag);
         }
-        let hello_plen = if hello_len >= 1 { hello_len - 1 } else { 0 };
+        let hello_plen = hello_len.saturating_sub(1);
         let mut hello_payload = vec![0u8; hello_plen];
         if hello_plen > 0 {
             transport
@@ -321,10 +320,13 @@ fn handle_connection(
         let mut hello_full = Vec::with_capacity(5 + hello_plen);
         hello_full.extend_from_slice(&hello_peek[..5]);
         hello_full.extend_from_slice(&hello_payload);
-        let (hello_frame, _) = decode_frame(&hello_full)
-            .context("failed to decode Hello frame after negotiate")?;
+        let (hello_frame, _) =
+            decode_frame(&hello_full).context("failed to decode Hello frame after negotiate")?;
         let (version, capabilities) = match hello_frame {
-            Frame::Hello { version, capabilities } => (version, capabilities),
+            Frame::Hello {
+                version,
+                capabilities,
+            } => (version, capabilities),
             _ => {
                 anyhow::bail!("expected Hello frame after Negotiate");
             }
@@ -339,7 +341,7 @@ fn handle_connection(
         }
     } else if tag == 0x01 {
         // Hello frame (no negotiation)
-        let payload_len = if frame_len >= 1 { frame_len - 1 } else { 0 };
+        let payload_len = frame_len.saturating_sub(1);
         let mut payload = vec![0u8; payload_len];
         if payload_len > 0 {
             transport
@@ -351,11 +353,13 @@ fn handle_connection(
         full_frame.extend_from_slice(&peek_buf[..5]);
         full_frame.extend_from_slice(&payload);
 
-        let (hello_frame, _) = decode_frame(&full_frame)
-            .context("failed to decode Hello frame")?;
+        let (hello_frame, _) = decode_frame(&full_frame).context("failed to decode Hello frame")?;
 
         let (version, capabilities) = match hello_frame {
-            Frame::Hello { version, capabilities } => (version, capabilities),
+            Frame::Hello {
+                version,
+                capabilities,
+            } => (version, capabilities),
             other => {
                 send_error_frame(transport, 1, &format!("expected Hello, got {other}"))?;
                 anyhow::bail!("expected Hello, got {other}");
@@ -371,9 +375,14 @@ fn handle_connection(
             );
         }
     } else {
-        send_error_frame(transport, 1, &format!(
-            "expected Hello (0x01) or Negotiate (0x13), got tag {:#04x}", tag
-        ))?;
+        send_error_frame(
+            transport,
+            1,
+            &format!(
+                "expected Hello (0x01) or Negotiate (0x13), got tag {:#04x}",
+                tag
+            ),
+        )?;
         anyhow::bail!("expected Hello or Negotiate, got tag {:#04x}", tag);
     }
 
@@ -432,13 +441,11 @@ fn handle_rsync_connection(
     // 2. Or directly "@RSYNCD: EXIT\n" to close
     //
     // We send EXIT to gracefully close the connection.
-    let exit_msg = format!("@RSYNCD: EXIT\n");
+    let exit_msg = "@RSYNCD: EXIT\n".to_string();
     transport.write_all(exit_msg.as_bytes())?;
     transport.flush()?;
 
-    eprintln!(
-        "prsync: rsync daemon compat not yet implemented, sent EXIT to peer"
-    );
+    eprintln!("prsync: rsync daemon compat not yet implemented, sent EXIT to peer");
 
     Ok(())
 }
@@ -455,9 +462,9 @@ fn handle_prsync_files(
         .unwrap_or_else(|| args.compress);
 
     let effective_algo = negotiated
-        .and_then(|s| prsync::compress::CompressionAlgo::from_str(&s.compress_algo))
+        .and_then(|s| prsync::compress::CompressionAlgo::from_name(&s.compress_algo))
         .unwrap_or_else(|| {
-            prsync::compress::CompressionAlgo::from_str(&args.compress_choice)
+            prsync::compress::CompressionAlgo::from_name(&args.compress_choice)
                 .unwrap_or(prsync::compress::CompressionAlgo::Lz4)
         });
 
@@ -472,22 +479,17 @@ fn handle_prsync_files(
             .with_context(|| format!("failed to create dest root: {}", dest_root.display()))?;
     }
 
+    // Every path in an incoming frame is chosen by the peer; confine all of
+    // them to `dest_root` before touching the filesystem.
+    let jail = prsync::transfer::proto::security::PathJailer::new(&dest_root)?;
+
     // Receive files until EndOfTree
     let mut file_count = 0usize;
-    let mut received_paths: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
-    loop {
-        let frame_buf = match read_frame_optional(transport) {
-            Some(buf) => buf,
-            None => {
-                if args.verbose {
-                    eprintln!("prsync: connection closed by peer");
-                }
-                break;
-            }
-        };
-
-        let (frame, _) = decode_frame(&frame_buf)
-            .context("failed to decode frame in daemon")?;
+    let mut received_paths: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
+    // `None` means the peer closed the connection.
+    while let Some(frame_buf) = read_frame_optional(transport, args.verbose) {
+        let (frame, _) = decode_frame(&frame_buf).context("failed to decode frame in daemon")?;
 
         match frame {
             Frame::EndOfTree => {
@@ -500,32 +502,52 @@ fn handle_prsync_files(
                 // ── Batch mode: process all manifests at once ───
                 let batch_count = files.len();
                 let mut results = Vec::with_capacity(batch_count);
+                // Destination per file, `None` where the peer's path was
+                // refused.  Phase 3 walks the same indices and must skip
+                // exactly the entries that were refused here.
+                let mut targets: Vec<Option<std::path::PathBuf>> = Vec::with_capacity(batch_count);
+                // Per-file "mtime on disk disagrees with the sender", so that
+                // Phase 3 skips utimensat on the files that do not need it.
+                let mut mtime_fix: Vec<bool> = Vec::with_capacity(batch_count);
 
                 // Phase 1: plan every file, build response
                 for info in &files {
+                    let dest_path = match jail.resolve(&info.path) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("prsync: refusing {}: {e:#}", info.path);
+                            targets.push(None);
+                            mtime_fix.push(false);
+                            results.push(prsync::transfer::proto::frame::BatchEntry::Complete {
+                                status: 1,
+                            });
+                            continue;
+                        }
+                    };
+                    targets.push(Some(dest_path.clone()));
+
                     // Track received path for --delete
                     received_paths.insert(info.path.trim_start_matches('/').into());
 
-                    // Compute full destination path
-                    let dest_path = if info.path.starts_with('/') {
-                        let rel = info.path.trim_start_matches('/');
-                        dest_root.join(rel)
-                    } else {
-                        dest_root.join(&info.path)
-                    };
-
                     // Compute what's needed for this file
-                    let plan = match prsync::transfer::receiver::compute_file_plan(&dest_path, info) {
+                    let plan = match prsync::transfer::receiver::compute_file_plan(&dest_path, info)
+                    {
                         Ok(p) => p,
                         Err(e) => {
                             eprintln!("prsync: error planning receive for {}: {e:#}", info.path);
-                            results.push(prsync::transfer::proto::frame::BatchEntry::Complete { status: 1 });
+                            mtime_fix.push(false);
+                            results.push(prsync::transfer::proto::frame::BatchEntry::Complete {
+                                status: 1,
+                            });
                             continue;
                         }
                     };
 
+                    mtime_fix.push(plan.mtime_mismatch);
                     if plan.all_present() {
-                        results.push(prsync::transfer::proto::frame::BatchEntry::Complete { status: 0 });
+                        results.push(prsync::transfer::proto::frame::BatchEntry::Complete {
+                            status: 0,
+                        });
                     } else {
                         results.push(prsync::transfer::proto::frame::BatchEntry::ChunkRequest {
                             chunk_hashes: plan.request_hashes,
@@ -534,7 +556,9 @@ fn handle_prsync_files(
                 }
 
                 // Phase 2: send batch response (clone results — still needed below)
-                let response = prsync::transfer::proto::frame::Frame::BatchFileResponse { results: results.clone() };
+                let response = prsync::transfer::proto::frame::Frame::BatchFileResponse {
+                    results: results.clone(),
+                };
                 let encoded = prsync::transfer::proto::codec::encode_frame(&response)
                     .context("encode BatchFileResponse")?;
                 transport.write_all(&encoded)?;
@@ -542,11 +566,8 @@ fn handle_prsync_files(
 
                 // Phase 3: receive files that need chunks
                 for (i, info) in files.iter().enumerate() {
-                    let dest_path = if info.path.starts_with('/') {
-                        let rel = info.path.trim_start_matches('/');
-                        dest_root.join(rel)
-                    } else {
-                        dest_root.join(&info.path)
+                    let Some(dest_path) = targets[i].clone() else {
+                        continue; // refused in Phase 1, response already sent
                     };
 
                     // Skip already-complete files (Complete entry in response).
@@ -556,21 +577,39 @@ fn handle_prsync_files(
                     };
                     if !needs_chunks {
                         // Create empty files that don't exist yet
-                        if info.size == 0 && info.chunks.is_empty() {
-                            if !dest_path.exists() {
-                                if let Some(parent) = dest_path.parent() {
-                                    std::fs::create_dir_all(parent).ok();
+                        let mut created_now = false;
+                        if info.size == 0 && info.chunks.is_empty() && !dest_path.exists() {
+                            if let Some(parent) = dest_path.parent() {
+                                if let Err(e) = std::fs::create_dir_all(parent) {
+                                    eprintln!(
+                                        "prsync: error creating parent of {}: {e}",
+                                        info.path
+                                    );
                                 }
-                                if let Err(e) = std::fs::write(&dest_path, &[]) {
-                                    eprintln!("prsync: error creating empty file {}: {e}", info.path);
-                                } else if args.verbose {
-                                    eprintln!("prsync: created empty file {}", info.path);
+                            }
+                            match std::fs::write(&dest_path, []) {
+                                Ok(()) => {
+                                    created_now = true;
+                                    if args.verbose {
+                                        eprintln!("prsync: created empty file {}", info.path);
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "prsync: error creating empty file {}: {e}",
+                                        info.path
+                                    );
                                 }
                             }
                         }
                         // Fix mtime so subsequent syncs can skip via mtime+size.
-                        if dest_path.exists() {
-                            prsync::transfer::receiver::set_file_mtime(&dest_path, info.mtime).ok();
+                        // A file we just created carries the current time and
+                        // always needs it; one we only inspected needs it only
+                        // when Phase 1 found the timestamp off — which on a
+                        // re-sync is almost never, and skipping it removes one
+                        // syscall per unchanged file.
+                        if created_now || mtime_fix[i] {
+                            prsync::transfer::receiver::apply_mtime(&dest_path, info.mtime);
                         }
                         continue;
                     }
@@ -614,8 +653,17 @@ fn handle_prsync_files(
                 // ── DirBatch: compare metadata, respond with change vector ──
                 let mut changed = Vec::with_capacity(entries.len());
                 for entry in &entries {
-                    let clean = entry.path.trim_start_matches('/');
-                    let dest_path = dest_root.join(clean);
+                    // A refused path is reported as unchanged: it is a path we
+                    // will never accept, so answering "changed" would only make
+                    // the peer push a payload we are about to drop.
+                    let Ok(dest_path) = jail.resolve(&entry.path) else {
+                        eprintln!(
+                            "prsync: refusing {}: path escapes destination root",
+                            entry.path
+                        );
+                        changed.push(false);
+                        continue;
+                    };
 
                     let is_changed = match dest_path.metadata() {
                         Ok(meta) => {
@@ -652,15 +700,21 @@ fn handle_prsync_files(
 
                 for entry in &files {
                     // Resolve destination path
-                    let clean = entry.path.trim_start_matches('/');
-                    let dest_path = dest_root.join(clean);
+                    let Ok(dest_path) = jail.resolve(&entry.path) else {
+                        eprintln!(
+                            "prsync: refusing {}: path escapes destination root",
+                            entry.path
+                        );
+                        continue;
+                    };
 
                     // Track for --delete
                     received_paths.insert(entry.path.trim_start_matches('/').into());
 
                     // Check if file already has matching mtime + size
                     if let Ok(meta) = dest_path.metadata() {
-                        let local_mtime = meta.modified()
+                        let local_mtime = meta
+                            .modified()
                             .ok()
                             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                             .map(|d| d.as_secs())
@@ -694,7 +748,10 @@ fn handle_prsync_files(
                             &dest_path,
                             std::fs::Permissions::from_mode(entry.mode),
                         ) {
-                            eprintln!("prsync: warning: failed to set mode for {}: {e}", entry.path);
+                            eprintln!(
+                                "prsync: warning: failed to set mode for {}: {e}",
+                                entry.path
+                            );
                         }
                     }
 
@@ -717,8 +774,11 @@ fn handle_prsync_files(
                             libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0)
                         };
                         if ret != 0 && args.verbose {
-                            eprintln!("prsync: warning: failed to set mtime for {}: {}",
-                                entry.path, std::io::Error::last_os_error());
+                            eprintln!(
+                                "prsync: warning: failed to set mtime for {}: {}",
+                                entry.path,
+                                std::io::Error::last_os_error()
+                            );
                         }
                     }
 
@@ -735,19 +795,20 @@ fn handle_prsync_files(
                 }
             }
             Frame::FileManifest(info) => {
+                // Compute full destination path before counting the file: a
+                // refused path must not reach `--delete` bookkeeping either.
+                let dest_path = match jail.resolve(&info.path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("prsync: refusing {}: {e:#}", info.path);
+                        continue;
+                    }
+                };
+
                 file_count += 1;
 
                 // Track received path for --delete
                 received_paths.insert(info.path.trim_start_matches('/').into());
-
-                // Compute full destination path
-                let dest_path = if info.path.starts_with('/') {
-                    // Absolute path in manifest — map under dest root
-                    let rel = info.path.trim_start_matches('/');
-                    dest_root.join(rel)
-                } else {
-                    dest_root.join(&info.path)
-                };
 
                 if args.verbose {
                     eprintln!(
@@ -782,24 +843,28 @@ fn handle_prsync_files(
                 }
             }
             Frame::HardLink { path, link_target } => {
+                // Resolve destination path
+                let dest_path = match jail.resolve(&path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("prsync: refusing {path}: {e:#}");
+                        continue;
+                    }
+                };
+
+                // The link target names an already-transferred file; without
+                // jailling it a peer could hard-link any file the daemon can
+                // read into the tree and pull it back on the next sync.
+                let target_path = match jail.resolve(&link_target) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("prsync: refusing hardlink target {link_target}: {e:#}");
+                        continue;
+                    }
+                };
+
                 // Track for --delete
                 received_paths.insert(path.trim_start_matches('/').into());
-
-                // Resolve destination path
-                let dest_path = if path.starts_with('/') {
-                    let rel = path.trim_start_matches('/');
-                    dest_root.join(rel)
-                } else {
-                    dest_root.join(&path)
-                };
-
-                // Resolve the target (already transferred file)
-                let target_path = if link_target.starts_with('/') {
-                    let rel = link_target.trim_start_matches('/');
-                    dest_root.join(rel)
-                } else {
-                    dest_root.join(&link_target)
-                };
 
                 // Create parent directories
                 if let Some(parent) = dest_path.parent() {
@@ -807,19 +872,32 @@ fn handle_prsync_files(
                 }
 
                 if let Err(e) = std::fs::hard_link(&target_path, &dest_path) {
-                    eprintln!("prsync: error hard-linking {} -> {}: {e}",
-                        target_path.display(), dest_path.display());
+                    eprintln!(
+                        "prsync: error hard-linking {} -> {}: {e}",
+                        target_path.display(),
+                        dest_path.display()
+                    );
                 } else if args.verbose {
-                    eprintln!("prsync: hardlink {} <- {}", dest_path.display(), target_path.display());
+                    eprintln!(
+                        "prsync: hardlink {} <- {}",
+                        dest_path.display(),
+                        target_path.display()
+                    );
                 }
             }
             Frame::Symlink { path, target } => {
-                let dest_path = if path.starts_with('/') {
-                    let rel = path.trim_start_matches('/');
-                    dest_root.join(rel)
-                } else {
-                    dest_root.join(&path)
+                let dest_path = match jail.resolve(&path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("prsync: refusing {path}: {e:#}");
+                        continue;
+                    }
                 };
+
+                // `target` is stored verbatim as the link's content: rsync
+                // preserves absolute and parent-crossing link targets, and the
+                // link text alone writes nothing.  Anything later written
+                // *through* it is rejected by the jailer's parent check.
 
                 // Track for --delete
                 received_paths.insert(path.trim_start_matches('/').into());
@@ -835,8 +913,11 @@ fn handle_prsync_files(
                 }
 
                 if let Err(e) = std::os::unix::fs::symlink(&target, &dest_path) {
-                    eprintln!("prsync: error creating symlink {} -> {}: {e}",
-                        dest_path.display(), target);
+                    eprintln!(
+                        "prsync: error creating symlink {} -> {}: {e}",
+                        dest_path.display(),
+                        target
+                    );
                 } else if args.verbose {
                     eprintln!("prsync: symlink {} <- {}", dest_path.display(), target);
                 }
@@ -858,12 +939,13 @@ fn handle_prsync_files(
     }
 
     // --delete: remove extraneous files from destination
-    if args.delete && !args.dry_run && !received_paths.is_empty() {
-        if dest_root.exists() {
-            let deleted = super::delete_extraneous(&dest_root, &received_paths, args.verbose);
-            if args.verbose && deleted > 0 {
-                eprintln!("prsync: deleted {deleted} extraneous files from {}", dest_root.display());
-            }
+    if args.delete && !args.dry_run && !received_paths.is_empty() && dest_root.exists() {
+        let deleted = super::delete_extraneous(&dest_root, &received_paths, args.verbose);
+        if args.verbose && deleted > 0 {
+            eprintln!(
+                "prsync: deleted {deleted} extraneous files from {}",
+                dest_root.display()
+            );
         }
     }
 
@@ -871,11 +953,7 @@ fn handle_prsync_files(
 }
 
 /// Send an error frame to the peer.
-fn send_error_frame(
-    transport: &mut dyn Transport,
-    code: u32,
-    message: &str,
-) -> Result<()> {
+fn send_error_frame(transport: &mut dyn Transport, code: u32, message: &str) -> Result<()> {
     let error = Frame::Error {
         code,
         message: message.to_string(),
@@ -917,22 +995,33 @@ fn fingerprint_hex(cert_pem: &[u8]) -> String {
 
 /// Read a complete frame: 4-byte length prefix + payload.
 fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    transport
-        .read_exact(&mut len_buf)
-        .context("failed to read frame length")?;
-    let frame_len = u32::from_le_bytes(len_buf) as usize;
-    let mut frame_buf = vec![0u8; frame_len + 4];
-    frame_buf[..4].copy_from_slice(&len_buf);
-    transport
-        .read_exact(&mut frame_buf[4..])
-        .context("failed to read frame payload")?;
-    Ok(frame_buf)
+    prsync::transfer::proto::codec::read_frame(transport)
 }
 
-/// Read a frame, returning `None` on EOF.
-fn read_frame_optional(transport: &mut dyn Transport) -> Option<Vec<u8>> {
-    read_frame(transport).ok()
+/// Read a frame, returning `None` on a clean EOF.
+///
+/// A decode or I/O failure is *not* EOF: swallowing it here made a malformed
+/// frame look like the peer had politely hung up, so the daemon exited with
+/// status 0 having received half a tree.  The distinction is preserved.
+fn read_frame_optional(transport: &mut dyn Transport, verbose: bool) -> Option<Vec<u8>> {
+    match read_frame(transport) {
+        Ok(buf) => Some(buf),
+        Err(e) => {
+            let clean_eof = e.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+            });
+            if clean_eof {
+                if verbose {
+                    eprintln!("prsync: peer closed connection");
+                }
+            } else {
+                eprintln!("prsync: frame read failed, ending transfer: {e:#}");
+            }
+            None
+        }
+    }
 }
 
 fn bytes_human(bytes: u64) -> String {

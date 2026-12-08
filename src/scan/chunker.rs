@@ -203,8 +203,7 @@ mod tests {
 
     #[test]
     fn test_chunker_deterministic() {
-        let data = b"Hello, World! This is a test of the FastCDC chunker. "
-            .repeat(100);
+        let data = b"Hello, World! This is a test of the FastCDC chunker. ".repeat(100);
         let chunker = Chunker::adaptive(data.len() as u64);
         let chunks1 = chunker.chunk_all(&data);
         let chunks2 = chunker.chunk_all(&data);
@@ -235,16 +234,8 @@ mod tests {
         let chunker = Chunker::new(data.len() as u64, 1024);
         let chunks = chunker.chunk_all(&data);
         for c in &chunks {
-            assert!(
-                c.length >= 512,
-                "chunk too small: {} < 512",
-                c.length
-            );
-            assert!(
-                c.length <= 2048,
-                "chunk too large: {} > 2048",
-                c.length
-            );
+            assert!(c.length >= 512, "chunk too small: {} < 512", c.length);
+            assert!(c.length <= 2048, "chunk too large: {} > 2048", c.length);
         }
     }
 

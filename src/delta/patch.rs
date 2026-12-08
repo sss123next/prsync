@@ -177,15 +177,21 @@ mod tests {
 
         // The first chunk must be received (offset 0)
         let first_hash = manifest_chunks[0].hash;
-        assert!(received.contains(&first_hash), "first chunk should be received");
+        assert!(
+            received.contains(&first_hash),
+            "first chunk should be received"
+        );
 
         // Chunks entirely beyond 50 KiB should NOT be received
         for chunk in &manifest_chunks {
             let chunk_end = chunk.offset + chunk.length as u64;
             if chunk_end > 50_000 {
-                assert!(!received.contains(&chunk.hash),
+                assert!(
+                    !received.contains(&chunk.hash),
                     "chunk at offset {} (end {}) should NOT be received",
-                    chunk.offset, chunk_end);
+                    chunk.offset,
+                    chunk_end
+                );
             }
         }
 
@@ -200,16 +206,31 @@ mod tests {
 
         let path = dir.join("empty.bin");
         let manifest = build_partial_manifest(&path)?;
-        assert!(manifest.is_empty(), "empty file should produce empty manifest");
+        assert!(
+            manifest.is_empty(),
+            "empty file should produce empty manifest"
+        );
 
         Ok(())
     }
 
     #[test]
     fn test_should_resume() {
-        assert!(!should_resume(500, 1_000_000), "tiny partial should not resume");
-        assert!(!should_resume(500_000, 10_000_000), "5% partial should not resume");
-        assert!(should_resume(2_000_000, 10_000_000), "20% partial should resume");
-        assert!(should_resume(1_100_000, 10_000_000), "11% partial should resume");
+        assert!(
+            !should_resume(500, 1_000_000),
+            "tiny partial should not resume"
+        );
+        assert!(
+            !should_resume(500_000, 10_000_000),
+            "5% partial should not resume"
+        );
+        assert!(
+            should_resume(2_000_000, 10_000_000),
+            "20% partial should resume"
+        );
+        assert!(
+            should_resume(1_100_000, 10_000_000),
+            "11% partial should resume"
+        );
     }
 }

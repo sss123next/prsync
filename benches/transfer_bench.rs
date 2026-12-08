@@ -57,25 +57,22 @@ fn bench_sync_fresh_copy(c: &mut Criterion) {
             |b, _| {
                 let dest_dir = tempfile::tempdir().expect("tempdir");
                 let dest = dest_dir.path().join("dest.dat");
-                let args = Args::parse_from(&["prsync", "--stats"]);
+                let args = Args::parse_from(["prsync", "--stats"]);
                 b.iter(|| {
                     let _ = sync_file(black_box(&src), black_box(&dest), black_box(&args)).ok();
                 });
             },
         );
 
-        group.bench_with_input(
-            format!("{}_parallel", bytes_human(size)),
-            &size,
-            |b, _| {
-                let dest_dir = tempfile::tempdir().expect("tempdir");
-                let dest = dest_dir.path().join("dest.dat");
-                let args = Args::parse_from(&["prsync", "--stats"]);
-                b.iter(|| {
-                    let _ = sync_file_parallel(black_box(&src), black_box(&dest), black_box(&args)).ok();
-                });
-            },
-        );
+        group.bench_with_input(format!("{}_parallel", bytes_human(size)), &size, |b, _| {
+            let dest_dir = tempfile::tempdir().expect("tempdir");
+            let dest = dest_dir.path().join("dest.dat");
+            let args = Args::parse_from(["prsync", "--stats"]);
+            b.iter(|| {
+                let _ =
+                    sync_file_parallel(black_box(&src), black_box(&dest), black_box(&args)).ok();
+            });
+        });
     }
     group.finish();
 }
@@ -110,13 +107,13 @@ fn bench_incremental_at(
     // For 0% change, dest_data == src_data (identical)
     std::fs::write(&dest, &dest_data).expect("write dest");
 
-    let args = Args::parse_from(&["prsync", "--stats"]);
+    let args = Args::parse_from(["prsync", "--stats"]);
 
     // Sequential
     group.bench_function(format!("{}_sequential_{}", label, change_pct as u8), |b| {
         b.iter(|| {
             let stats = sync_file(black_box(&src), black_box(&dest), black_box(&args));
-            black_box(stats);
+            let _ = black_box(stats);
         });
     });
 
@@ -124,7 +121,7 @@ fn bench_incremental_at(
     group.bench_function(format!("{}_parallel_{}", label, change_pct as u8), |b| {
         b.iter(|| {
             let stats = sync_file_parallel(black_box(&src), black_box(&dest), black_box(&args));
-            black_box(stats);
+            let _ = black_box(stats);
         });
     });
 }
@@ -174,7 +171,7 @@ fn bench_delta_efficiency(c: &mut Criterion) {
         }
         std::fs::write(&dest, &dest_data).expect("write dest");
 
-        let args = Args::parse_from(&["prsync", "--stats"]);
+        let args = Args::parse_from(["prsync", "--stats"]);
 
         group.bench_function(format!("chg{}%_sequential", change_pct as u8), |b| {
             b.iter(|| {

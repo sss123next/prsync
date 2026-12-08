@@ -42,7 +42,8 @@ fn parse_bench_size(s: &str) -> Option<u64> {
         return None;
     }
     let (num_part, unit_part) = s.split_at(
-        s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len()),
+        s.find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(s.len()),
     );
     let num: f64 = num_part.parse().ok()?;
     match unit_part.to_uppercase().as_str() {
@@ -60,7 +61,9 @@ fn generate_bench_data(size: u64) -> Vec<u8> {
     let mut data = Vec::with_capacity(size as usize);
     let mut state: u64 = 42;
     for _ in 0..size {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         data.push((state >> 40) as u8);
     }
     data
@@ -68,13 +71,7 @@ fn generate_bench_data(size: u64) -> Vec<u8> {
 
 /// Read a length-prefixed frame from a transport.
 fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    transport.read_exact(&mut len_buf)?;
-    let frame_len = u32::from_le_bytes(len_buf) as usize;
-    let mut frame_buf = vec![0u8; frame_len + 4];
-    frame_buf[..4].copy_from_slice(&len_buf);
-    transport.read_exact(&mut frame_buf[4..])?;
-    Ok(frame_buf)
+    crate::transfer::proto::codec::read_frame(transport)
 }
 
 /// Generate a self-signed certificate using rcgen.
@@ -116,16 +113,17 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
 
     let port = args.port;
 
-    eprintln!("prsync: bench-server — generating {} test file ...",
-        bytes_human(bench_size));
+    eprintln!(
+        "prsync: bench-server — generating {} test file ...",
+        bytes_human(bench_size)
+    );
 
     // ── Generate test file ──────────────────────────────────────
     let dir = tempfile::tempdir().context("failed to create temp dir")?;
     let file_path = dir.path().join("bench_source.dat");
 
     {
-        let mut file = std::fs::File::create(&file_path)
-            .context("failed to create test file")?;
+        let mut file = std::fs::File::create(&file_path).context("failed to create test file")?;
         file.set_len(bench_size).context("failed to pre-allocate")?;
         let chunk_size: u64 = 64 * 1024 * 1024;
         let mut written: u64 = 0;
@@ -142,11 +140,11 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     // ── Pre-compute manifest ────────────────────────────────────
     eprint!("prsync: chunking and hashing ... ");
     let target_size = args.effective_chunk_size(bench_size);
-    let manifest = crate::transfer::proto::manifest::build_file_manifest(
-        &file_path, target_size,
-    ).context("failed to build manifest")?;
+    let manifest = crate::transfer::proto::manifest::build_file_manifest(&file_path, target_size)
+        .context("failed to build manifest")?;
     let total_chunks = manifest.chunks.len();
-    eprintln!("{} chunks, avg {:.1} KiB/chunk",
+    eprintln!(
+        "{} chunks, avg {:.1} KiB/chunk",
         total_chunks,
         (bench_size as f64 / total_chunks as f64) / 1024.0,
     );
@@ -156,7 +154,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     let is_quic = args.effective_transport() == Some(true);
     let is_tls = args.effective_transport() == Some(false);
     let use_compress = args.effective_compress();
-    let comp_algo = crate::compress::CompressionAlgo::from_str(&args.compress_choice)
+    let comp_algo = crate::compress::CompressionAlgo::from_name(&args.compress_choice)
         .unwrap_or(crate::compress::CompressionAlgo::Zstd);
 
     let (cert_pem, key_pem) = if needs_cert {
@@ -178,7 +176,8 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
             cert_pem.as_ref().unwrap(),
             key_pem.as_ref().unwrap(),
             &quic_cfg,
-        ).context("QUIC accept failed")?;
+        )
+        .context("QUIC accept failed")?;
         eprintln!("prsync: QUIC client connected from {}", quic.peer_ident());
         Box::new(quic)
     } else if is_tls {
@@ -187,16 +186,15 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
             .with_context(|| format!("failed to bind to {listen_addr}"))?;
         eprintln!("prsync: listening on tls://{}", listen_addr);
         eprintln!("prsync: waiting for client ...");
-        let (stream, peer) = listener
-            .accept()
-            .context("failed to accept connection")?;
+        let (stream, peer) = listener.accept().context("failed to accept connection")?;
         stream.set_nodelay(true)?;
         eprintln!("prsync: TCP connection from {peer}, starting TLS handshake ...");
         let tls = crate::transfer::transport::tls::accept_tls(
             stream,
             cert_pem.as_ref().unwrap(),
             key_pem.as_ref().unwrap(),
-        ).context("TLS accept failed")?;
+        )
+        .context("TLS accept failed")?;
         eprintln!("prsync: TLS client connected from {}", tls.peer_ident());
         Box::new(tls)
     } else {
@@ -205,9 +203,7 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
             .with_context(|| format!("failed to bind to {listen_addr}"))?;
         eprintln!("prsync: listening on tcp://{}", listen_addr);
         eprintln!("prsync: waiting for client ...");
-        let (stream, peer) = listener
-            .accept()
-            .context("failed to accept connection")?;
+        let (stream, peer) = listener.accept().context("failed to accept connection")?;
         stream.set_nodelay(true)?;
         let tcp = crate::transfer::transport::tcp::TcpTransport::from_stream(stream);
         eprintln!("prsync: client connected from {peer}");
@@ -244,18 +240,29 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
     };
     let gbps = mbps * 8.0 / 1000.0;
 
-    let transport_label = if is_quic { "QUIC" } else if is_tls { "TLS" } else { "TCP" };
+    let transport_label = if is_quic {
+        "QUIC"
+    } else if is_tls {
+        "TLS"
+    } else {
+        "TCP"
+    };
 
     eprintln!();
     eprintln!("═══════════════════ Bench Server Report ({transport_label}) ═══════════════════");
     eprintln!("  File size:     {}", bytes_human(bench_size));
-    eprintln!("  Chunks:        {} total, {} sent",
-        stats.total_chunks, stats.missing_chunks);
+    eprintln!(
+        "  Chunks:        {} total, {} sent",
+        stats.total_chunks, stats.missing_chunks
+    );
     eprintln!("  Data sent:     {}", bytes_human(stats.bytes_sent));
     eprintln!("  Transfer time: {:.3} s", elapsed.as_secs_f64());
     eprintln!("  Throughput:    {:.1} MB/s ({:.2} Gbps)", mbps, gbps);
     if use_compress {
-        eprintln!("  Compression:   {} (level {})", args.compress_choice, args.compress_level);
+        eprintln!(
+            "  Compression:   {} (level {})",
+            args.compress_choice, args.compress_level
+        );
     }
     eprintln!("═══════════════════════════════════════════════════════════");
 
@@ -286,7 +293,7 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
     let is_quic = args.effective_transport() == Some(true);
     let is_tls = args.effective_transport() == Some(false);
     let use_compress = args.effective_compress();
-    let comp_algo = crate::compress::CompressionAlgo::from_str(&args.compress_choice)
+    let comp_algo = crate::compress::CompressionAlgo::from_name(&args.compress_choice)
         .unwrap_or(crate::compress::CompressionAlgo::Zstd);
 
     let transport_label;
@@ -295,30 +302,38 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
         let quic_cfg = crate::transfer::transport::quic::QuicConfig::from_args(args);
         Box::new(
             crate::transfer::transport::quic::QuicTransport::connect(
-                host, port, fingerprint.as_deref(),
+                host,
+                port,
+                fingerprint.as_deref(),
                 &quic_cfg,
-            ).context("QUIC connection failed")?,
+            )
+            .context("QUIC connection failed")?,
         )
     } else if is_tls {
         transport_label = "TLS";
         Box::new(
             crate::transfer::transport::tls::TlsTransport::connect(
-                host, port, fingerprint.as_deref(),
-            ).context("TLS connection failed")?,
+                host,
+                port,
+                fingerprint.as_deref(),
+            )
+            .context("TLS connection failed")?,
         )
     } else {
         transport_label = "TCP";
         Box::new(
             crate::transfer::transport::tcp::TcpTransport::connect(
-                host, port, args.socket_buffer_size(),
-            ).context("TCP connection failed")?,
+                host,
+                port,
+                args.socket_buffer_size(),
+            )
+            .context("TCP connection failed")?,
         )
     };
     eprintln!("prsync: {transport_label} connected");
 
     // ── Receive Hello from server ───────────────────────────────
-    let hello_buf = read_frame(&mut *transport)
-        .context("failed to read Hello from server")?;
+    let hello_buf = read_frame(&mut *transport).context("failed to read Hello from server")?;
     let (_hello_frame, _) = crate::transfer::proto::codec::decode_frame(&hello_buf)
         .context("failed to decode Hello")?;
 
@@ -348,13 +363,18 @@ pub fn run_bench_client(args: &Args) -> Result<()> {
     eprintln!();
     eprintln!("═══════════════════ Bench Client Report ({transport_label}) ═══════════════════");
     eprintln!("  File size:     {}", bytes_human(stats.total_bytes));
-    eprintln!("  Chunks:        {} total, {} missing",
-        stats.total_chunks, stats.missing_chunks);
+    eprintln!(
+        "  Chunks:        {} total, {} missing",
+        stats.total_chunks, stats.missing_chunks
+    );
     eprintln!("  Data received: {}", bytes_human(stats.bytes_sent));
     eprintln!("  Transfer time: {:.3} s", elapsed.as_secs_f64());
     eprintln!("  Throughput:    {:.1} MB/s ({:.2} Gbps)", mbps, gbps);
     if use_compress {
-        eprintln!("  Compression:   {} (level {})", args.compress_choice, args.compress_level);
+        eprintln!(
+            "  Compression:   {} (level {})",
+            args.compress_choice, args.compress_level
+        );
     }
     eprintln!("═══════════════════════════════════════════════════════════");
 

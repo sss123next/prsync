@@ -266,7 +266,11 @@ pub fn comprehensive_matrix() -> Vec<BenchConfig> {
     ];
     let hashes = [HashAlgo::Xxh128, HashAlgo::Blake3];
     let parallels = [1, 2, 4];
-    let patterns = [DataPattern::Deterministic, DataPattern::Zeroes, DataPattern::Random];
+    let patterns = [
+        DataPattern::Deterministic,
+        DataPattern::Zeroes,
+        DataPattern::Random,
+    ];
 
     for &transport in &transports {
         for &compression in &compressions {

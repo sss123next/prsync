@@ -30,10 +30,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use s2n_quic::connection::Handle;
 use s2n_quic::provider::limits::Limits;
 use s2n_quic::provider::tls::rustls as tls_rustls;
 use s2n_quic::stream::{ReceiveStream, SendStream};
-use s2n_quic::connection::Handle;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
@@ -50,8 +50,7 @@ const READ_BATCH: usize = 256 * 1024; // 256 KiB
 pub(crate) fn quic_runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
-        tokio::runtime::Runtime::new()
-            .expect("failed to create global QUIC tokio runtime")
+        tokio::runtime::Runtime::new().expect("failed to create global QUIC tokio runtime")
     })
 }
 
@@ -84,10 +83,10 @@ impl Default for QuicConfig {
     fn default() -> Self {
         Self {
             mtu: 1200,
-            stream_window: 256 * 1024,   // 256 KiB
-            conn_window: 1024 * 1024,    // 1 MiB
+            stream_window: 256 * 1024, // 256 KiB
+            conn_window: 1024 * 1024,  // 1 MiB
             idle_timeout: None,
-            flush_threshold: 65536,      // 64 KiB — balance latency vs block_on overhead
+            flush_threshold: 65536, // 64 KiB — balance latency vs block_on overhead
         }
     }
 }
@@ -97,7 +96,11 @@ impl QuicConfig {
     pub fn from_args(args: &crate::cli::args::Args) -> Self {
         let idle_timeout = {
             let t = args.quic_idle_timeout();
-            if t.as_secs() == 0 { None } else { Some(t) }
+            if t.as_secs() == 0 {
+                None
+            } else {
+                Some(t)
+            }
         };
         let flush_threshold = args.quic_mtu() as usize * 8; // ~MTU × 8
         Self {
@@ -291,8 +294,8 @@ impl QuicTransport {
                 .start()
                 .context("failed to start s2n-quic client")?;
 
-            let connect = s2n_quic::client::Connect::new(server_addr)
-                .with_server_name(hostname.as_str());
+            let connect =
+                s2n_quic::client::Connect::new(server_addr).with_server_name(hostname.as_str());
             let mut connection = client
                 .connect(connect)
                 .await
@@ -556,10 +559,10 @@ pub fn accept_quic(
     let key_str = std::str::from_utf8(key_pem)?;
 
     // Parse PEM to validate early (s2n-quic's with_tls accepts PEM strings)
-    let _cert_parsed = parse(cert_str)
-        .map_err(|e| anyhow::anyhow!("failed to parse cert PEM: {e}"))?;
-    let _key_parsed = parse(key_str)
-        .map_err(|e| anyhow::anyhow!("failed to parse key PEM: {e}"))?;
+    let _cert_parsed =
+        parse(cert_str).map_err(|e| anyhow::anyhow!("failed to parse cert PEM: {e}"))?;
+    let _key_parsed =
+        parse(key_str).map_err(|e| anyhow::anyhow!("failed to parse key PEM: {e}"))?;
 
     let limits = build_limits(cfg)?;
 
@@ -680,14 +683,13 @@ mod tests {
                 .start()
                 .expect("client start");
 
-            let addr: std::net::SocketAddr =
-                format!("127.0.0.1:{port}").parse().unwrap();
-            let connect = s2n_quic::client::Connect::new(addr)
-                .with_server_name("prsync");
-            let mut connection = client.connect(connect).await
-                .expect("s2n-quic connect");
+            let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+            let connect = s2n_quic::client::Connect::new(addr).with_server_name("prsync");
+            let mut connection = client.connect(connect).await.expect("s2n-quic connect");
 
-            let stream = connection.open_bidirectional_stream().await
+            let stream = connection
+                .open_bidirectional_stream()
+                .await
                 .expect("open stream");
             let (recv, mut send) = stream.split();
 
@@ -734,7 +736,7 @@ mod tests {
             match accept_quic("127.0.0.1", port, &cert_pem, &key_pem, &cfg) {
                 Ok(mut t) => {
                     // Read a frame
-                    use crate::transfer::proto::codec::{decode_frame, read_frame, encode_frame};
+                    use crate::transfer::proto::codec::{decode_frame, encode_frame, read_frame};
                     use crate::transfer::proto::frame::Frame;
 
                     let buf = read_frame(&mut t).expect("server read frame");
@@ -768,14 +770,13 @@ mod tests {
                 .start()
                 .expect("client start");
 
-            let addr: std::net::SocketAddr =
-                format!("127.0.0.1:{port}").parse().unwrap();
-            let connect = s2n_quic::client::Connect::new(addr)
-                .with_server_name("prsync");
-            let mut connection = client.connect(connect).await
-                .expect("s2n-quic connect");
+            let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+            let connect = s2n_quic::client::Connect::new(addr).with_server_name("prsync");
+            let mut connection = client.connect(connect).await.expect("s2n-quic connect");
 
-            let stream = connection.open_bidirectional_stream().await
+            let stream = connection
+                .open_bidirectional_stream()
+                .await
                 .expect("open stream");
             let (recv, mut send) = stream.split();
 
@@ -805,10 +806,10 @@ mod tests {
         client.flush().expect("client flush");
 
         // Read Complete
-        let buf = crate::transfer::proto::codec::read_frame(&mut client)
-            .expect("client read complete");
-        let (reply, _) = crate::transfer::proto::codec::decode_frame(&buf)
-            .expect("client decode complete");
+        let buf =
+            crate::transfer::proto::codec::read_frame(&mut client).expect("client read complete");
+        let (reply, _) =
+            crate::transfer::proto::codec::decode_frame(&buf).expect("client decode complete");
         assert!(matches!(reply, Frame::Complete { status: 0 }));
 
         client.close().expect("QUIC client close");

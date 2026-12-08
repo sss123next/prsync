@@ -43,7 +43,7 @@ pub struct FileEntry {
 }
 
 /// Tree walker with include/exclude pattern filtering.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Walker {
     /// Glob patterns for exclusion.
     excludes: Vec<glob::Pattern>,
@@ -57,19 +57,6 @@ pub struct Walker {
     one_file_system: bool,
     /// Device ID of the root directory (for -x).
     root_device: u64,
-}
-
-impl Default for Walker {
-    fn default() -> Self {
-        Self {
-            excludes: Vec::new(),
-            includes: Vec::new(),
-            max_depth: None,
-            follow_symlinks: false,
-            one_file_system: false,
-            root_device: 0,
-        }
-    }
 }
 
 impl Walker {
@@ -138,8 +125,8 @@ impl Walker {
     /// Parallel walk using rayon: walks top-level children in parallel.
     pub fn walk_parallel(&self, root: &Path) -> Vec<FileEntry> {
         let root_arc = Arc::new(root.to_path_buf());
-        let entries = self.collect_dirs(&root_arc);
-        entries
+
+        self.collect_dirs(&root_arc)
     }
 
     /// Collect all entries by walking the tree sequentially (single-threaded).
@@ -164,7 +151,7 @@ impl Walker {
             let path = entry.path();
 
             // Check if path should be excluded
-            if self.is_excluded(&path, &root) {
+            if self.is_excluded(&path, root) {
                 continue;
             }
 
@@ -173,11 +160,11 @@ impl Walker {
             };
 
             let is_dir = metadata.is_dir();
-            let is_symlink = entry.file_type().ok().map_or(false, |t| t.is_symlink());
+            let is_symlink = entry.file_type().ok().is_some_and(|t| t.is_symlink());
 
             if is_symlink && !self.follow_symlinks {
                 // Record symlink as an entry
-                if let Some(entry) = self.make_entry(&path, &metadata, &root) {
+                if let Some(entry) = self.make_entry(&path, &metadata, root) {
                     entries.push(entry);
                 }
                 continue;
@@ -191,7 +178,7 @@ impl Walker {
                 // Recurse into subdirectory
                 self.walk_recursive(root, &path, depth + 1, entries);
             } else if metadata.is_file() {
-                if let Some(entry) = self.make_entry(&path, &metadata, &root) {
+                if let Some(entry) = self.make_entry(&path, &metadata, root) {
                     entries.push(entry);
                 }
             }
@@ -234,9 +221,7 @@ impl Walker {
 
     /// Check if a path should be excluded.
     fn is_excluded(&self, path: &Path, root: &Path) -> bool {
-        let relative = path
-            .strip_prefix(root)
-            .unwrap_or(path);
+        let relative = path.strip_prefix(root).unwrap_or(path);
 
         let path_str = relative.to_string_lossy();
 
@@ -249,9 +234,10 @@ impl Walker {
 
         // If include patterns exist, check inclusion
         if !self.includes.is_empty() {
-            let included = self.includes.iter().any(|p| {
-                p.matches(&path_str) || p.matches(&path.to_string_lossy())
-            });
+            let included = self
+                .includes
+                .iter()
+                .any(|p| p.matches(&path_str) || p.matches(&path.to_string_lossy()));
             if !included {
                 return true;
             }

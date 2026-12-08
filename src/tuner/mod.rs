@@ -10,13 +10,13 @@
 //! 3. **Calculate parallelism** — derive optimal N from link speed,
 //!    single-connection speed, and CPU cores
 
-mod probe;
-mod link_speed;
 mod calc;
+mod link_speed;
+mod probe;
 
-pub use probe::probe_single_throughput;
-pub use link_speed::detect_link_speed;
 pub use calc::calc_optimal_connections;
+pub use link_speed::detect_link_speed;
+pub use probe::probe_single_throughput;
 
 /// Result of the auto-tuning process.
 #[derive(Debug, Clone)]
@@ -56,7 +56,10 @@ pub fn auto_tune(user_parallel: Option<usize>, target_speed_mbps: Option<f64>) -
 
     // Probe single connection throughput
     let single_speed = probe_single_throughput().unwrap_or(link_speed.max(100.0));
-    eprintln!("prsync: single-connection throughput: {:.0} Mbps", single_speed);
+    eprintln!(
+        "prsync: single-connection throughput: {:.0} Mbps",
+        single_speed
+    );
 
     // Calculate optimal parallelism
     let recommended = calc_optimal_connections(single_speed, link_speed, cpu_cores);

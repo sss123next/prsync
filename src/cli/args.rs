@@ -4,17 +4,23 @@
 //! flags. Extended options (network, compat, fine-grained filtering)
 //! will be added in later phases.
 
+// `clippy::large_unopt_stack_frames` fires on the `Parser` derive below: the
+// generated `from_arg_matches` builds the whole `Args` on the stack before
+// handing it back, which is inherent to a derived clap parser and has no
+// in-source fix.  The lint's span is the derive token itself, so only a
+// module-level level-down reaches it.
+#![allow(clippy::large_unopt_stack_frames)]
+
 use std::path::PathBuf;
 
-use clap::Parser;
 use crate::net;
+use clap::Parser;
 
 /// High-performance rsync-compatible file synchroniser — 10G+ LAN & local.
 #[derive(Parser, Debug, Clone)]
 #[command(name = "prsync", version, about, long_about = None, disable_help_flag = true)]
 pub struct Args {
     // ── Positional arguments ────────────────────────────────────────
-
     /// Source path (file or directory); use `host:path` for remote source
     #[arg(value_name = "SOURCE", required_unless_present_any = &["daemon", "server", "bench_server", "bench_client", "bench_suite", "bench_profile", "bench_validate"])]
     pub source: Option<String>,
@@ -30,13 +36,11 @@ pub struct Args {
     pub dest_explicit: Option<String>,
 
     // ── Help (manual, since we use -h for --human-readable) ──────────
-
     /// Print help
     #[arg(long = "help")]
     pub help: bool,
 
     // ── Behaviour flags ─────────────────────────────────────────────
-
     /// Archive mode: -rlptgoD (recursive, links, perms, times, group,
     /// owner, devices). Equivalent to -rlptgoD.
     #[arg(short = 'a', long, overrides_with = "no_archive")]
@@ -87,15 +91,31 @@ pub struct Args {
     pub no_dry_run: bool,
 
     /// Output numbers in human-readable format
-    #[arg(short = 'h', long = "human-readable", overrides_with = "no_human_readable")]
+    #[arg(
+        short = 'h',
+        long = "human-readable",
+        overrides_with = "no_human_readable"
+    )]
     pub human_readable: bool,
-    #[arg(long = "no-human-readable", hide = true, overrides_with = "human_readable")]
+    #[arg(
+        long = "no-human-readable",
+        hide = true,
+        overrides_with = "human_readable"
+    )]
     pub no_human_readable: bool,
 
     /// Print file-change summary
-    #[arg(short = 'i', long = "itemize-changes", overrides_with = "no_itemize_changes")]
+    #[arg(
+        short = 'i',
+        long = "itemize-changes",
+        overrides_with = "no_itemize_changes"
+    )]
     pub itemize_changes: bool,
-    #[arg(long = "no-itemize-changes", hide = true, overrides_with = "itemize_changes")]
+    #[arg(
+        long = "no-itemize-changes",
+        hide = true,
+        overrides_with = "itemize_changes"
+    )]
     pub no_itemize_changes: bool,
 
     /// Output statistics at the end
@@ -117,15 +137,31 @@ pub struct Args {
     pub no_quiet: bool,
 
     /// Skip based on checksum, not mod-time & size (mapped from rsync -c)
-    #[arg(long = "checksum-skip", hide = true, overrides_with = "no_checksum_skip")]
+    #[arg(
+        long = "checksum-skip",
+        hide = true,
+        overrides_with = "no_checksum_skip"
+    )]
     pub checksum_skip: bool,
-    #[arg(long = "no-checksum-skip", hide = true, overrides_with = "checksum_skip")]
+    #[arg(
+        long = "no-checksum-skip",
+        hide = true,
+        overrides_with = "checksum_skip"
+    )]
     pub no_checksum_skip: bool,
 
     /// One file system: don't cross filesystem boundaries (-x)
-    #[arg(short = 'x', long = "one-file-system", overrides_with = "no_one_file_system")]
+    #[arg(
+        short = 'x',
+        long = "one-file-system",
+        overrides_with = "no_one_file_system"
+    )]
     pub one_file_system: bool,
-    #[arg(long = "no-one-file-system", hide = true, overrides_with = "one_file_system")]
+    #[arg(
+        long = "no-one-file-system",
+        hide = true,
+        overrides_with = "one_file_system"
+    )]
     pub no_one_file_system: bool,
 
     /// Preserve hard links (-H)
@@ -171,7 +207,6 @@ pub struct Args {
     pub no_devices: bool,
 
     // ── Filter rules ───────────────────────────────────────────────
-
     /// Exclude files matching PATTERN
     #[arg(long, conflicts_with = "rsync_compat")]
     pub exclude: Vec<String>,
@@ -181,7 +216,6 @@ pub struct Args {
     pub include: Vec<String>,
 
     // ── Network profile ────────────────────────────────────────────
-
     /// Network performance profile: lan, internet, lossy.
     ///
     /// Each profile sets sensible defaults for transport, compression,
@@ -228,7 +262,6 @@ pub struct Args {
     pub batch_memory_mb: usize,
 
     // ── Advanced options ────────────────────────────────────────────
-
     /// Enable rsync-compatible mode
     #[arg(long, overrides_with = "no_rsync_compat")]
     pub rsync_compat: bool,
@@ -330,7 +363,6 @@ pub struct Args {
     pub port: u16,
 
     // ── Network benchmark (Step 13) ───────────────────────────────
-
     /// Run in benchmark server mode: generate test file, listen, serve
     #[arg(long)]
     pub bench_server: bool,
@@ -346,7 +378,11 @@ pub struct Args {
     /// Enable compression in benchmark mode
     #[arg(long, overrides_with = "no_bench_compress")]
     pub bench_compress: bool,
-    #[arg(long = "no-bench-compress", hide = true, overrides_with = "bench_compress")]
+    #[arg(
+        long = "no-bench-compress",
+        hide = true,
+        overrides_with = "bench_compress"
+    )]
     pub no_bench_compress: bool,
 
     /// Hash algorithm for benchmark: xxh128, blake3 (default: xxh128)
@@ -354,7 +390,6 @@ pub struct Args {
     pub bench_hash: String,
 
     // ── Parallelism ────────────────────────────────────────────────
-
     /// Number of parallel connections (1 = single, 4 = quad, etc.)
     /// For QUIC each connection gets its own crypto context — useful for
     /// multi-core throughput scaling.
@@ -363,7 +398,6 @@ pub struct Args {
     pub parallel: usize,
 
     // ── Transport selection ────────────────────────────────────────
-
     /// Use SSH as the data transport tunnel (default: SSH only starts a
     /// remote daemon, then native TCP/TLS is used for data).
     ///
@@ -383,7 +417,6 @@ pub struct Args {
     pub target_speed: Option<f64>,
 
     // ── Benchmark suite ────────────────────────────────────────────
-
     /// Run the full benchmark suite (all combinations of transport,
     /// compression, hash, and parallelism).  Appends results to
     /// `bench_report.md`.
@@ -478,7 +511,11 @@ impl Args {
     /// `--archive`'s implication.
     #[inline]
     fn flag_or(&self, value: bool, implied: bool, negated: bool) -> bool {
-        if negated { false } else { value || implied }
+        if negated {
+            false
+        } else {
+            value || implied
+        }
     }
 
     // ── Flag helpers ────────────────────────────────────────────
@@ -535,7 +572,13 @@ impl Args {
         // bump chunk size to reduce protocol overhead.
         let mtu_boost = if self.profile == NetworkProfile::Lan {
             let mtu = net::detect_interface_mtu("127.0.0.1:1", 1500);
-            if mtu >= 9000 { 4 } else if mtu >= 4000 { 2 } else { 1 }
+            if mtu >= 9000 {
+                4
+            } else if mtu >= 4000 {
+                2
+            } else {
+                1
+            }
         } else {
             1
         };
@@ -544,9 +587,9 @@ impl Args {
 
         // File-size adaptive scaling
         if file_size <= base * 4 {
-            base / 2          // small files: finer granularity
+            base / 2 // small files: finer granularity
         } else if file_size >= 16 * 1024 * 1024 * 1024 {
-            base * 4          // huge files: coarser chunks
+            base * 4 // huge files: coarser chunks
         } else {
             base
         }
@@ -555,9 +598,9 @@ impl Args {
     /// Default chunk target for the active profile.
     fn profile_chunk_target(&self) -> u64 {
         match self.profile {
-            NetworkProfile::Lan => 1024 * 1024,     // 1 MiB — fewer chunks, higher throughput
-            NetworkProfile::Internet => 64 * 1024,  // 64 KiB
-            NetworkProfile::Lossy => 32 * 1024,     // 32 KiB (finer granularity for loss recovery)
+            NetworkProfile::Lan => 1024 * 1024, // 1 MiB — fewer chunks, higher throughput
+            NetworkProfile::Internet => 64 * 1024, // 64 KiB
+            NetworkProfile::Lossy => 32 * 1024, // 32 KiB (finer granularity for loss recovery)
         }
     }
 
@@ -572,9 +615,9 @@ impl Args {
 
     fn profile_socket_buf(&self) -> u64 {
         match self.profile {
-            NetworkProfile::Lan => 4 * 1024 * 1024,        // 4 MiB
-            NetworkProfile::Internet => 1 * 1024 * 1024,   // 1 MiB
-            NetworkProfile::Lossy => 512 * 1024,            // 512 KiB
+            NetworkProfile::Lan => 4 * 1024 * 1024,  // 4 MiB
+            NetworkProfile::Internet => 1024 * 1024, // 1 MiB
+            NetworkProfile::Lossy => 512 * 1024,     // 512 KiB
         }
     }
 
@@ -606,9 +649,9 @@ impl Args {
 
     fn profile_batch_buf(&self) -> usize {
         match self.profile {
-            NetworkProfile::Lan => 4 * 1024 * 1024,       // 4 MiB
-            NetworkProfile::Internet => 1 * 1024 * 1024,  // 1 MiB
-            NetworkProfile::Lossy => 256 * 1024,           // 256 KiB
+            NetworkProfile::Lan => 4 * 1024 * 1024,  // 4 MiB
+            NetworkProfile::Internet => 1024 * 1024, // 1 MiB
+            NetworkProfile::Lossy => 256 * 1024,     // 256 KiB
         }
     }
 
@@ -685,9 +728,9 @@ impl Args {
             }
         }
         match self.quic_preset {
-            QuicPreset::Fast => 8 * 1024 * 1024,     // 8 MiB
-            QuicPreset::Gigabit => 2 * 1024 * 1024,  // 2 MiB
-            QuicPreset::Internet => 512 * 1024,       // 512 KiB
+            QuicPreset::Fast => 8 * 1024 * 1024,    // 8 MiB
+            QuicPreset::Gigabit => 2 * 1024 * 1024, // 2 MiB
+            QuicPreset::Internet => 512 * 1024,     // 512 KiB
         }
     }
 
@@ -729,12 +772,12 @@ impl Args {
 
     /// Check if the source string looks like a remote path (`host:path`).
     pub fn is_remote_source(&self) -> bool {
-        self.source.as_ref().map_or(false, |s| is_remote_path(s))
+        self.source.as_ref().is_some_and(|s| is_remote_path(s))
     }
 
     /// Check if the dest string looks like a remote path (`host:path`).
     pub fn is_remote_dest(&self) -> bool {
-        self.dest.as_ref().map_or(false, |s| is_remote_path(s))
+        self.dest.as_ref().is_some_and(|s| is_remote_path(s))
     }
 
     /// Parse remote source into `(host, path)`.
@@ -749,12 +792,20 @@ impl Args {
 
     /// Get source as `PathBuf` (for local paths only).
     pub fn source_path(&self) -> Option<PathBuf> {
-        if self.is_remote_source() { None } else { self.source.as_ref().map(|s| PathBuf::from(s)) }
+        if self.is_remote_source() {
+            None
+        } else {
+            self.source.as_ref().map(PathBuf::from)
+        }
     }
 
     /// Get dest as `PathBuf` (for local paths only).
     pub fn dest_path(&self) -> Option<PathBuf> {
-        if self.is_remote_dest() { None } else { self.dest.as_ref().map(|s| PathBuf::from(s)) }
+        if self.is_remote_dest() {
+            None
+        } else {
+            self.dest.as_ref().map(PathBuf::from)
+        }
     }
 
     /// Resolve effective destination path: checks `--dest` (explicit named),
@@ -788,14 +839,16 @@ impl Args {
     /// `rsync://`, `[user@]host:path`, and local paths).
     #[must_use]
     pub fn parsed_source(&self) -> Option<crate::cli::url::ParsedUrl> {
-        self.source.as_deref()
+        self.source
+            .as_deref()
             .and_then(|s| crate::cli::url::parse_target(s, self.port))
     }
 
     /// Parse dest as a structured URL target.
     #[must_use]
     pub fn parsed_dest(&self) -> Option<crate::cli::url::ParsedUrl> {
-        self.dest.as_deref()
+        self.dest
+            .as_deref()
             .and_then(|s| crate::cli::url::parse_target(s, self.port))
     }
 
@@ -825,12 +878,15 @@ impl Args {
     /// True if the target scheme implies rsync compatibility mode.
     #[must_use]
     pub fn is_rsync_url(&self) -> bool {
-        self.parsed_source().as_ref()
+        self.parsed_source()
+            .as_ref()
             .map(|u| u.scheme == crate::cli::url::RemoteScheme::Rsync)
             .unwrap_or(false)
-        || self.parsed_dest().as_ref()
-            .map(|u| u.scheme == crate::cli::url::RemoteScheme::Rsync)
-            .unwrap_or(false)
+            || self
+                .parsed_dest()
+                .as_ref()
+                .map(|u| u.scheme == crate::cli::url::RemoteScheme::Rsync)
+                .unwrap_or(false)
     }
 
     /// Determine whether we should connect to this host with TLS (WAN)
@@ -866,9 +922,8 @@ fn parse_size(s: &str) -> Option<u64> {
     if s.is_empty() {
         return None;
     }
-    let (num_part, unit_part) = s.split_at(
-        s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()),
-    );
+    let (num_part, unit_part) =
+        s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
     let num: u64 = num_part.parse().ok()?;
     match unit_part.to_lowercase().as_str() {
         "" | "b" => Some(num),
@@ -922,7 +977,7 @@ pub fn parse_remote_path(s: &str) -> Option<(&str, &str)> {
     let colon_pos = s.find(':')?;
 
     // Colon must be before any `/` or `\` (otherwise it's a Windows path or similar)
-    let first_slash = s.find(|c: char| c == '/' || c == '\\');
+    let first_slash = s.find(['/', '\\']);
     if let Some(slash_pos) = first_slash {
         if colon_pos > slash_pos {
             return None; // colon after first path separator — not remote
@@ -991,10 +1046,22 @@ mod tests {
     #[test]
     fn test_remote_path_parsing() {
         // Remote paths
-        assert_eq!(parse_remote_path("host:/path/to/file"), Some(("host", "/path/to/file")));
-        assert_eq!(parse_remote_path("server:relative/path"), Some(("server", "relative/path")));
-        assert_eq!(parse_remote_path("user@host:path"), Some(("user@host", "path")));
-        assert_eq!(parse_remote_path("192.168.1.1:/data"), Some(("192.168.1.1", "/data")));
+        assert_eq!(
+            parse_remote_path("host:/path/to/file"),
+            Some(("host", "/path/to/file"))
+        );
+        assert_eq!(
+            parse_remote_path("server:relative/path"),
+            Some(("server", "relative/path"))
+        );
+        assert_eq!(
+            parse_remote_path("user@host:path"),
+            Some(("user@host", "path"))
+        );
+        assert_eq!(
+            parse_remote_path("192.168.1.1:/data"),
+            Some(("192.168.1.1", "/data"))
+        );
 
         // Local paths (not remote)
         assert!(parse_remote_path("/local/path").is_none());
@@ -1019,7 +1086,11 @@ mod tests {
             ("host", false), // no colon at all
         ];
         for (input, expected) in cases {
-            assert_eq!(is_remote_path(input), *expected, "is_remote_path({input:?})");
+            assert_eq!(
+                is_remote_path(input),
+                *expected,
+                "is_remote_path({input:?})"
+            );
         }
     }
 }

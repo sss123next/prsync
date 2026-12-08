@@ -264,19 +264,27 @@ mod tests {
 
     #[test]
     fn test_match_identical_files() {
-        let data = b"Hello, World! This is a test of the rsync matcher. "
-            .repeat(50);
+        let data = b"Hello, World! This is a test of the rsync matcher. ".repeat(50);
         let mut matcher = RsyncMatcher::new(32);
         matcher.index_blocks(&data);
 
         let results = matcher.match_source(&data);
         // Most blocks should match. The last partial block (if source
         // length is not a multiple of block_size) will be a literal.
-        let match_count = results.iter().filter(|r| matches!(r, MatchResult::Match { .. })).count();
-        let literal_count = results.iter().filter(|r| matches!(r, MatchResult::Literal { .. })).count();
+        let match_count = results
+            .iter()
+            .filter(|r| matches!(r, MatchResult::Match { .. }))
+            .count();
+        let literal_count = results
+            .iter()
+            .filter(|r| matches!(r, MatchResult::Literal { .. }))
+            .count();
         assert!(match_count > 0, "should have matches for identical files");
         // Allow at most 1 literal for the trailing partial block
-        assert!(literal_count <= 1, "should have at most 1 literal for trailing data; got {literal_count}");
+        assert!(
+            literal_count <= 1,
+            "should have at most 1 literal for trailing data; got {literal_count}"
+        );
 
         // Verify no data is lost: reconstruct source size from results
         let mut reconstructed_size: u32 = 0;
@@ -286,7 +294,11 @@ mod tests {
                 MatchResult::Literal { length, .. } => reconstructed_size += length,
             }
         }
-        assert_eq!(reconstructed_size as usize, data.len(), "reconstructed size should match source");
+        assert_eq!(
+            reconstructed_size as usize,
+            data.len(),
+            "reconstructed size should match source"
+        );
     }
 
     #[test]
@@ -298,7 +310,8 @@ mod tests {
 
         let results = matcher.match_source(&src);
         // All source blocks should be literal (different content)
-        let literal_bytes: u32 = results.iter()
+        let literal_bytes: u32 = results
+            .iter()
             .filter_map(|r| match r {
                 MatchResult::Literal { length, .. } => Some(*length),
                 _ => None,
@@ -342,7 +355,7 @@ mod tests {
 
         let results = matcher.match_source(src);
         // Source shorter than block size → all literal
-            assert_eq!(results.len(), 1, "should be one result");
+        assert_eq!(results.len(), 1, "should be one result");
         match &results[0] {
             MatchResult::Literal { length, .. } => assert_eq!(*length, 5),
             _ => panic!("expected literal"),

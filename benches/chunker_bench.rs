@@ -11,15 +11,15 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use prsync::scan::chunker::Chunker;
 
 const SIZES: &[u64] = &[
-    1 << 20,   // 1 MiB
-    1 << 24,   // 16 MiB
-    1 << 28,   // 256 MiB
+    1 << 20, // 1 MiB
+    1 << 24, // 16 MiB
+    1 << 28, // 256 MiB
 ];
 
 const TARGETS: &[u64] = &[
-    16 * 1024,    // 16 KiB — small files
-    64 * 1024,    // 64 KiB — default
-    256 * 1024,   // 256 KiB — large files
+    16 * 1024,  // 16 KiB — small files
+    64 * 1024,  // 64 KiB — default
+    256 * 1024, // 256 KiB — large files
 ];
 
 fn bench_chunker_sequential(c: &mut Criterion) {
@@ -58,17 +58,13 @@ fn bench_chunker_random_data(c: &mut Criterion) {
         let mut rng = rand::thread_rng();
         let data: Vec<u8> = (0..size).map(|_| rng.gen()).collect();
 
-        group.bench_with_input(
-            format!("{}_random", bytes_human(size)),
-            &data,
-            |b, data| {
-                b.iter(|| {
-                    let chunker = Chunker::new(black_box(size), 64 * 1024);
-                    let chunks = chunker.chunk_all(black_box(data));
-                    black_box(chunks.len())
-                });
-            },
-        );
+        group.bench_with_input(format!("{}_random", bytes_human(size)), &data, |b, data| {
+            b.iter(|| {
+                let chunker = Chunker::new(black_box(size), 64 * 1024);
+                let chunks = chunker.chunk_all(black_box(data));
+                black_box(chunks.len())
+            });
+        });
     }
     group.finish();
 }

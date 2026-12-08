@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
-use crate::bench_suite::{BenchConfig, BenchResult, generate_bench_data};
+use crate::bench_suite::{generate_bench_data, BenchConfig, BenchResult};
 use crate::compress::{self, CompressionAlgo, CompressionLevel, Compressor};
 use crate::io::mmap_io::MappedFile;
 use crate::transfer::proto::codec::{decode_frame, encode_frame};
@@ -162,7 +162,10 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
             // Re-create: Compressor is cheap to construct
             Some(compress::create_compressor(
                 config.compression.unwrap().0,
-                CompressionLevel::clamp(config.compression.unwrap().0, config.compression.unwrap().1),
+                CompressionLevel::clamp(
+                    config.compression.unwrap().0,
+                    config.compression.unwrap().1,
+                ),
             ))
         }
         None => None,
@@ -232,16 +235,16 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
     let src_data = src_file.as_slice();
 
     // Build hash → chunk info map
-    let hash_to_chunk: std::collections::HashMap<[u8; 16], &crate::transfer::proto::frame::ChunkInfo> = manifest
-        .chunks
-        .iter()
-        .map(|c| (c.hash, c))
-        .collect();
+    let hash_to_chunk: std::collections::HashMap<
+        [u8; 16],
+        &crate::transfer::proto::frame::ChunkInfo,
+    > = manifest.chunks.iter().map(|c| (c.hash, c)).collect();
 
     let mut bytes_sent: u64 = 0;
 
     for hash in &requested_hashes {
-        let info = hash_to_chunk.get(hash)
+        let info = hash_to_chunk
+            .get(hash)
             .ok_or_else(|| anyhow::anyhow!("unknown chunk hash"))?;
 
         let start = info.offset as usize;
@@ -333,15 +336,17 @@ fn get_bench_cert() -> &'static BenchCert {
     })
 }
 
+/// A connected (sender, receiver) transport pair.
+type TransportPair = (Box<dyn Transport>, Box<dyn Transport>);
+
 /// Create a pair of connected TCP transports (sender, receiver).
-fn create_tcp_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
+fn create_tcp_pair() -> Result<TransportPair> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
 
     let receiver_handle: std::thread::JoinHandle<Result<Box<dyn Transport>>> =
         std::thread::spawn(move || {
-            let (stream, _) = listener.accept()
-                .context("TCP accept failed")?;
+            let (stream, _) = listener.accept().context("TCP accept failed")?;
             stream.set_nodelay(true)?;
             let transport = crate::transfer::transport::tcp::TcpTransport::from_stream(stream);
             Ok(Box::new(transport) as Box<dyn Transport>)
@@ -350,10 +355,13 @@ fn create_tcp_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
     // Sender connects
     let stream = TcpStream::connect(addr)?;
     stream.set_nodelay(true)?;
-    let sender = Box::new(crate::transfer::transport::tcp::TcpTransport::from_stream(stream))
-        as Box<dyn Transport>;
+    let sender = Box::new(crate::transfer::transport::tcp::TcpTransport::from_stream(
+        stream,
+    )) as Box<dyn Transport>;
 
-    let receiver = receiver_handle.join().expect("TCP accept thread panicked")?;
+    let receiver = receiver_handle
+        .join()
+        .expect("TCP accept thread panicked")?;
     Ok((sender, receiver))
 }
 
@@ -367,14 +375,14 @@ fn create_tls_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
 
     let receiver_handle: std::thread::JoinHandle<Result<Box<dyn Transport>>> =
         std::thread::spawn(move || {
-            let (stream, _) = listener.accept()
-                .context("TLS accept failed")?;
+            let (stream, _) = listener.accept().context("TLS accept failed")?;
             stream.set_nodelay(true)?;
             let tls = crate::transfer::transport::tls::accept_tls(
                 stream,
                 bench_cert.cert_pem.as_bytes(),
                 bench_cert.key_pem.as_bytes(),
-            ).context("TLS handshake failed")?;
+            )
+            .context("TLS handshake failed")?;
             Ok(Box::new(tls) as Box<dyn Transport>)
         });
 
@@ -384,10 +392,13 @@ fn create_tls_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
             &addr.ip().to_string(),
             addr.port(),
             None, // trust on first use
-        ).context("TLS connect failed")?,
+        )
+        .context("TLS connect failed")?,
     ) as Box<dyn Transport>;
 
-    let receiver = receiver_handle.join().expect("TLS accept thread panicked")?;
+    let receiver = receiver_handle
+        .join()
+        .expect("TLS accept thread panicked")?;
     Ok((sender, receiver))
 }
 
@@ -421,13 +432,12 @@ fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
             .context("server TLS")?
             .with_io("127.0.0.1:0")
             .context("server IO")?
-            .with_limits(limits.clone())
+            .with_limits(limits)
             .context("server limits")?
             .start()
             .context("server start")?;
 
-        let server_addr = server.local_addr()
-            .context("server local_addr")?;
+        let server_addr = server.local_addr().context("server local_addr")?;
 
         // Client endpoint — trust the self-signed cert via PEM string
         let client = s2n_quic::Client::builder()
@@ -441,8 +451,7 @@ fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
             .context("client start")?;
 
         // Connect client → server (lazy future — must be polled concurrently)
-        let connect = s2n_quic::client::Connect::new(server_addr)
-            .with_server_name("prsync");
+        let connect = s2n_quic::client::Connect::new(server_addr).with_server_name("prsync");
         let client_connecting = client.connect(connect);
 
         // Drive both sides concurrently: client must send Initial before
@@ -457,13 +466,17 @@ fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
         let peer = server_connection.remote_addr()?.to_string();
 
         // Open client stream (with signal byte)
-        let client_stream = client_connection.open_bidirectional_stream().await
+        let client_stream = client_connection
+            .open_bidirectional_stream()
+            .await
             .context("client open stream")?;
         let (client_recv, mut client_send) = client_stream.split();
         client_send.write_all(&[0u8]).await.ok(); // signal byte
 
         // Accept server stream (read signal byte)
-        let server_stream = server_connection.accept_bidirectional_stream().await
+        let server_stream = server_connection
+            .accept_bidirectional_stream()
+            .await
             .context("server accept stream")?
             .context("server stream closed before accept")?;
         let (mut server_recv, _server_send) = server_stream.split();
@@ -491,7 +504,10 @@ fn create_quic_pair() -> Result<(Box<dyn Transport>, Box<dyn Transport>)> {
             None,
         );
 
-        Ok::<_, anyhow::Error>((Box::new(sender) as Box<dyn Transport>, Box::new(receiver) as Box<dyn Transport>))
+        Ok::<_, anyhow::Error>((
+            Box::new(sender) as Box<dyn Transport>,
+            Box::new(receiver) as Box<dyn Transport>,
+        ))
     })?;
 
     Ok((sender_transport, receiver_transport))
@@ -511,12 +527,14 @@ fn receive_bench_file(
 ) -> Result<()> {
     // ── Read Hello ──────────────────────────────────────────────
     let mut len_buf = [0u8; 4];
-    transport.read_exact(&mut len_buf)
+    transport
+        .read_exact(&mut len_buf)
         .map_err(|e| anyhow::anyhow!("receiver: failed to read Hello length: {e}"))?;
     let hello_len = u32::from_le_bytes(len_buf) as usize;
     let mut hello_buf = vec![0u8; hello_len + 4];
     hello_buf[..4].copy_from_slice(&len_buf);
-    transport.read_exact(&mut hello_buf[4..])
+    transport
+        .read_exact(&mut hello_buf[4..])
         .map_err(|e| anyhow::anyhow!("receiver: failed to read Hello payload: {e}"))?;
     let (_hello_frame, _) = decode_frame(&hello_buf)
         .map_err(|e| anyhow::anyhow!("receiver: failed to decode Hello: {e}"))?;
@@ -524,12 +542,14 @@ fn receive_bench_file(
 
     // ── Read FileManifest ──────────────────────────────────────
     let mut len_buf = [0u8; 4];
-    transport.read_exact(&mut len_buf)
+    transport
+        .read_exact(&mut len_buf)
         .map_err(|e| anyhow::anyhow!("receiver: failed to read manifest length: {e}"))?;
     let man_len = u32::from_le_bytes(len_buf) as usize;
     let mut man_buf = vec![0u8; man_len + 4];
     man_buf[..4].copy_from_slice(&len_buf);
-    transport.read_exact(&mut man_buf[4..])
+    transport
+        .read_exact(&mut man_buf[4..])
         .map_err(|e| anyhow::anyhow!("receiver: failed to read manifest payload: {e}"))?;
     let (man_frame, _) = decode_frame(&man_buf)
         .map_err(|e| anyhow::anyhow!("receiver: failed to decode manifest: {e}"))?;
@@ -541,12 +561,18 @@ fn receive_bench_file(
 
     // ── Send ChunkRequest with all chunk hashes ─────────────────
     let all_hashes: Vec<[u8; 16]> = manifest.chunks.iter().map(|c| c.hash).collect();
-    let chunk_req = Frame::ChunkRequest { chunk_hashes: all_hashes };
+    let chunk_req = Frame::ChunkRequest {
+        chunk_hashes: all_hashes,
+    };
     let req_encoded = encode_frame(&chunk_req)?;
-    transport.write_all(&req_encoded)
+    transport
+        .write_all(&req_encoded)
         .map_err(|e| anyhow::anyhow!("receiver: failed to send ChunkRequest: {e}"))?;
     transport.flush()?;
-    eprintln!("  [receiver] Sent ChunkRequest ({} hashes)", manifest.chunks.len());
+    eprintln!(
+        "  [receiver] Sent ChunkRequest ({} hashes)",
+        manifest.chunks.len()
+    );
 
     // ── Read chunk frames ──────────────────────────────────────
     // We know exactly how many chunks to expect: the receiver requested
@@ -558,13 +584,15 @@ fn receive_bench_file(
     // Write received data to destination via PositionalWriter (uses
     // pwrite64 — single syscall per chunk).
     let writer = crate::io::positional::PositionalWriter::new(dest, manifest.size)?;
-    let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
+    let mut recv_buf = vec![0u8; 8 * 1024 * 1024 + 64];
     let mut chunks_received = 0usize;
     let expected_chunks = manifest.chunks.len();
 
     // Work pool for parallel decompression (when compression is enabled)
     let pool: Option<WorkPool> = if compress {
-        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let n = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
         Some(WorkPool::new(n))
     } else {
         None
@@ -578,29 +606,34 @@ fn receive_bench_file(
         let mut len_buf = [0u8; 4];
         transport.read_exact(&mut len_buf)
             .map_err(|e| anyhow::anyhow!("receiver: failed to read chunk length @ chunk {chunks_received}/{expected_chunks}: {e}"))?;
-        let frame_len = u32::from_le_bytes(len_buf) as usize;
+        let frame_len =
+            crate::transfer::proto::codec::check_frame_len(u32::from_le_bytes(len_buf) as usize)?;
 
-        // SAFETY: read_exact immediately overwrites all bytes, so
-        // zeroing via resize is pure waste. Use set_len instead.
-        recv_buf.clear();
-        recv_buf.reserve(frame_len);
-        unsafe { recv_buf.set_len(frame_len); }
-        transport.read_exact(&mut recv_buf)
+        // `recv_buf` is zeroed once up front and only [..frame_len] is live, so
+        // there is no uninitialised window here that would need set_len.
+        if frame_len > recv_buf.len() {
+            recv_buf.resize(frame_len, 0);
+        }
+        transport.read_exact(&mut recv_buf[..frame_len])
             .map_err(|e| anyhow::anyhow!("receiver: failed to read chunk payload (frame_len={frame_len}) @ chunk {chunks_received}/{expected_chunks}: {e}"))?;
+        let buf: &[u8] = &recv_buf[..frame_len];
+        if buf.len() < 29 {
+            anyhow::bail!("truncated chunk frame from peer: {} bytes", buf.len());
+        }
 
-        let tag = recv_buf[0];
+        let tag = buf[0];
         match tag {
             0x04 => {
-                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
-                let data = &recv_buf[29..];
+                let offset = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                let data = &buf[29..];
                 writer.write_at_pwrite(offset, data)?;
                 chunks_received += 1;
             }
             0x12 => {
-                let offset = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
-                let uncompressed_length = u32::from_le_bytes(recv_buf[9..13].try_into().unwrap());
-                let compressed = recv_buf[29..].to_vec(); // owned copy
-                if let Some(ref p) = pool_ref {
+                let offset = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                let uncompressed_length = u32::from_le_bytes(buf[9..13].try_into().unwrap());
+                let compressed = buf[29..].to_vec(); // owned copy
+                if let Some(p) = pool_ref {
                     // Offload decompress+write to work pool
                     let w = Arc::clone(&writer);
                     let pend = Arc::clone(&pending);
@@ -608,22 +641,27 @@ fn receive_bench_file(
                     let algo = compress_algo;
                     let level = compress_level;
                     p.execute_async(move || {
-                        let comp = compress::create_compressor(
-                            algo,
-                            CompressionLevel::clamp(algo, level),
-                        );
+                        let comp =
+                            compress::create_compressor(algo, CompressionLevel::clamp(algo, level));
                         let decompressed = match comp.decompress(&compressed) {
                             Some(d) => d,
-                            None => { eprintln!("decompression failed @ {offset}"); pend_for_task.fetch_sub(1, Ordering::Release); return; }
+                            None => {
+                                eprintln!("decompression failed @ {offset}");
+                                pend_for_task.fetch_sub(1, Ordering::Release);
+                                return;
+                            }
                         };
                         if decompressed.len() != uncompressed_length as usize {
-                            eprintln!("size mismatch @ {offset}"); pend_for_task.fetch_sub(1, Ordering::Release); return;
+                            eprintln!("size mismatch @ {offset}");
+                            pend_for_task.fetch_sub(1, Ordering::Release);
+                            return;
                         }
                         if let Err(e) = w.write_at_pwrite(offset, &decompressed) {
                             eprintln!("pwrite failed @ {offset}: {e}");
                         }
                         pend_for_task.fetch_sub(1, Ordering::Release);
-                    }).map_err(|_| anyhow::anyhow!("pool submit failed"))?;
+                    })
+                    .map_err(|_| anyhow::anyhow!("pool submit failed"))?;
                     pend.fetch_add(1, Ordering::Release);
                 } else {
                     anyhow::bail!("compressed chunk but no compressor");
@@ -711,7 +749,7 @@ fn select_temp_dir() -> Result<tempfile::TempDir> {
 // ── Multi-connection benchmark ──────────────────────────────────
 
 /// Creates N transport pairs for multi-connection benchmarks.
-fn create_transport_pairs(conn_type: ConnType, count: usize) -> Result<Vec<(Box<dyn Transport>, Box<dyn Transport>)>> {
+fn create_transport_pairs(conn_type: ConnType, count: usize) -> Result<Vec<TransportPair>> {
     let mut pairs = Vec::with_capacity(count);
     for _ in 0..count {
         pairs.push(match conn_type {
@@ -769,17 +807,21 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
 
     // ── Shared output file via pwrite64 ──────────────────────────
     let file = std::fs::OpenOptions::new()
-        .write(true).create(true).open(&dst_path)?;
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&dst_path)?;
     file.set_len(file_size)?;
-    let writer = Arc::new(
-        crate::io::positional::PositionalWriter::from_file(
-            file, dst_path.display().to_string()
-        )?
-    );
+    let writer = Arc::new(crate::io::positional::PositionalWriter::from_file(
+        file,
+        dst_path.display().to_string(),
+    )?);
 
     // Shared decompression pool (wrapped in Option<Arc<>> for thread safety)
     let pool: Option<Arc<WorkPool>> = if use_compress {
-        let nw = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let nw = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
         Some(Arc::new(WorkPool::new(nw)))
     } else {
         None
@@ -787,7 +829,10 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
     let pending = Arc::new(AtomicU64::new(0));
 
     // ── Pre-encode Hello frame ───────────────────────────────────
-    let hello_frame = Frame::Hello { version: 1, capabilities: vec!["bench-v1".to_string()] };
+    let hello_frame = Frame::Hello {
+        version: 1,
+        capabilities: vec!["bench-v1".to_string()],
+    };
     let hello_enc = encode_frame(&hello_frame)?;
 
     // ── Spawn data receiver threads ──────────────────────────────
@@ -807,7 +852,7 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
             t.read_exact(&mut hb[4..])?;
 
             // Read chunk frames until EOF
-            let mut recv_buf = Vec::with_capacity(8 * 1024 * 1024 + 64);
+            let mut recv_buf = vec![0u8; 8 * 1024 * 1024 + 64];
             loop {
                 let mut lb = [0u8; 4];
                 let rr = t.read_exact(&mut lb);
@@ -817,42 +862,53 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
                     Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
                     Err(e) => return Err(anyhow::anyhow!("data rx len: {e}")),
                 }
-                let frame_len = u32::from_le_bytes(lb) as usize;
-                recv_buf.clear();
-                recv_buf.reserve(frame_len);
-                unsafe { recv_buf.set_len(frame_len); }
-                t.read_exact(&mut recv_buf)?;
+                let frame_len = crate::transfer::proto::codec::check_frame_len(
+                    u32::from_le_bytes(lb) as usize,
+                )?;
+                if frame_len > recv_buf.len() {
+                    recv_buf.resize(frame_len, 0);
+                }
+                t.read_exact(&mut recv_buf[..frame_len])?;
+                let buf: &[u8] = &recv_buf[..frame_len];
+                if buf.len() < 29 {
+                    anyhow::bail!("truncated chunk frame from peer: {} bytes", buf.len());
+                }
 
-                match recv_buf[0] {
+                match buf[0] {
                     0x04 => {
-                        let off = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
-                        w.write_at_pwrite(off, &recv_buf[29..])?;
+                        let off = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                        w.write_at_pwrite(off, &buf[29..])?;
                     }
                     0x12 if pool_clone.is_some() => {
-                        let off = u64::from_le_bytes(recv_buf[1..9].try_into().unwrap());
-                        let ulen = u32::from_le_bytes(recv_buf[9..13].try_into().unwrap());
-                        let comp_data = recv_buf[29..].to_vec();
+                        let off = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+                        let ulen = u32::from_le_bytes(buf[9..13].try_into().unwrap());
+                        let comp_data = buf[29..].to_vec();
                         let w2 = Arc::clone(&w);
                         let p2 = Arc::clone(&p);
                         let pend_for_task = Arc::clone(&p2); // clone for the closure
                         let a = compress_algo;
                         let l = compress_level;
                         let pool_inner = Arc::clone(pool_clone.as_ref().unwrap());
-                        pool_inner.execute_async(move || {
-                            let comp = compress::create_compressor(
-                                a, CompressionLevel::clamp(a, l));
-                            match comp.decompress(&comp_data) {
-                                Some(d) if d.len() == ulen as usize => {
-                                    let _ = w2.write_at_pwrite(off, &d);
-                                }
-                                _ => eprintln!("decompress fail @ {off}"),
-                            }
-                            pend_for_task.fetch_sub(1, Ordering::Release);
-                        }).ok();
+                        // Count the task before submitting it: the worker may
+                        // run and decrement before execute_async returns, and a
+                        // u64 counter would wrap to a huge pending backlog.
                         p2.fetch_add(1, Ordering::Release);
+                        pool_inner
+                            .execute_async(move || {
+                                let comp =
+                                    compress::create_compressor(a, CompressionLevel::clamp(a, l));
+                                match comp.decompress(&comp_data) {
+                                    Some(d) if d.len() == ulen as usize => {
+                                        let _ = w2.write_at_pwrite(off, &d);
+                                    }
+                                    _ => eprintln!("decompress fail @ {off}"),
+                                }
+                                pend_for_task.fetch_sub(1, Ordering::Release);
+                            })
+                            .ok();
                     }
                     0x12 => anyhow::bail!("compressed chunk no compressor"),
-                    _ => anyhow::bail!("bad tag 0x{:02x}", recv_buf[0]),
+                    _ => anyhow::bail!("bad tag 0x{:02x}", buf[0]),
                 }
             }
             Ok(())
@@ -871,10 +927,12 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
     let (hashes_tx, hashes_rx) = std::sync::mpsc::channel::<Vec<[u8; 16]>>();
     let manifest_for_ctrl = manifest.clone();
     // Pre-build the hash list and chunk_index map (before moving manifest_for_ctrl into thread)
-    let all_hashes: Vec<[u8; 16]> = manifest_for_ctrl
-        .chunks.iter().map(|c| c.hash).collect();
+    let all_hashes: Vec<[u8; 16]> = manifest_for_ctrl.chunks.iter().map(|c| c.hash).collect();
     let chunk_index: std::collections::HashMap<[u8; 16], (u64, u32)> = manifest_for_ctrl
-        .chunks.iter().map(|c| (c.hash, (c.offset, c.length))).collect();
+        .chunks
+        .iter()
+        .map(|c| (c.hash, (c.offset, c.length)))
+        .collect();
     let ctrl_rx_handle = std::thread::spawn(move || -> Result<()> {
         let mut t: Box<dyn Transport> = ctrl_rx;
 
@@ -882,29 +940,36 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
         let mut lb = [0u8; 4];
         t.read_exact(&mut lb)?;
         let mut hb = vec![0u8; u32::from_le_bytes(lb) as usize + 4];
-        hb[..4].copy_from_slice(&lb); t.read_exact(&mut hb[4..])?;
+        hb[..4].copy_from_slice(&lb);
+        t.read_exact(&mut hb[4..])?;
         let _ = decode_frame(&hb)?;
 
         // Read Manifest
         let mut lb = [0u8; 4];
         t.read_exact(&mut lb)?;
         let mut mb = vec![0u8; u32::from_le_bytes(lb) as usize + 4];
-        mb[..4].copy_from_slice(&lb); t.read_exact(&mut mb[4..])?;
+        mb[..4].copy_from_slice(&lb);
+        t.read_exact(&mut mb[4..])?;
         let _ = decode_frame(&mb)?;
 
         // Send ChunkRequest (all hashes — fresh destination)
-        let req = Frame::ChunkRequest { chunk_hashes: all_hashes.clone() };
+        let req = Frame::ChunkRequest {
+            chunk_hashes: all_hashes.clone(),
+        };
         t.write_all(&encode_frame(&req)?)?;
         t.flush()?;
 
         // Send hashes to main thread
-        hashes_tx.send(all_hashes).map_err(|_| anyhow::anyhow!("ctrl rx channel closed"))?;
+        hashes_tx
+            .send(all_hashes)
+            .map_err(|_| anyhow::anyhow!("ctrl rx channel closed"))?;
 
         // Read Complete
         let mut lb = [0u8; 4];
         t.read_exact(&mut lb)?;
         let mut cb = vec![0u8; u32::from_le_bytes(lb) as usize + 4];
-        cb[..4].copy_from_slice(&lb); t.read_exact(&mut cb[4..])?;
+        cb[..4].copy_from_slice(&lb);
+        t.read_exact(&mut cb[4..])?;
         let (complete, _) = decode_frame(&cb)?;
         match complete {
             Frame::Complete { status: 0 } => {}
@@ -934,12 +999,20 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
             anyhow::bail!("control receiver (early): {e:#}");
         }
         // Close data senders
-        for mut tx in data_txs { tx.close().ok(); }
+        for mut tx in data_txs {
+            tx.close().ok();
+        }
         // Drain empty receiver threads
-        for h in rx_handles { if let Err(e) = h.join().expect("data rx panicked") {
-            anyhow::bail!("data receiver (early): {e:#}");
-        }}
-        return Ok(BenchStats { transfer_time: t0.elapsed(), bytes_sent: 0, chunks_sent: 0 });
+        for h in rx_handles {
+            if let Err(e) = h.join().expect("data rx panicked") {
+                anyhow::bail!("data receiver (early): {e:#}");
+            }
+        }
+        return Ok(BenchStats {
+            transfer_time: t0.elapsed(),
+            bytes_sent: 0,
+            chunks_sent: 0,
+        });
     }
 
     // ── Map requested hashes to (offset,length) and split into batches ─
@@ -961,7 +1034,9 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
         // Each thread gets its own compressor instance (stateless)
         let comp: Option<Box<dyn Compressor>> = if use_compress {
             Some(compress::create_compressor(
-                compress_algo, CompressionLevel::clamp(compress_algo, compress_level)))
+                compress_algo,
+                CompressionLevel::clamp(compress_algo, compress_level),
+            ))
         } else {
             None
         };
@@ -984,7 +1059,7 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
                     hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
                     hdr[4] = 0x12;
                     hdr[5..13].copy_from_slice(&offset.to_le_bytes());
-                    hdr[13..17].copy_from_slice(&(length as u32).to_le_bytes());
+                    hdr[13..17].copy_from_slice(&length.to_le_bytes());
                     hdr[17..33].copy_from_slice(&hash);
                     t.write_all(&hdr)?;
                     t.write_all(&compressed)?;
@@ -995,7 +1070,7 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
                     hdr[..4].copy_from_slice(&(frame_len as u32).to_le_bytes());
                     hdr[4] = 0x04;
                     hdr[5..13].copy_from_slice(&offset.to_le_bytes());
-                    hdr[13..17].copy_from_slice(&(length as u32).to_le_bytes());
+                    hdr[13..17].copy_from_slice(&length.to_le_bytes());
                     hdr[17..33].copy_from_slice(&hash);
                     t.write_all(&hdr)?;
                     t.write_all(chunk_data)?;
@@ -1049,7 +1124,10 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
     // ── Verify integrity ─────────────────────────────────────────
     let dst_data = std::fs::read(&dst_path)?;
     if dst_data.len() != file_size as usize {
-        anyhow::bail!("size mismatch: expected {file_size}, got {}", dst_data.len());
+        anyhow::bail!(
+            "size mismatch: expected {file_size}, got {}",
+            dst_data.len()
+        );
     }
     if dst_data != file_data {
         anyhow::bail!("data mismatch");

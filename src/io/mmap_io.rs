@@ -11,8 +11,8 @@
 //! - `as_slice()` borrows `&self`, tying the slice lifetime to the `Mmap`'s
 //! - The mmap is read-only, so no mutation aliasing can occur
 
-use std::path::Path;
 use anyhow::{Context, Result};
+use std::path::Path;
 
 /// A memory-mapped file providing zero-copy read access.
 ///
@@ -103,11 +103,7 @@ impl MappedFile {
             // - MADV_DONTNEED on a shared read-only mapping discards
             //   clean pages; dirty pages (none here) would be written
             //   back first.
-            libc::madvise(
-                self.ptr as *mut libc::c_void,
-                self.len,
-                libc::MADV_DONTNEED,
-            );
+            libc::madvise(self.ptr as *mut libc::c_void, self.len, libc::MADV_DONTNEED);
         }
     }
 }

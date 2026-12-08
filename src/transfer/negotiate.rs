@@ -24,17 +24,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+use crate::cli::args::Args;
 use crate::compress::{self, CompressionAlgo, CompressionLevel};
 use crate::hash::{self, HashAlgo};
-use crate::cli::args::Args;
-use crate::transfer::proto::codec::{encode_frame, decode_frame, read_frame};
+use crate::transfer::proto::codec::{decode_frame, encode_frame, read_frame};
 use crate::transfer::transport::Transport;
 
 /// Protocol version for the negotiation frame.
 pub const NEGOTIATE_VERSION: u32 = 1;
 
 /// Default benchmark buffer size (1 MiB).
-const BENCH_SIZE: usize = 1 * 1024 * 1024;
+const BENCH_SIZE: usize = 1024 * 1024;
 
 /// Results of a local CPU benchmark.
 #[derive(Debug, Clone, Copy)]
@@ -107,7 +107,8 @@ pub fn run_cpu_benchmarks() -> CpuBenchResult {
     let hash_xxh128_mbps = bench_hash(&data, HashAlgo::Xxh128, "xxh128");
     let hash_blake3_mbps = bench_hash(&data, HashAlgo::Blake3, "blake3");
     let compress_zstd_mbps = bench_compress(&data, CompressionAlgo::Zstd, 1, "zstd -1 compress");
-    let decompress_zstd_mbps = bench_decompress(&data, CompressionAlgo::Zstd, 1, "zstd -1 decompress");
+    let decompress_zstd_mbps =
+        bench_decompress(&data, CompressionAlgo::Zstd, 1, "zstd -1 decompress");
     let compress_lz4_mbps = bench_compress(&data, CompressionAlgo::Lz4, 1, "lz4 compress");
     let decompress_lz4_mbps = bench_decompress(&data, CompressionAlgo::Lz4, 1, "lz4 decompress");
 
@@ -137,7 +138,9 @@ fn bench_hash(data: &[u8], algo: HashAlgo, _label: &str) -> f64 {
     loop {
         let _ = hash::hash(algo, data);
         total_bytes += data.len() as u64;
-        if t0.elapsed() >= target { break; }
+        if t0.elapsed() >= target {
+            break;
+        }
     }
     let elapsed = t0.elapsed().as_secs_f64();
     if elapsed > 0.0 {
@@ -163,7 +166,9 @@ fn bench_compress(data: &[u8], algo: CompressionAlgo, level: u8, _label: &str) -
         let comp = compress::create_compressor(algo, cl);
         let _ = comp.compress(data);
         total_bytes += data.len() as u64;
-        if t0.elapsed() >= target { break; }
+        if t0.elapsed() >= target {
+            break;
+        }
     }
     let elapsed = t0.elapsed().as_secs_f64();
     if elapsed > 0.0 {
@@ -192,7 +197,9 @@ fn bench_decompress(original: &[u8], algo: CompressionAlgo, level: u8, _label: &
         let decomp = compress::create_compressor(algo, cl);
         let _ = decomp.decompress(&compressed);
         total_bytes += original.len() as u64;
-        if t0.elapsed() >= target { break; }
+        if t0.elapsed() >= target {
+            break;
+        }
     }
     let elapsed = t0.elapsed().as_secs_f64();
     if elapsed > 0.0 {
@@ -222,7 +229,10 @@ fn generate_bench_data(size: usize) -> Vec<u8> {
 /// as an upper bound (user knows their bottleneck better).
 pub fn detect_link_speed(connect_addr: &str, user_speed_mbps: Option<f64>) -> LinkSpeed {
     if let Some(speed) = user_speed_mbps {
-        return LinkSpeed { mbps: speed, source: SpeedSource::UserSpecified };
+        return LinkSpeed {
+            mbps: speed,
+            source: SpeedSource::UserSpecified,
+        };
     }
 
     // Try to extract the interface name from the route to connect_addr
@@ -234,10 +244,16 @@ pub fn detect_link_speed(connect_addr: &str, user_speed_mbps: Option<f64>) -> Li
         .unwrap_or(0.0);
 
     if speed > 0.0 {
-        LinkSpeed { mbps: speed, source: SpeedSource::AutoDetected }
+        LinkSpeed {
+            mbps: speed,
+            source: SpeedSource::AutoDetected,
+        }
     } else {
         // Fallback: assume 1 Gbps (safe default)
-        LinkSpeed { mbps: 1000.0, source: SpeedSource::AutoDetected }
+        LinkSpeed {
+            mbps: 1000.0,
+            source: SpeedSource::AutoDetected,
+        }
     }
 }
 
@@ -285,7 +301,9 @@ fn read_sysfs_speed(iface: &str) -> Option<f64> {
     let path = format!("/sys/class/net/{iface}/speed");
     let content = std::fs::read_to_string(&path).ok()?;
     let speed: u64 = content.trim().parse().ok()?;
-    if speed == 0 || speed == u64::MAX { return None; }
+    if speed == 0 || speed == u64::MAX {
+        return None;
+    }
     Some(speed as f64)
 }
 
@@ -325,8 +343,10 @@ pub fn negotiate(
     // We take the MIN of both sides — the slower machine is the
     // bottleneck, and both sides must use the same connection count.
     let per_conn_mbps = 2000.0; // ~2 GB/s per connection (raw hash throughput)
-    let local_max_conns = ((local.hash_xxh128_mbps / per_conn_mbps).ceil() as usize) * local.cpu_cores as usize;
-    let remote_max_conns = ((remote.hash_xxh128_mbps / per_conn_mbps).ceil() as usize) * remote.cpu_cores as usize;
+    let local_max_conns =
+        ((local.hash_xxh128_mbps / per_conn_mbps).ceil() as usize) * local.cpu_cores as usize;
+    let remote_max_conns =
+        ((remote.hash_xxh128_mbps / per_conn_mbps).ceil() as usize) * remote.cpu_cores as usize;
 
     // Take the smaller value — the weaker side determines how many
     // connections it can sustain at full wire speed.
@@ -363,29 +383,22 @@ pub fn negotiate(
     // lz4 viability: at least one side compresses faster than link
     //               AND at least one side decompresses faster
     let lz4_compress_ok =
-        local.compress_lz4_mbps * scale > link_mb_s
-        || remote.compress_lz4_mbps * scale > link_mb_s;
-    let lz4_decompress_ok =
-        local.decompress_lz4_mbps * scale > link_mb_s
+        local.compress_lz4_mbps * scale > link_mb_s || remote.compress_lz4_mbps * scale > link_mb_s;
+    let lz4_decompress_ok = local.decompress_lz4_mbps * scale > link_mb_s
         || remote.decompress_lz4_mbps * scale > link_mb_s;
     let lz4_ok = lz4_compress_ok && lz4_decompress_ok;
 
     // zstd viability (same logic)
-    let zstd_compress_ok =
-        local.compress_zstd_mbps * scale > link_mb_s
+    let zstd_compress_ok = local.compress_zstd_mbps * scale > link_mb_s
         || remote.compress_zstd_mbps * scale > link_mb_s;
-    let zstd_decompress_ok =
-        local.decompress_zstd_mbps * scale > link_mb_s
+    let zstd_decompress_ok = local.decompress_zstd_mbps * scale > link_mb_s
         || remote.decompress_zstd_mbps * scale > link_mb_s;
     let zstd_ok = zstd_compress_ok && zstd_decompress_ok;
 
     // Profile hint: Internet/Lossy profiles prefer compression,
     // LAN profile doesn't.  This lowers (or raises) the threshold
     // but doesn't override benchmarks.
-    let profile_prefers_compress = match args.profile {
-        crate::cli::args::NetworkProfile::Lan => false,
-        _ => true,
-    };
+    let profile_prefers_compress = !matches!(args.profile, crate::cli::args::NetworkProfile::Lan);
 
     let (compress, compress_algo, compress_level) = if args.no_compress {
         // --no-compress: user explicitly disables, highest priority
@@ -434,11 +447,11 @@ pub fn negotiate(
     let chunk_target = if link_mbps >= 10000.0 {
         1024 * 1024 // 1 MiB — fewer chunks on fast links
     } else if link_mbps >= 1000.0 {
-        256 * 1024  // 256 KiB
+        256 * 1024 // 256 KiB
     } else if link_mbps >= 100.0 {
-        64 * 1024   // 64 KiB
+        64 * 1024 // 64 KiB
     } else {
-        32 * 1024   // 32 KiB — finer granularity on slow links
+        32 * 1024 // 32 KiB — finer granularity on slow links
     };
 
     NegotiatedSettings {
@@ -452,7 +465,10 @@ pub fn negotiate(
 }
 
 /// Build a `Frame::Negotiate` from local benchmarks and link speed.
-pub fn build_negotiate_frame(local: &CpuBenchResult, link: &LinkSpeed) -> super::proto::frame::Frame {
+pub fn build_negotiate_frame(
+    local: &CpuBenchResult,
+    link: &LinkSpeed,
+) -> super::proto::frame::Frame {
     super::proto::frame::Frame::Negotiate {
         version: NEGOTIATE_VERSION,
         cpu_cores: local.cpu_cores,
@@ -528,8 +544,7 @@ pub fn negotiate_initiate(
 
     // Receive peer's benchmarks
     let buf = read_frame(transport)?;
-    let (peer_frame, _) = decode_frame(&buf)
-        .context("failed to decode peer Negotiate frame")?;
+    let (peer_frame, _) = decode_frame(&buf).context("failed to decode peer Negotiate frame")?;
     let remote = parse_negotiate_frame(&peer_frame)
         .context("expected Negotiate frame from peer, got something else")?;
 
@@ -580,8 +595,7 @@ pub fn negotiate_respond(
 ) -> Result<NegotiatedSettings> {
     // Receive peer's benchmarks first
     let buf = read_frame(transport)?;
-    let (peer_frame, _) = decode_frame(&buf)
-        .context("failed to decode peer Negotiate frame")?;
+    let (peer_frame, _) = decode_frame(&buf).context("failed to decode peer Negotiate frame")?;
     let remote = parse_negotiate_frame(&peer_frame)
         .context("expected Negotiate frame from peer, got something else")?;
 
@@ -591,10 +605,7 @@ pub fn negotiate_respond(
     if args.verbose {
         eprintln!(
             "  negotiate: respond — {} cores, {} Mbps link, peer {} cores, {} Mbps link",
-            local.cpu_cores,
-            link.mbps as u64,
-            remote.cpu_cores,
-            remote.link_speed_mbps as u64,
+            local.cpu_cores, link.mbps as u64, remote.cpu_cores, remote.link_speed_mbps as u64,
         );
     }
 
@@ -683,9 +694,15 @@ mod tests {
         let args = Args::try_parse_from(["prsync", "a", "b"]).unwrap();
 
         let settings = negotiate(&local, &remote, 10000.0, &args);
-        eprintln!("  parallel={} compress={} {} l{} hash={} chunk={}",
-            settings.parallel, settings.compress, settings.compress_algo,
-            settings.compress_level, settings.hash_algo, settings.chunk_target);
+        eprintln!(
+            "  parallel={} compress={} {} l{} hash={} chunk={}",
+            settings.parallel,
+            settings.compress,
+            settings.compress_algo,
+            settings.compress_level,
+            settings.hash_algo,
+            settings.chunk_target
+        );
         assert!(settings.parallel >= 1);
     }
 

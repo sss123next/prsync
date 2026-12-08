@@ -76,10 +76,22 @@ impl FileProgress {
         if !enabled {
             return None;
         }
-        Some(Self::new(file_name, total, file_index, total_files, human_readable))
+        Some(Self::new(
+            file_name,
+            total,
+            file_index,
+            total_files,
+            human_readable,
+        ))
     }
 
-    fn new(file_name: &str, total: u64, file_index: usize, total_files: usize, human_readable: bool) -> Self {
+    fn new(
+        file_name: &str,
+        total: u64,
+        file_index: usize,
+        total_files: usize,
+        human_readable: bool,
+    ) -> Self {
         let inner = Arc::new(Inner {
             total,
             transferred: AtomicU64::new(0),
@@ -100,7 +112,10 @@ impl FileProgress {
                 // Print initial line, then tick every TICK_MS
                 Self::print_line(&thread_inner);
                 loop {
-                    if receiver.recv_timeout(std::time::Duration::from_millis(TICK_MS)).is_ok() {
+                    if receiver
+                        .recv_timeout(std::time::Duration::from_millis(TICK_MS))
+                        .is_ok()
+                    {
                         // Stop signal received → print final summary and exit
                         Self::print_line(&thread_inner);
                         eprintln!(); // newline after the \r line
@@ -165,7 +180,10 @@ impl FileProgress {
         // Build the output line (rsync-style with xfr#)
         let file_display = if !inner.file_name.is_empty() {
             let name = if inner.file_name.len() > 18 {
-                format!("…{}", &inner.file_name[inner.file_name.len().saturating_sub(17)..])
+                format!(
+                    "…{}",
+                    &inner.file_name[inner.file_name.len().saturating_sub(17)..]
+                )
             } else {
                 inner.file_name.clone()
             };
@@ -195,10 +213,9 @@ impl FileProgress {
         let xfr_info = if inner.file_index > 0 {
             if inner.total_files > 0 {
                 let remaining = inner.total_files.saturating_sub(inner.file_index);
-                format!(" (xfr#{}, to-chk={}/{})",
-                    inner.file_index,
-                    remaining,
-                    inner.total_files,
+                format!(
+                    " (xfr#{}, to-chk={}/{})",
+                    inner.file_index, remaining, inner.total_files,
                 )
             } else {
                 // Total files unknown (e.g. receiver streaming mode)

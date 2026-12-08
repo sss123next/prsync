@@ -25,13 +25,13 @@ pub mod transfer;
 pub mod bench;
 pub mod bench_suite;
 pub mod compress;
-pub mod tuner;
 pub mod net;
+pub mod tuner;
 pub mod utils;
 
 // Re-exports for public API convenience
 pub use cli::args::Args;
 pub use hash::HashAlgo;
-pub use scan::chunker::{Chunk, Chunker};
 pub use io::mmap_io::MappedFile;
 pub use io::positional::PositionalWriter;
+pub use scan::chunker::{Chunk, Chunker};

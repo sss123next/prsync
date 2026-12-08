@@ -80,8 +80,8 @@ impl SshOrchestrator {
             ssh.arg(dest_path);
         }
 
-        ssh.stdin(Stdio::null())     // we don't send data via SSH
-            .stdout(Stdio::piped())   // capture PRSYNC_PORT line
+        ssh.stdin(Stdio::null()) // we don't send data via SSH
+            .stdout(Stdio::piped()) // capture PRSYNC_PORT line
             .stderr(Stdio::inherit()); // let user see daemon errors
 
         let mut child = ssh
@@ -271,12 +271,18 @@ mod tests {
 
     #[test]
     fn test_extract_host_with_user() {
-        assert_eq!(extract_host("alice@server.example.com"), "server.example.com");
+        assert_eq!(
+            extract_host("alice@server.example.com"),
+            "server.example.com"
+        );
     }
 
     #[test]
     fn test_extract_host_with_port() {
-        assert_eq!(extract_host("server.example.com:2222"), "server.example.com");
+        assert_eq!(
+            extract_host("server.example.com:2222"),
+            "server.example.com"
+        );
     }
 
     #[test]

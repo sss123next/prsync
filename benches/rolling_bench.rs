@@ -36,16 +36,12 @@ fn bench_adler32_dispatch(c: &mut Criterion) {
     for &size in DATA_SIZES {
         let data = vec![0xABu8; size];
 
-        group.bench_with_input(
-            format!("{}", bytes_human(size as u64)),
-            &data,
-            |b, data| {
-                b.iter(|| {
-                    let h = adler32(black_box(data));
-                    black_box(h);
-                });
-            },
-        );
+        group.bench_with_input(bytes_human(size as u64).to_string(), &data, |b, data| {
+            b.iter(|| {
+                let h = adler32(black_box(data));
+                black_box(h);
+            });
+        });
     }
     group.finish();
 }
@@ -56,16 +52,12 @@ fn bench_adler32_scalar(c: &mut Criterion) {
     for &size in DATA_SIZES {
         let data = vec![0xABu8; size];
 
-        group.bench_with_input(
-            format!("{}", bytes_human(size as u64)),
-            &data,
-            |b, data| {
-                b.iter(|| {
-                    let (a, b) = adler32_scalar(black_box(data));
-                    black_box((a, b));
-                });
-            },
-        );
+        group.bench_with_input(bytes_human(size as u64).to_string(), &data, |b, data| {
+            b.iter(|| {
+                let (a, b) = adler32_scalar(black_box(data));
+                black_box((a, b));
+            });
+        });
     }
     group.finish();
 }
@@ -116,17 +108,13 @@ fn bench_rolling_from_window(c: &mut Criterion) {
         let data = vec![0xABu8; size];
         let window_len = size as u32;
 
-        group.bench_with_input(
-            format!("{}", bytes_human(size as u64)),
-            &data,
-            |b, data| {
-                b.iter(|| {
-                    let mut rc = RollingChecksum::new(window_len);
-                    rc.from_window(black_box(data));
-                    black_box(rc.value());
-                });
-            },
-        );
+        group.bench_with_input(bytes_human(size as u64).to_string(), &data, |b, data| {
+            b.iter(|| {
+                let mut rc = RollingChecksum::new(window_len);
+                rc.from_window(black_box(data));
+                black_box(rc.value());
+            });
+        });
     }
     group.finish();
 }
@@ -143,21 +131,17 @@ fn bench_rolling_roll_through(c: &mut Criterion) {
     for &size in data_sizes {
         let data = vec![0xCDu8; size];
 
-        group.bench_with_input(
-            format!("{}", bytes_human(size as u64)),
-            &data,
-            |b, data| {
-                b.iter(|| {
-                    let mut rc = RollingChecksum::new(window_size);
-                    rc.from_window(&data[..window_size as usize]);
+        group.bench_with_input(bytes_human(size as u64).to_string(), &data, |b, data| {
+            b.iter(|| {
+                let mut rc = RollingChecksum::new(window_size);
+                rc.from_window(&data[..window_size as usize]);
 
-                    for i in window_size as usize..data.len() {
-                        rc.roll(data[i - window_size as usize], data[i]);
-                    }
-                    black_box(rc.value());
-                });
-            },
-        );
+                for i in window_size as usize..data.len() {
+                    rc.roll(data[i - window_size as usize], data[i]);
+                }
+                black_box(rc.value());
+            });
+        });
     }
     group.finish();
 }

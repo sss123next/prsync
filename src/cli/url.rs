@@ -85,9 +85,9 @@ pub fn parse_target(s: &str, default_port: u16) -> Option<ParsedUrl> {
             let after_bracket = &rest[bracket_end + 1..];
 
             // Must be followed by a colon (host:path)
-            if after_bracket.starts_with(':') {
+            if let Some(path) = after_bracket.strip_prefix(':') {
                 let host = format!("[{}]", &rest[..bracket_end]);
-                let path = &after_bracket[1..]; // skip ':'
+                // skip ':'
                 return Some(ParsedUrl {
                     scheme: RemoteScheme::SshOrchestrated,
                     user: None,
@@ -128,7 +128,10 @@ pub fn parse_target(s: &str, default_port: u16) -> Option<ParsedUrl> {
 
                     // Extract user from host_str if present
                     let (user, host) = if let Some(at_pos) = host_str.rfind('@') {
-                        (Some(host_str[..at_pos].to_string()), host_str[at_pos + 1..].to_string())
+                        (
+                            Some(host_str[..at_pos].to_string()),
+                            host_str[at_pos + 1..].to_string(),
+                        )
                     } else {
                         (None, host_str.to_string())
                     };
@@ -146,7 +149,7 @@ pub fn parse_target(s: &str, default_port: u16) -> Option<ParsedUrl> {
             // Malformed brackets — fall through
         }
         // Colon must be before any `/`
-        let first_slash = s.find(|c: char| c == '/' || c == '\\');
+        let first_slash = s.find(['/', '\\']);
         if let Some(slash_pos) = first_slash {
             if colon_pos > slash_pos {
                 return None; // colon after first path separator → local path
@@ -321,9 +324,7 @@ pub fn is_local_network(host: &str) -> bool {
 
     // Try DNS resolution — if it resolves to a private IP, we treat as local.
     // Wrap in a closure to handle the Result from ToSocketAddrs.
-    let addrs = format!("{clean_host}:1")
-        .to_socket_addrs()
-        .ok();
+    let addrs = format!("{clean_host}:1").to_socket_addrs().ok();
     if let Some(addrs) = addrs {
         for addr in addrs {
             if ip_is_private(addr.ip()) {
@@ -339,15 +340,11 @@ pub fn is_local_network(host: &str) -> bool {
 fn ip_is_private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || is_v4_private_range(v4)
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_v4_private_range(v4)
         }
         IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unicast_link_local()
-                || (v6.octets()[0] == 0xfd) // Unique-Local Address (ULA)
+            v6.is_loopback() || v6.is_unicast_link_local() || (v6.octets()[0] == 0xfd)
+            // Unique-Local Address (ULA)
         }
     }
 }
@@ -359,10 +356,7 @@ fn ip_is_private(ip: IpAddr) -> bool {
 fn is_v4_private_range(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
     // 100.64.0.0/10 (CGNAT)
-    if octets[0] == 100 && (octets[1] & 0xc0) == 0x40 {
-        return true;
-    }
-    false
+    octets[0] == 100 && (octets[1] & 0xc0) == 0x40
 }
 
 /// Build a human-friendly display string for a remote target.

@@ -20,9 +20,7 @@ use super::pipeline::SyncStats;
 /// Outcome of sending a FileManifest and reading the receiver's response.
 pub enum ManifestOutcome {
     /// Receiver needs these chunk hashes — send them.
-    ChunksNeeded {
-        hashes: Vec<[u8; 16]>,
-    },
+    ChunksNeeded { hashes: Vec<[u8; 16]> },
     /// Receiver already has every chunk (Complete received immediately).
     AlreadyPresent,
 }
@@ -33,10 +31,7 @@ pub enum ManifestOutcome {
 /// send the next file's manifest **before** reading the current
 /// file's Complete so the receiver's response arrives during the
 /// wait for the current frame.
-pub fn write_manifest_frame(
-    transport: &mut dyn Transport,
-    manifest: &FileInfo,
-) -> Result<()> {
+pub fn write_manifest_frame(transport: &mut dyn Transport, manifest: &FileInfo) -> Result<()> {
     let frame = Frame::FileManifest(manifest.clone());
     let encoded = encode_frame(&frame)?;
     transport.write_all(&encoded)?;
@@ -54,12 +49,10 @@ pub fn read_manifest_response(transport: &mut dyn Transport) -> Result<ManifestO
     let (resp_frame, _) = decode_frame(&resp_buf)?;
 
     match resp_frame {
-        Frame::ChunkRequest { chunk_hashes } => {
-            Ok(ManifestOutcome::ChunksNeeded { hashes: chunk_hashes })
-        }
-        Frame::Complete { status: _ } => {
-            Ok(ManifestOutcome::AlreadyPresent)
-        }
+        Frame::ChunkRequest { chunk_hashes } => Ok(ManifestOutcome::ChunksNeeded {
+            hashes: chunk_hashes,
+        }),
+        Frame::Complete { status: _ } => Ok(ManifestOutcome::AlreadyPresent),
         other => {
             anyhow::bail!("unexpected response frame: {other}");
         }
@@ -82,6 +75,9 @@ pub fn send_manifest_read_request(
 ///
 /// Memory-maps `source`, compresses if configured, writes each chunk
 /// as a single buffer (wire header + payload), and flushes at the end.
+// One argument over the limit; bundling them into a struct would only move
+// the same eight values around at every call site.
+#[expect(clippy::too_many_arguments)]
 pub fn send_chunks(
     transport: &mut dyn Transport,
     source: &Path,
@@ -96,11 +92,8 @@ pub fn send_chunks(
     use std::os::unix::io::AsRawFd;
 
     // Build hash → ChunkInfo map for fast lookup
-    let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> = manifest
-        .chunks
-        .iter()
-        .map(|c| (c.hash, c))
-        .collect();
+    let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> =
+        manifest.chunks.iter().map(|c| (c.hash, c)).collect();
 
     // Open file for positional reads (no mmap — avoids filling page cache).
     let file = std::fs::File::open(source)
@@ -121,7 +114,7 @@ pub fn send_chunks(
     for hash in requested_hashes.iter() {
         let info = hash_to_chunk
             .get(hash)
-            .with_context(|| format!("requested unknown chunk hash"))?;
+            .with_context(|| "requested unknown chunk hash".to_string())?;
 
         // Read exactly one chunk from disk — avoids mapping the entire file.
         let mut chunk_data = vec![0u8; info.length as usize];
@@ -160,7 +153,7 @@ pub fn send_chunks(
             bytes_sent += info.length as u64;
 
             let mut buf = Vec::with_capacity(33 + info.length as usize);
-            buf.extend_from_slice(&(frame_len as u32).to_le_bytes());
+            buf.extend_from_slice(&frame_len.to_le_bytes());
             buf.push(0x04); // ChunkData tag
             buf.extend_from_slice(&info.offset.to_le_bytes());
             buf.extend_from_slice(&info.length.to_le_bytes());
@@ -203,12 +196,10 @@ pub fn read_pipelined_response(transport: &mut dyn Transport) -> Result<Manifest
     let resp_buf = read_frame(transport)?;
     let (resp_frame, _) = decode_frame(&resp_buf)?;
     match resp_frame {
-        Frame::ChunkRequest { chunk_hashes } => {
-            Ok(ManifestOutcome::ChunksNeeded { hashes: chunk_hashes })
-        }
-        Frame::Complete { status: _ } => {
-            Ok(ManifestOutcome::AlreadyPresent)
-        }
+        Frame::ChunkRequest { chunk_hashes } => Ok(ManifestOutcome::ChunksNeeded {
+            hashes: chunk_hashes,
+        }),
+        Frame::Complete { status: _ } => Ok(ManifestOutcome::AlreadyPresent),
         other => {
             anyhow::bail!("unexpected pipelined response frame: {other}");
         }
@@ -246,7 +237,16 @@ pub fn send_file(
     compress_level: u8,
     progress: Option<&FileProgress>,
 ) -> Result<SyncStats> {
-    send_file_with_manifest(transport, source, target_size, None, compress, compress_algo, compress_level, progress)
+    send_file_with_manifest(
+        transport,
+        source,
+        target_size,
+        None,
+        compress,
+        compress_algo,
+        compress_level,
+        progress,
+    )
 }
 
 /// Like [`send_file`] but accepts an optional pre-built manifest.
@@ -254,6 +254,9 @@ pub fn send_file(
 /// When `prebuilt` is `Some(manifest)`, the manifest is used as-is;
 /// no file scanning or hashing is performed.  The caller must ensure
 /// the manifest matches the file at `source`.
+// Same eight-value signature as [`send_chunks`]; a params struct would buy
+// nothing at the two call sites.
+#[expect(clippy::too_many_arguments)]
 pub fn send_file_with_manifest(
     transport: &mut dyn Transport,
     source: &Path,
@@ -312,8 +315,14 @@ pub fn send_file_with_manifest(
 
     // Phase 2: send chunks
     let bytes_sent = send_chunks(
-        transport, source, &manifest, &requested_hashes,
-        compress, compress_algo, compress_level, progress,
+        transport,
+        source,
+        &manifest,
+        &requested_hashes,
+        compress,
+        compress_algo,
+        compress_level,
+        progress,
     )?;
 
     // Phase 3: read Complete
@@ -429,11 +438,8 @@ pub fn send_file_parallel(
     }
 
     // Build hash → ChunkInfo map (borrowed by all threads)
-    let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> = manifest
-        .chunks
-        .iter()
-        .map(|c| (c.hash, c))
-        .collect();
+    let hash_to_chunk: std::collections::HashMap<[u8; 16], &ChunkInfo> =
+        manifest.chunks.iter().map(|c| (c.hash, c)).collect();
 
     // Split requested chunks into batches (one per data stream)
     let chunk_slices: Vec<&[[u8; 16]]> = if data_streams.is_empty() {
@@ -465,9 +471,9 @@ pub fn send_file_parallel(
     // `chunk_hashes` are moved into the closure; shared read-only data
     // (`src_data`, `hash_to_chunk`) is borrowed via references (Copy).
     let num_data = data_streams.len();
-    let src = &src_data[..];    // `&[u8]` — Copy
+    let src = src_data; // `&[u8]` — Copy
     let hash_map = &hash_to_chunk;
-    let pool_ref = &pool;       // `&WorkPool` — Copy
+    let pool_ref = &pool; // `&WorkPool` — Copy
     let results: Vec<Result<u64>> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(num_data);
         for (mut stream, chunk_hashes) in data_streams.into_iter().zip(chunk_slices) {
@@ -569,7 +575,8 @@ pub fn send_file_parallel(
 fn open_transport(config: &TransportConfig) -> Result<Box<dyn Transport>> {
     match config.conn_type {
         ConnType::Quic => {
-            let quic_cfg = config.quic_config
+            let quic_cfg = config
+                .quic_config
                 .context("QUIC config required for ConnType::Quic")?;
             let transport = crate::transfer::transport::quic::QuicTransport::connect(
                 &config.host,
@@ -601,17 +608,7 @@ fn open_transport(config: &TransportConfig) -> Result<Box<dyn Transport>> {
 /// Read a complete frame from a transport.
 /// Reads the 4-byte length prefix, then the payload.
 fn read_frame(transport: &mut dyn Transport) -> Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    transport
-        .read_exact(&mut len_buf)
-        .context("failed to read frame length")?;
-    let frame_len = u32::from_le_bytes(len_buf) as usize;
-    let mut frame_buf = vec![0u8; frame_len + 4]; // include length prefix
-    frame_buf[..4].copy_from_slice(&len_buf);
-    transport
-        .read_exact(&mut frame_buf[4..])
-        .context("failed to read frame payload")?;
-    Ok(frame_buf)
+    crate::transfer::proto::codec::read_frame(transport)
 }
 
 #[cfg(test)]
@@ -632,7 +629,10 @@ mod tests {
             1,
         );
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("num_streams must be > 0"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("num_streams must be > 0"));
     }
 
     /// Integration test: parallel TCP loopback with 2 connections.
@@ -671,17 +671,14 @@ mod tests {
             let mut t2 = crate::transfer::transport::tcp::TcpTransport::from_stream(s2);
 
             // Data stream: Hello
-            let hbuf = crate::transfer::proto::codec::read_frame(&mut t2)
-                .expect("read hello");
-            let (hf, _) = crate::transfer::proto::codec::decode_frame(&hbuf)
-                .expect("decode hello");
+            let hbuf = crate::transfer::proto::codec::read_frame(&mut t2).expect("read hello");
+            let (hf, _) = crate::transfer::proto::codec::decode_frame(&hbuf).expect("decode hello");
             assert!(matches!(hf, Frame::Hello { .. }));
 
             // Control: FileManifest
-            let mbuf = crate::transfer::proto::codec::read_frame(&mut t1)
-                .expect("read manifest");
-            let (mf, _) = crate::transfer::proto::codec::decode_frame(&mbuf)
-                .expect("decode manifest");
+            let mbuf = crate::transfer::proto::codec::read_frame(&mut t1).expect("read manifest");
+            let (mf, _) =
+                crate::transfer::proto::codec::decode_frame(&mbuf).expect("decode manifest");
             let manifest = match mf {
                 Frame::FileManifest(info) => info,
                 other => panic!("expected FileManifest, got {other}"),
@@ -689,7 +686,9 @@ mod tests {
 
             // Control: ChunkRequest with all hashes
             let hashes: Vec<[u8; 16]> = manifest.chunks.iter().map(|c| c.hash).collect();
-            let req = Frame::ChunkRequest { chunk_hashes: hashes };
+            let req = Frame::ChunkRequest {
+                chunk_hashes: hashes,
+            };
             let re = crate::transfer::proto::codec::encode_frame(&req).expect("encode req");
             t1.write_all(&re).expect("write req");
             t1.flush().expect("flush req");
@@ -701,42 +700,66 @@ mod tests {
                     Ok(b) => b,
                     Err(_) => break,
                 };
-                let (frame, _) = crate::transfer::proto::codec::decode_frame(&buf)
-                    .expect("decode data");
+                let (frame, _) =
+                    crate::transfer::proto::codec::decode_frame(&buf).expect("decode data");
                 match frame {
-                    Frame::ChunkData { offset, length, hash, data } => {
-                        received.push((ChunkInfo { offset, length, hash, data: None }, data));
+                    Frame::ChunkData {
+                        offset,
+                        length,
+                        hash,
+                        data,
+                    } => {
+                        received.push((
+                            ChunkInfo {
+                                offset,
+                                length,
+                                hash,
+                                data: None,
+                            },
+                            data,
+                        ));
                     }
                     Frame::Complete { .. } => break,
                     Frame::Error { code, message } => panic!("Error({code}): {message}"),
                     _ => {}
                 }
             }
-            assert_eq!(received.len(), manifest.chunks.len(), "chunk count mismatch");
+            assert_eq!(
+                received.len(),
+                manifest.chunks.len(),
+                "chunk count mismatch"
+            );
 
             // Reconstruct file from chunks
             {
                 use std::io::Write;
                 let mut out = std::fs::File::create(&dst_clone).expect("create");
-                out.write_all(&vec![0u8; manifest.size as usize]).expect("write");
+                out.write_all(&vec![0u8; manifest.size as usize])
+                    .expect("write");
             }
             for (chunk_info, chunk_data) in &received {
                 use std::io::{Seek, Write};
                 let mut f = std::fs::OpenOptions::new()
-                    .write(true).open(&dst_clone).expect("open");
-                f.seek(std::io::SeekFrom::Start(chunk_info.offset)).expect("seek");
+                    .write(true)
+                    .open(&dst_clone)
+                    .expect("open");
+                f.seek(std::io::SeekFrom::Start(chunk_info.offset))
+                    .expect("seek");
                 f.write_all(chunk_data).expect("write");
             }
 
             // Control: send Complete
             let complete = Frame::Complete { status: 0 };
-            let ce = crate::transfer::proto::codec::encode_frame(&complete).expect("encode complete");
+            let ce =
+                crate::transfer::proto::codec::encode_frame(&complete).expect("encode complete");
             t1.write_all(&ce).expect("write complete");
             t1.flush().expect("flush complete");
         });
 
         // Client
-        let port = ready_rx.recv_timeout(Duration::from_secs(10)).expect("port");
+        let port = ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("port");
         std::thread::sleep(Duration::from_millis(50));
 
         let config = TransportConfig {
@@ -750,9 +773,8 @@ mod tests {
             quic_config: None,
         };
 
-        let stats = send_file_parallel(
-            &config, &src, 64 * 1024, 2, false, CompressionAlgo::Lz4, 1,
-        ).expect("send_file_parallel");
+        let stats = send_file_parallel(&config, &src, 64 * 1024, 2, false, CompressionAlgo::Lz4, 1)
+            .expect("send_file_parallel");
         assert!(stats.bytes_sent > 0);
         assert_eq!(stats.total_chunks, stats.missing_chunks);
 
@@ -763,4 +785,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

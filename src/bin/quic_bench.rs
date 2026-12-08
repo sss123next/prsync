@@ -9,10 +9,10 @@
 //!
 //! Usage: cargo run --release --bin quic_bench [connections] [mode]
 
+use anyhow::{Context, Result};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
-use anyhow::{Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use prsync::transfer::transport::quic::{QuicConfig, QuicEndpoint, QuicTransport};
@@ -20,7 +20,7 @@ use prsync::transfer::transport::Transport;
 
 const DATA_SIZE: u64 = 64 * 1024 * 1024;
 const CHUNK_COUNT: usize = 740;
-const CHUNK_DATA_SIZE: usize = (DATA_SIZE as usize + CHUNK_COUNT - 1) / CHUNK_COUNT;
+const CHUNK_DATA_SIZE: usize = (DATA_SIZE as usize).div_ceil(CHUNK_COUNT);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -28,9 +28,9 @@ enum Mode {
     Chunked,
     BlockOnChunked,
     SharedRt,
-    Duplex,       // writer + reader threads on SAME runtime (prsync-like)
-    Qt,           // same as duplex but through QuicTransport wrapper
-    Dedicated,    // each connection gets its OWN server+client runtime
+    Duplex,    // writer + reader threads on SAME runtime (prsync-like)
+    Qt,        // same as duplex but through QuicTransport wrapper
+    Dedicated, // each connection gets its OWN server+client runtime
 }
 
 impl Mode {
@@ -61,11 +61,18 @@ impl Mode {
 // ── Server ──────────────────────────────────────────────────────
 
 async fn server_drain(mut connection: s2n_quic::Connection) -> Result<()> {
-    let stream = connection.accept_bidirectional_stream().await?
+    let stream = connection
+        .accept_bidirectional_stream()
+        .await?
         .context("stream closed")?;
     let (mut recv, _send) = stream.split();
     let mut buf = vec![0u8; 256 * 1024];
-    loop { let n = recv.read(&mut buf).await?; if n == 0 { break; } }
+    loop {
+        let n = recv.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+    }
     Ok(())
 }
 
@@ -79,8 +86,12 @@ async fn client_raw(connection: &mut s2n_quic::Connection) -> Result<u64> {
     stream.finish()?;
     let elapsed = t0.elapsed();
     let mbps = DATA_SIZE as f64 / elapsed.as_secs_f64() / 1_048_576.0;
-    eprintln!("  [raw]     {:.1} MB/s ({:.2} Gbps) [{:.3}s]",
-        mbps, mbps * 8.0 / 1000.0, elapsed.as_secs_f64());
+    eprintln!(
+        "  [raw]     {:.1} MB/s ({:.2} Gbps) [{:.3}s]",
+        mbps,
+        mbps * 8.0 / 1000.0,
+        elapsed.as_secs_f64()
+    );
     Ok(DATA_SIZE)
 }
 
@@ -111,17 +122,19 @@ async fn client_chunked(connection: &mut s2n_quic::Connection) -> Result<u64> {
 
     let wire_mib = total_bytes as f64 / 1_048_576.0;
     let mbps = total_bytes as f64 / elapsed.as_secs_f64() / 1_048_576.0;
-    eprintln!("  [chunked] {:.1} MB/s ({:.2} Gbps) [{:.3}s] (wire {:.1} MiB)",
-        mbps, mbps * 8.0 / 1000.0, elapsed.as_secs_f64(), wire_mib);
+    eprintln!(
+        "  [chunked] {:.1} MB/s ({:.2} Gbps) [{:.3}s] (wire {:.1} MiB)",
+        mbps,
+        mbps * 8.0 / 1000.0,
+        elapsed.as_secs_f64(),
+        wire_mib
+    );
     Ok(total_bytes)
 }
 
 // ── BlockOn mode: separate thread+rt, every write via block_on ──
 
-fn client_blockon_thread(
-    cert_pem: String,
-    server_addr: SocketAddr,
-) -> Result<u64> {
+fn client_blockon_thread(cert_pem: String, server_addr: SocketAddr) -> Result<u64> {
     let rt = tokio::runtime::Runtime::new()?;
 
     let (_connection, mut stream) = rt.block_on(async {
@@ -133,10 +146,11 @@ fn client_blockon_thread(
             .start()
             .context("client start")?;
 
-        let connect = s2n_quic::client::Connect::new(server_addr)
-            .with_server_name("prsync");
+        let connect = s2n_quic::client::Connect::new(server_addr).with_server_name("prsync");
         let mut connection = client.connect(connect).await.context("connect")?;
-        let stream = connection.open_bidirectional_stream().await
+        let stream = connection
+            .open_bidirectional_stream()
+            .await
             .context("open stream")?;
         Ok::<_, anyhow::Error>((connection, stream))
     })?;
@@ -167,8 +181,13 @@ fn client_blockon_thread(
 
     let wire_mib = total_bytes as f64 / 1_048_576.0;
     let mbps = total_bytes as f64 / elapsed.as_secs_f64() / 1_048_576.0;
-    eprintln!("  [blockon] {:.1} MB/s ({:.2} Gbps) [{:.3}s] (wire {:.1} MiB)",
-        mbps, mbps * 8.0 / 1000.0, elapsed.as_secs_f64(), wire_mib);
+    eprintln!(
+        "  [blockon] {:.1} MB/s ({:.2} Gbps) [{:.3}s] (wire {:.1} MiB)",
+        mbps,
+        mbps * 8.0 / 1000.0,
+        elapsed.as_secs_f64(),
+        wire_mib
+    );
     Ok(total_bytes)
 }
 
@@ -193,7 +212,10 @@ fn run_duplex(parallel: usize) -> Result<()> {
     let rt = Arc::new(tokio::runtime::Runtime::new()?);
 
     // Create endpoints and connections inside block_on
-    let pairs: Vec<(s2n_quic::stream::SendStream, s2n_quic::stream::ReceiveStream)> = rt.block_on(async {
+    let pairs: Vec<(
+        s2n_quic::stream::SendStream,
+        s2n_quic::stream::ReceiveStream,
+    )> = rt.block_on(async {
         let mut server = s2n_quic::Server::builder()
             .with_tls((cert_pem.as_str(), key_pem.as_str()))
             .context("server TLS")?
@@ -215,8 +237,7 @@ fn run_duplex(parallel: usize) -> Result<()> {
 
         let mut pairs = Vec::new();
         for _ in 0..parallel {
-            let connect = s2n_quic::client::Connect::new(server_addr)
-                .with_server_name("prsync");
+            let connect = s2n_quic::client::Connect::new(server_addr).with_server_name("prsync");
             let client_connecting = client.connect(connect);
 
             let (mut server_conn, mut client_conn) = tokio::try_join!(
@@ -227,7 +248,9 @@ fn run_duplex(parallel: usize) -> Result<()> {
             let client_stream = client_conn.open_bidirectional_stream().await?;
             let (_client_recv, client_send) = client_stream.split();
 
-            let server_stream = server_conn.accept_bidirectional_stream().await?
+            let server_stream = server_conn
+                .accept_bidirectional_stream()
+                .await?
                 .context("server stream")?;
             let (server_recv, _server_send) = server_stream.split();
 
@@ -254,7 +277,11 @@ fn run_duplex(parallel: usize) -> Result<()> {
             send.finish()?;
             let elapsed = t0.elapsed();
             let mbps = DATA_SIZE as f64 / elapsed.as_secs_f64() / 1_048_576.0;
-            eprintln!("  [writer {i}] {:.1} MB/s [{:.3}s]", mbps, elapsed.as_secs_f64());
+            eprintln!(
+                "  [writer {i}] {:.1} MB/s [{:.3}s]",
+                mbps,
+                elapsed.as_secs_f64()
+            );
             Ok(DATA_SIZE)
         });
 
@@ -266,12 +293,18 @@ fn run_duplex(parallel: usize) -> Result<()> {
             let mut total = 0u64;
             loop {
                 let n = rt_r.block_on(recv.read(&mut buf))?;
-                if n == 0 { break; } // EOF
+                if n == 0 {
+                    break;
+                } // EOF
                 total += n as u64;
             }
             let elapsed = t0.elapsed();
             let mbps = total as f64 / elapsed.as_secs_f64() / 1_048_576.0;
-            eprintln!("  [reader {i}] {:.1} MB/s [{:.3}s]", mbps, elapsed.as_secs_f64());
+            eprintln!(
+                "  [reader {i}] {:.1} MB/s [{:.3}s]",
+                mbps,
+                elapsed.as_secs_f64()
+            );
             Ok(total)
         });
 
@@ -284,13 +317,25 @@ fn run_duplex(parallel: usize) -> Result<()> {
     for (i, (wh, rh)) in handles.into_iter().enumerate() {
         match wh.join() {
             Ok(Ok(b)) => total_bytes += b,
-            Ok(Err(e)) => { eprintln!("  [writer {i}] error: {e:#}"); errors += 1; }
-            Err(_) => { eprintln!("  [writer {i}] panic"); errors += 1; }
+            Ok(Err(e)) => {
+                eprintln!("  [writer {i}] error: {e:#}");
+                errors += 1;
+            }
+            Err(_) => {
+                eprintln!("  [writer {i}] panic");
+                errors += 1;
+            }
         }
         match rh.join() {
             Ok(Ok(_)) => { /* reader reports */ }
-            Ok(Err(e)) => { eprintln!("  [reader {i}] error: {e:#}"); errors += 1; }
-            Err(_) => { eprintln!("  [reader {i}] panic"); errors += 1; }
+            Ok(Err(e)) => {
+                eprintln!("  [reader {i}] error: {e:#}");
+                errors += 1;
+            }
+            Err(_) => {
+                eprintln!("  [reader {i}] panic");
+                errors += 1;
+            }
         }
     }
 
@@ -301,7 +346,11 @@ fn run_duplex(parallel: usize) -> Result<()> {
     eprintln!();
     eprintln!("=== Results (duplex) ===");
     eprintln!("Parallel: {} (errors: {})", parallel, errors);
-    eprintln!("Total: {:.0} MiB in {:.3}s", total_mib, elapsed.as_secs_f64());
+    eprintln!(
+        "Total: {:.0} MiB in {:.3}s",
+        total_mib,
+        elapsed.as_secs_f64()
+    );
     eprintln!("Aggregate: {:.1} MB/s ({:.2} Gbps)", avg_mbps, avg_gbps);
     if parallel > 0 && errors == 0 {
         eprintln!("Per-conn: {:.1} MB/s", avg_mbps / parallel as f64);
@@ -358,7 +407,7 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
             .context("server TLS")?
             .with_io("127.0.0.1:0")
             .context("server IO")?
-            .with_limits(limits.clone())
+            .with_limits(limits)
             .context("server limits")?
             .start()
             .context("server start")?;
@@ -376,8 +425,7 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
             .start()
             .context("client start")?;
 
-        let connect = s2n_quic::client::Connect::new(server_addr)
-            .with_server_name("prsync");
+        let connect = s2n_quic::client::Connect::new(server_addr).with_server_name("prsync");
         let client_connecting = client.connect(connect);
 
         let (mut server_conn, mut client_conn) = tokio::try_join!(
@@ -393,7 +441,9 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
         let (client_recv, mut client_send) = client_stream.split();
         client_send.write_all(&[0u8]).await.ok();
 
-        let server_stream = server_conn.accept_bidirectional_stream().await?
+        let server_stream = server_conn
+            .accept_bidirectional_stream()
+            .await?
             .context("server stream")?;
         let (mut server_recv, server_send) = server_stream.split();
         let mut signal = [0u8; 1];
@@ -436,7 +486,11 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
         sender.close()?;
         let elapsed = t0.elapsed();
         let mbps = DATA_SIZE as f64 / elapsed.as_secs_f64() / 1_048_576.0;
-        eprintln!("  [writer] {:.1} MB/s [{:.3}s]", mbps, elapsed.as_secs_f64());
+        eprintln!(
+            "  [writer] {:.1} MB/s [{:.3}s]",
+            mbps,
+            elapsed.as_secs_f64()
+        );
         Ok(DATA_SIZE)
     });
 
@@ -446,7 +500,9 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
         let mut total = 0u64;
         loop {
             let n = receiver.read(&mut buf)?;
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
             total += n as u64;
         }
         let mbps = total as f64 / t0.elapsed().as_secs_f64() / 1_048_576.0;
@@ -457,8 +513,14 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
 
     let total_bytes = match w_handle.join() {
         Ok(Ok(b)) => b,
-        Ok(Err(e)) => { eprintln!("  [writer] error: {e:#}"); 0 }
-        Err(_) => { eprintln!("  [writer] panic"); 0 }
+        Ok(Err(e)) => {
+            eprintln!("  [writer] error: {e:#}");
+            0
+        }
+        Err(_) => {
+            eprintln!("  [writer] panic");
+            0
+        }
     };
     match r_handle.join() {
         Ok(Ok(_)) => {}
@@ -472,7 +534,11 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
     let avg_gbps = avg_mbps * 8.0 / 1000.0;
     eprintln!();
     eprintln!("=== Results (qt) ===");
-    eprintln!("Total: {:.0} MiB in {:.3}s", total_mib, elapsed.as_secs_f64());
+    eprintln!(
+        "Total: {:.0} MiB in {:.3}s",
+        total_mib,
+        elapsed.as_secs_f64()
+    );
     eprintln!("Aggregate: {:.1} MB/s ({:.2} Gbps)", avg_mbps, avg_gbps);
     Ok(())
 }
@@ -484,7 +550,10 @@ fn run_quictransport(_parallel: usize) -> Result<()> {
 // own rt).  No two connections share any tokio worker thread.
 
 fn run_dedicated(parallel: usize) -> Result<()> {
-    eprintln!("\n=== s2n-quic: mode=dedicated connections={} ===", parallel);
+    eprintln!(
+        "\n=== s2n-quic: mode=dedicated connections={} ===",
+        parallel
+    );
 
     let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()]).unwrap();
     let cert_pem = cert.cert.pem();
@@ -503,7 +572,9 @@ fn run_dedicated(parallel: usize) -> Result<()> {
         handles.push(std::thread::spawn(move || -> Result<u64> {
             // Dedicated server runtime — 1 worker (minimum for background tasks)
             let server_rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1).enable_all().build()?;
+                .worker_threads(1)
+                .enable_all()
+                .build()?;
             let server_addr = server_rt.block_on(async {
                 let mut server = s2n_quic::Server::builder()
                     .with_tls((cp.as_str(), kp.as_str()))
@@ -526,7 +597,9 @@ fn run_dedicated(parallel: usize) -> Result<()> {
 
             // Dedicated client runtime — 1 worker
             let client_rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1).enable_all().build()?;
+                .worker_threads(1)
+                .enable_all()
+                .build()?;
             client_rt.block_on(async {
                 let client = s2n_quic::Client::builder()
                     .with_tls(cp.as_str())
@@ -536,12 +609,13 @@ fn run_dedicated(parallel: usize) -> Result<()> {
                     .start()
                     .context("client start")?;
 
-                let connect = s2n_quic::client::Connect::new(server_addr)
-                    .with_server_name("prsync");
-                let mut connection = client.connect(connect).await
-                    .context("connect")?;
+                let connect =
+                    s2n_quic::client::Connect::new(server_addr).with_server_name("prsync");
+                let mut connection = client.connect(connect).await.context("connect")?;
 
-                let mut stream = connection.open_bidirectional_stream().await
+                let mut stream = connection
+                    .open_bidirectional_stream()
+                    .await
                     .context("open stream")?;
 
                 let data = vec![0xABu8; DATA_SIZE as usize];
@@ -551,8 +625,12 @@ fn run_dedicated(parallel: usize) -> Result<()> {
                 let elapsed = t_write.elapsed();
 
                 let mbps = DATA_SIZE as f64 / elapsed.as_secs_f64() / 1_048_576.0;
-                eprintln!("  [conn {i}] {:.1} MB/s ({:.2} Gbps) [{:.3}s]",
-                    mbps, mbps * 8.0 / 1000.0, elapsed.as_secs_f64());
+                eprintln!(
+                    "  [conn {i}] {:.1} MB/s ({:.2} Gbps) [{:.3}s]",
+                    mbps,
+                    mbps * 8.0 / 1000.0,
+                    elapsed.as_secs_f64()
+                );
 
                 Ok::<u64, anyhow::Error>(DATA_SIZE)
             })
@@ -564,8 +642,14 @@ fn run_dedicated(parallel: usize) -> Result<()> {
     for (i, h) in handles.into_iter().enumerate() {
         match h.join() {
             Ok(Ok(b)) => total_bytes += b,
-            Ok(Err(e)) => { eprintln!("  [conn {i}] error: {e:#}"); errors += 1; }
-            Err(_) => { eprintln!("  [conn {i}] panic"); errors += 1; }
+            Ok(Err(e)) => {
+                eprintln!("  [conn {i}] error: {e:#}");
+                errors += 1;
+            }
+            Err(_) => {
+                eprintln!("  [conn {i}] panic");
+                errors += 1;
+            }
         }
     }
 
@@ -576,7 +660,11 @@ fn run_dedicated(parallel: usize) -> Result<()> {
     eprintln!();
     eprintln!("=== Results (dedicated) ===");
     eprintln!("Parallel: {} (errors: {})", parallel, errors);
-    eprintln!("Total: {:.0} MiB in {:.3}s", total_mib, elapsed.as_secs_f64());
+    eprintln!(
+        "Total: {:.0} MiB in {:.3}s",
+        total_mib,
+        elapsed.as_secs_f64()
+    );
     eprintln!("Aggregate: {:.1} MB/s ({:.2} Gbps)", avg_mbps, avg_gbps);
     if parallel > 0 && errors == 0 {
         eprintln!("Per-conn: {:.1} MB/s", avg_mbps / parallel as f64);
@@ -587,7 +675,11 @@ fn run_dedicated(parallel: usize) -> Result<()> {
 // ── Runner ──────────────────────────────────────────────────────
 
 fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
-    eprintln!("\n=== s2n-quic: mode={} connections={} ===", mode.label(), parallel);
+    eprintln!(
+        "\n=== s2n-quic: mode={} connections={} ===",
+        mode.label(),
+        parallel
+    );
 
     let cert = rcgen::generate_simple_self_signed(vec!["prsync".into()]).unwrap();
     let cert_pem = cert.cert.pem();
@@ -622,11 +714,10 @@ fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
             let addr = server.local_addr()?;
             eprintln!("  [server] listening on {addr}");
             tokio::spawn(async move {
-                loop {
-                    match server.accept().await {
-                        Some(conn) => { tokio::spawn(async move { let _ = server_drain(conn).await; }); }
-                        None => break,
-                    }
+                while let Some(conn) = server.accept().await {
+                    tokio::spawn(async move {
+                        let _ = server_drain(conn).await;
+                    });
                 }
             });
             Ok::<SocketAddr, anyhow::Error>(addr)
@@ -661,25 +752,22 @@ fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
                             .start()
                             .context("client start")?;
 
-                        let connect = s2n_quic::client::Connect::new(addr)
-                            .with_server_name("prsync");
-                        let mut connection = client
-                            .connect(connect)
-                            .await
-                            .context("connect")?;
+                        let connect =
+                            s2n_quic::client::Connect::new(addr).with_server_name("prsync");
+                        let mut connection = client.connect(connect).await.context("connect")?;
 
                         match mode {
                             Mode::Raw | Mode::SharedRt => client_raw(&mut connection).await,
                             Mode::Chunked => client_chunked(&mut connection).await,
-                            Mode::BlockOnChunked | Mode::Duplex | Mode::Qt | Mode::Dedicated => unreachable!(),
+                            Mode::BlockOnChunked | Mode::Duplex | Mode::Qt | Mode::Dedicated => {
+                                unreachable!()
+                            }
                         }
                     })
                 }));
             }
             Mode::BlockOnChunked => {
-                handles.push(std::thread::spawn(move || {
-                    client_blockon_thread(cp, addr)
-                }));
+                handles.push(std::thread::spawn(move || client_blockon_thread(cp, addr)));
             }
             Mode::Duplex | Mode::Qt | Mode::Dedicated => {
                 // handled in main()
@@ -693,8 +781,14 @@ fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
     for (i, h) in handles.into_iter().enumerate() {
         match h.join() {
             Ok(Ok(bytes)) => total_bytes += bytes,
-            Ok(Err(e)) => { eprintln!("  [client {i}] error: {e:#}"); errors += 1; }
-            Err(_) => { eprintln!("  [client {i}] panic"); errors += 1; }
+            Ok(Err(e)) => {
+                eprintln!("  [client {i}] error: {e:#}");
+                errors += 1;
+            }
+            Err(_) => {
+                eprintln!("  [client {i}] panic");
+                errors += 1;
+            }
         }
     }
 
@@ -705,7 +799,11 @@ fn run_concurrent(mode: Mode, parallel: usize) -> Result<()> {
     eprintln!();
     eprintln!("=== Results (mode={}) ===", mode.label());
     eprintln!("Parallel: {} (errors: {})", parallel, errors);
-    eprintln!("Total: {:.0} MiB in {:.3}s", total_mib, elapsed.as_secs_f64());
+    eprintln!(
+        "Total: {:.0} MiB in {:.3}s",
+        total_mib,
+        elapsed.as_secs_f64()
+    );
     eprintln!("Aggregate: {:.1} MB/s ({:.2} Gbps)", avg_mbps, avg_gbps);
     if parallel > 0 && errors == 0 {
         eprintln!("Per-conn: {:.1} MB/s", avg_mbps / parallel as f64);

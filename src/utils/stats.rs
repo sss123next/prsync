@@ -40,6 +40,12 @@ pub struct RsyncStats {
     pub total_time: Duration,
 }
 
+impl Default for RsyncStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RsyncStats {
     /// Create new stats with start time set to now.
     #[must_use]
