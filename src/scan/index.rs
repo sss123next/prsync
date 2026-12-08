@@ -461,6 +461,8 @@ mod tests {
             ino: 0,
             dev: 0,
             nlink: 0,
+            rdev: 0,
+            special: None,
         };
 
         // Load
@@ -518,6 +520,8 @@ mod tests {
             ino: 0,
             dev: 0,
             nlink: 0,
+            rdev: 0,
+            special: None,
         };
 
         // Also update the file_size since we wrote different content

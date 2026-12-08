@@ -205,6 +205,11 @@ pub struct Args {
     pub devices: bool,
     #[arg(long = "no-devices", hide = true, overrides_with = "devices")]
     pub no_devices: bool,
+    /// Preserve special files (FIFOs; sockets are never transferred)
+    #[arg(long, overrides_with = "no_specials")]
+    pub specials: bool,
+    #[arg(long = "no-specials", hide = true, overrides_with = "specials")]
+    pub no_specials: bool,
 
     // ── Filter rules ───────────────────────────────────────────────
     /// Exclude files matching PATTERN
@@ -542,6 +547,18 @@ impl Args {
     #[inline]
     pub fn should_preserve_devices(&self) -> bool {
         self.flag_or(self.devices, self.archive, self.no_devices)
+    }
+
+    /// Whether to preserve FIFOs (`--specials`).  In rsync `-D` is
+    /// `--devices --specials` and `-a` implies `-D`, so either one
+    /// implies this too.
+    #[inline]
+    pub fn should_preserve_specials(&self) -> bool {
+        self.flag_or(
+            self.specials,
+            self.archive || self.devices,
+            self.no_specials,
+        )
     }
 
     /// Whether to preserve modification times (-t or -a).
@@ -1092,5 +1109,39 @@ mod tests {
                 "is_remote_path({input:?})"
             );
         }
+    }
+
+    #[test]
+    fn test_devices_and_specials_flag_semantics() {
+        let parse = |flags: &[&str]| {
+            let mut argv = vec!["prsync", "src", "dst"];
+            argv.extend_from_slice(flags);
+            Args::parse_from(argv)
+        };
+
+        // Off by default.
+        let a = parse(&[]);
+        assert!(!a.should_preserve_devices());
+        assert!(!a.should_preserve_specials());
+
+        // -D implies both devices and specials (rsync: -D == --devices --specials).
+        let a = parse(&["-D"]);
+        assert!(a.should_preserve_devices());
+        assert!(a.should_preserve_specials());
+
+        // -a implies -D, hence both.
+        let a = parse(&["-a"]);
+        assert!(a.should_preserve_devices());
+        assert!(a.should_preserve_specials());
+
+        // --specials on its own turns on FIFOs only.
+        let a = parse(&["--specials"]);
+        assert!(!a.should_preserve_devices());
+        assert!(a.should_preserve_specials());
+
+        // --no-specials cancels the -D implication for FIFOs only.
+        let a = parse(&["-D", "--no-specials"]);
+        assert!(a.should_preserve_devices());
+        assert!(!a.should_preserve_specials());
     }
 }

@@ -17,6 +17,8 @@ use std::os::linux::fs::MetadataExt;
 #[cfg(all(unix, not(target_os = "linux")))]
 use std::os::unix::fs::MetadataExt;
 
+use crate::transfer::proto::frame::SpecialKind;
+
 /// A file entry discovered during tree walk.
 #[derive(Debug, Clone)]
 pub struct FileEntry {
@@ -40,6 +42,10 @@ pub struct FileEntry {
     pub dev: u64,
     /// Number of hard links (0 = unknown).
     pub nlink: u64,
+    /// Raw `st_rdev` for device nodes; 0 otherwise and on non-Unix.
+    pub rdev: u64,
+    /// Set for special files (`-D`); `None` for regular files, dirs, symlinks.
+    pub special: Option<SpecialKind>,
 }
 
 /// Tree walker with include/exclude pattern filtering.
@@ -57,6 +63,10 @@ pub struct Walker {
     one_file_system: bool,
     /// Device ID of the root directory (for -x).
     root_device: u64,
+    /// Enumerate character/block device nodes (-D / --devices).
+    include_devices: bool,
+    /// Enumerate FIFOs (--specials).
+    include_specials: bool,
 }
 
 impl Walker {
@@ -96,11 +106,24 @@ impl Walker {
         self.one_file_system = enabled;
     }
 
+    /// Enumerate character/block device nodes (`-D` / `--devices`).
+    pub fn set_include_devices(&mut self, enabled: bool) {
+        self.include_devices = enabled;
+    }
+
+    /// Enumerate FIFOs (`--specials`).
+    pub fn set_include_specials(&mut self, enabled: bool) {
+        self.include_specials = enabled;
+    }
+
     /// Walk the directory tree starting from `root`.
     ///
     /// Returns a list of matching entries: regular files, symlinks and
     /// directories (`is_dir` set) — directories included so empty ones
     /// survive a sync.  The walk root itself is never an entry.
+    /// Special files are included only when enabled via
+    /// [`set_include_devices`](Self::set_include_devices) /
+    /// [`set_include_specials`](Self::set_include_specials).
     pub fn walk(&self, root: &Path) -> Vec<FileEntry> {
         let root = root.to_path_buf();
 
@@ -167,6 +190,21 @@ impl Walker {
                 // Record symlink as an entry
                 if let Some(entry) = self.make_entry(&path, &metadata, root) {
                     entries.push(entry);
+                }
+                continue;
+            }
+
+            // Special files (-D): char/block gated by --devices, FIFOs
+            // by --specials. Sockets are never enumerated.
+            if let Some(kind) = SpecialKind::from_metadata(&metadata) {
+                let allowed = match kind {
+                    SpecialKind::Char | SpecialKind::Block => self.include_devices,
+                    SpecialKind::Fifo => self.include_specials,
+                };
+                if allowed {
+                    if let Some(entry) = self.make_entry(&path, &metadata, root) {
+                        entries.push(entry);
+                    }
                 }
                 continue;
             }
@@ -260,7 +298,7 @@ impl Walker {
     ) -> Option<FileEntry> {
         let relative = path.strip_prefix(root).ok()?;
 
-        let (ino, dev, nlink) = inode_info(metadata);
+        let (ino, dev, nlink, rdev) = inode_info(metadata);
 
         Some(FileEntry {
             path: path.to_path_buf(),
@@ -273,6 +311,8 @@ impl Walker {
             ino,
             dev,
             nlink,
+            rdev,
+            special: SpecialKind::from_metadata(metadata),
         })
     }
 
@@ -290,16 +330,21 @@ impl Walker {
 
 // ── Platform helpers ──────────────────────────────────────────
 
-/// Extract inode/device/nlink from metadata (0 on non-Unix).
+/// Extract inode/device/nlink/rdev from metadata (0 on non-Unix).
 #[cfg(unix)]
-fn inode_info(metadata: &std::fs::Metadata) -> (u64, u64, u64) {
-    (metadata.st_ino(), metadata.st_dev(), metadata.st_nlink())
+fn inode_info(metadata: &std::fs::Metadata) -> (u64, u64, u64, u64) {
+    (
+        metadata.st_ino(),
+        metadata.st_dev(),
+        metadata.st_nlink(),
+        metadata.st_rdev(),
+    )
 }
 
-/// Extract inode/device/nlink from metadata (0 on non-Unix).
+/// Extract inode/device/nlink/rdev from metadata (0 on non-Unix).
 #[cfg(not(unix))]
-fn inode_info(_metadata: &std::fs::Metadata) -> (u64, u64, u64) {
-    (0, 0, 0)
+fn inode_info(_metadata: &std::fs::Metadata) -> (u64, u64, u64, u64) {
+    (0, 0, 0, 0)
 }
 
 /// Get device ID from metadata (0 on non-Unix).
@@ -347,5 +392,35 @@ mod tests {
             .collect();
         assert_eq!(dirs.len(), 2);
         assert!(entries.iter().any(|e| !e.is_dir && e.size == 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_enumerates_fifos_only_when_specials_enabled() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o640) }, 0);
+        std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        // Off by default: FIFOs are invisible to a plain walk.
+        let entries = Walker::new().walk(dir.path());
+        assert!(
+            entries.iter().all(|e| e.relative_path != Path::new("pipe")),
+            "FIFO leaked into a walk without --specials"
+        );
+
+        let mut walker = Walker::new();
+        walker.set_include_specials(true);
+        let entries = walker.walk(dir.path());
+        let entry = entries
+            .iter()
+            .find(|e| e.relative_path == Path::new("pipe"))
+            .expect("FIFO listed when specials enabled");
+        assert!(!entry.is_dir);
+        assert!(!entry.is_symlink);
+        assert_eq!(entry.mode & 0o7777, 0o640);
     }
 }

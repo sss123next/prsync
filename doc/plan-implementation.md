@@ -50,7 +50,7 @@ prsync/
 │   │
 │   ├── scan/                 # сканирование и чанкинг
 │   │   ├── mod.rs            # ✅
-│   │   ├── walker.rs         # ✅ обход дерева (только regular files + symlinks; каталогов/устройств нет)
+│   │   ├── walker.rs         # ✅ regular files + symlinks + каталоги + specials (-D: char/block/FIFO)
 │   │   ├── filter.rs         # ✅ rsync-совместимые --exclude/--include/--filter
 │   │   ├── chunker.rs        # ✅ FastCDC имплементация
 │   │   ├── parallel_chunker  # 🔶 многопоточный CDC; вызывается только из sync_file_parallel, которую никто не зовёт
@@ -110,7 +110,7 @@ prsync/
 │   ├── compat/               # 🔶 rsync protocol compat (частично)
 │   │   ├── mod.rs            # ✅ корень модуля
 │   │   ├── negotiate.rs      # ✅ авто-определение протокола (prsync/rsync) + SSH fallback
-│   │   ├── metadata.rs       # 🔶 local-side preservation: ACL/xattr/symlink/timestamps/chown; mknod есть, но устройств в дереве не бывает
+│   │   ├── metadata.rs       # ✅ local-side preservation: ACL/xattr/symlink/timestamps/chown; `make_special` (mknod/mkfifo) — приём special-фреймов и локальный путь
 │   │   ├── protocol.rs       # ❌ rsync protocol 30-33 (не реализован)
 │   │   ├── checksum_neg.rs   # ❌ согласование чексумм (не реализован)
 │   │   └── compress_neg.rs   # ❌ согласование сжатия (не реализован)
@@ -689,7 +689,14 @@ pub fn send_file_parallel(
   path+mode+mtime), приёмник/демон создают его сразу, а mode/mtime применяют
   после всего дерева, начиная с самых глубоких (дочерние записи обновляют
   mtime родителя). Пустые каталоги доезжают и в remote, и в локальном синке.
-  `-D`/устройства по-прежнему не перечисляются
+- **Исправлено 2026-12-08 (`-D`):** walker перечисляет char/block devices и
+  FIFO (гейты `should_preserve_devices`/`should_preserve_specials`, сокеты —
+  никогда); едут кадром `Frame::SpecialFile` (тег `0x1A`: kind+mode+mtime+
+  `st_rdev`), приёмник воссоздаёт `mknod`/`mkfifo` + chmod-против-umask +
+  `utimensat` (`make_special`). Дырка была шире walker'а: `D` отсутствовал в
+  `KNOWN_NATIVE_SHORT`, поэтому sanitize вырезал `-D` из argv до clap — флаг
+  был мёртв даже там, где приёмная ветка существовала. Проверено rt4: push/
+  pull/local fifo с mode+mtime, `--delete` их же и убирает
 
 ```rust
 /// Parallel directory tree walker
@@ -1025,10 +1032,14 @@ pub struct FilterEngine { ... }
 > приёмника (`user.*` observed на destination), POSIX ACL едут теми же
 > `system.posix_acl_*` xattrs, symlinks/hardlinks/timestamps/mode — воспроизведены.
 > `setfacl` на source в этом окружении не применился → ACL end-to-end не
-> верифицированы (не заявлять как проверенное). `mknod` в коде есть, но
-> устройств walker не отдаёт → `-D` инертен. `chown` достижим **только** на
-> локальном пути: uid/gid нет ни в `FileInfo`, ни во фреймах, поэтому
-> `-o`/`-g` поверх сети не работают.
+> верифицированы (не заявлять как проверенное). ~~`mknod` в коде есть, но
+> устройств walker не отдаёт → `-D` инертен.~~ **Исправлено 2026-12-08:**
+> walker перечисляет char/block/FIFO (`-D`/`--specials`), едут `SpecialFile`
+> (`0x1A`), приёмник зовёт `make_special` (`mknod`/`mkfifo`); device-узлы
+> требуют `CAP_MKNOD` на приёмной стороне (иначе warning на узел, синк
+> продолжается), FIFO — нет. Проверено rt4 (push/pull/local). `chown`
+> достижим **только** на локальном пути: uid/gid нет ни в `FileInfo`, ни во
+> фреймах, поэтому `-o`/`-g` поверх сети не работают.
 
 **Статус:** ✅ Реализован `MetadataPreserver` + `FileMetadata`:
 - `MetadataPreserver::from_args()` / `all()` / `none()` — конфигурация флагов
@@ -1116,7 +1127,12 @@ pub struct FilterEngine { ... }
 | Параллельный пайплайн | `pipeline::sync_file_parallel` (+ `ParallelChunker`) | 0 вызовов; рабочий путь — `sync_file` |
 | Rsync-дельта матчер | `src/delta/rsync_matcher.rs` | 0 вызовов; rsync-протокола (Шаг 24) нет |
 | Owner/group поверх сети | — | в `FileInfo`/фреймах нет uid/gid; `chown` только в локальном `MetadataPreserver` |
-| Device nodes (`-D`) | `src/compat/metadata.rs::mknod` | walker не перечисляет устройства |
+
+~~| Device nodes (`-D`) | `src/compat/metadata.rs::mknod` | walker не перечисляет устройства |~~
+**Исправлено 2026-12-08:** ветка более не недостижима — walker гейтит
+char/block/FIFO флагами `-D`/`--specials`, пересылка `SpecialFile` (`0x1A`),
+приём `make_special` (`mknod`/`mkfifo`); строка удалена из таблицы мёртвого
+кода.
 | Мёртвые флаги CLI | `--threads`, `--par-streams`, `--batch-buf`, `--checksum-skip` | значения никем не читаются; `--block-size` перебивается нециацией |
 
 ~~Отдельный, самый крупный разрыв: **pull-режим неработоспособен**.~~
@@ -1132,8 +1148,9 @@ pub struct FilterEngine { ... }
 
 Что **работает и проверено**: local-sync, push (TCP/TLS/QUIC/SSH/stdio),
 `--delete` во всех трёх режимах, resume через checkpoint, xattr/symlink/
-hardlink/mtime/mode поверх wire, второй проход = `0 changed / 0 chunks`,
-`diff -r --no-dereference` чистый, `cargo test` 235/235,
+hardlink/mtime/mode поверх wire, special files `-D`/`--specials` (fifo
+push/pull/local, mode+mtime, `--delete`), второй проход = `0 changed / 0
+chunks`, `diff -r --no-dereference` чистый, `cargo test` 256/256,
 `cargo clippy --all-targets -- -D warnings` чисто.
 
 ---

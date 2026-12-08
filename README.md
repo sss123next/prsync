@@ -134,7 +134,8 @@ prsync: rsync fallback: ./src → user@host:/dst/
 | `-A` | `--acls` | Preserve ACLs (POSIX ACLs ride the xattr channel) |
 | `-o` | `--owner` | Preserve owner (super-user only, **local syncs only**) |
 | `-g` | `--group` | Preserve group (**local syncs only**) |
-| `-D` | `--devices` | Accepted for rsync parity; device nodes are not enumerated, so nothing is copied |
+| `-D` | `--devices` | Transfer character/block device nodes; also implies `--specials` (rsync: `-D` = `--devices --specials`) |
+| | `--specials` | Transfer FIFOs (`-a`/`-D` imply it) |
 | `-x` | `--one-file-system` | Don't cross filesystem boundaries |
 | `-P` | | Show progress (same as rsync) |
 | `-n` | `--dry-run` | Trial run with no changes |
@@ -208,11 +209,16 @@ numbers. Hence:
 | hard links (`-H`) | ✅ | ✅ targets flushed before `EndOfTree` |
 | xattrs / ACLs (`-X`, `-A`) | ✅ | ✅ POSIX ACLs ride `system.posix_acl_*`; the receiving filesystem must support them |
 | owner / group (`-o`, `-g`) | ✅ `chown`, needs privilege | ❌ not on the wire |
-| device nodes (`-D`) | ❌ | ❌ |
+| special files (`-D`, `--specials`) | ✅ `mknod`/`mkfifo` | ✅ `SpecialFile` frames; device nodes need `CAP_MKNOD` on the receiver, FIFOs need none |
 | empty directories | ✅ `DirEntry` | ✅ `DirEntry` frames; mode/mtime applied after the whole tree |
 
-`-D` is not carried at all: the walker skips anything that is not a file,
-symlink or directory. Every directory the walker descends into is announced
+`-D` (rsync's `-D` ≡ `--devices --specials`, and `-a` implies `-D`) makes the
+walker enumerate character/block devices (`-D`) and FIFOs (`--specials`);
+each travels as a `SpecialFile` frame (tag `0x1A`: kind + permission bits +
+mtime + `st_rdev`) and is recreated on the receiver with `mknod`/`mkfifo`,
+chmod-past-umask and `utimensat`.  Sockets are never transferred, and a
+receiver without `CAP_MKNOD` reports a warning per device node instead of
+failing the sync.  Every directory the walker descends into is announced
 with a `DirEntry` frame (tag `0x0E`, path + mode + mtime); the receiver
 creates it immediately but defers its mode and mtime until the tree is
 complete — children written afterwards would refresh the parent's mtime.
@@ -295,6 +301,11 @@ including mtimes, modes, symlinks and hard links):
   symlinks, hard links, xattrs.
 - **Push** `prsync -a SRC/ host:dst` — over TCP, TLS, QUIC, SSH tunnel, or via
   SSH orchestration that spawns `prsync --daemon` on the remote.
+- **Special files (`-D`)** — char/block devices and FIFOs (`-a` implies
+  `-D`): transferred as `SpecialFile` frames and recreated with
+  `mknod`/`mkfifo` in local, push and pull paths; mode and mtime
+  included, `--delete` prunes them like any file. Device nodes require
+  `CAP_MKNOD` where they are created (FIFOs need no privilege).
 - **`--delete`** — honoured in local, push and daemon-receive paths.
 - **Resumability** — a real checkpoint file per transfer
   (`src/transfer/checkpoint.rs`), written by the receiver and consulted on
@@ -308,8 +319,9 @@ Not usable / not wired, regardless of what `--help` implies:
   connects and sends `Hello{capabilities:["native-v1","pull"]}`; the daemon
   serves its root through the same batched DirBatch/TinyBatch/BatchFileList
   protocol used by push, in reverse. The serve set is governed by the
-  **daemon's** flags (`-l`, `-X`, `-H`, `--exclude`, `--one-file-system`):
-  a bare daemon serves plain files, dirs and empty dirs, no symlinks/hardlinks/xattrs.
+  **daemon's** flags (`-l`, `-X`, `-H`, `-D`/`--specials`, `--exclude`,
+  `--one-file-system`): a bare daemon serves plain files, dirs and empty
+  dirs, no symlinks/hardlinks/xattrs/specials.
 - **`--rsync-compat`** — rsync *argument* parsing that re-dispatches to the
   native engine. No rsync wire protocol, so it cannot talk to a real `rsync`
   binary.
@@ -317,8 +329,6 @@ Not usable / not wired, regardless of what `--help` implies:
   but no transfer path uses it.
 - **Persistent chunk index / warm start** — `src/scan/index.rs` is compiled and
   unit-tested; nothing in the scan or transfer path reads or writes it.
-- **Device nodes** are not transferred (see
-  [Metadata actually preserved](#metadata-actually-preserved)).
 
 See [`doc/plan-implementation.md`](doc/plan-implementation.md) for the roadmap
 and [`doc/AUDIT-2026-12-08.md`](doc/AUDIT-2026-12-08.md) for the audit this

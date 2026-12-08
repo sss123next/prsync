@@ -39,6 +39,7 @@ use std::fmt::Write;
 const KNOWN_NATIVE_SHORT: &[char] = &[
     'a', // archive
     'A', // acls
+    'D', // devices (also implies specials)
     'h', // human-readable (not help — help is --help only)
     'H', // hard-links
     'l', // links (symlinks)
@@ -161,6 +162,21 @@ mod tests {
         assert_eq!(out[1], "-ax", "-a and -x should remain");
         assert_eq!(out[2], "src");
         assert_eq!(out[3], "dest");
+    }
+
+    #[test]
+    fn test_sanitize_keeps_devices_flag() {
+        // -D must survive preprocessing or device/special transfer is a no-op.
+        let raw = vec![
+            "prsync".to_string(),
+            "-D".to_string(),
+            "-aD".to_string(),
+            "src".to_string(),
+            "dest".to_string(),
+        ];
+        let out = sanitize_argv_for_native(&raw);
+        assert_eq!(out[1], "-D");
+        assert_eq!(out[2], "-aD");
     }
 
     #[test]

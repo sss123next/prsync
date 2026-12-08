@@ -181,6 +181,19 @@ fn encode_payload(buf: &mut Vec<u8>, frame: &Frame) -> Result<()> {
             encode_string(buf, path);
             encode_string(buf, target);
         }
+        Frame::SpecialFile {
+            path,
+            kind,
+            mode,
+            mtime,
+            rdev,
+        } => {
+            encode_string(buf, path);
+            buf.push(*kind);
+            buf.extend_from_slice(&mode.to_le_bytes());
+            buf.extend_from_slice(&mtime.to_le_bytes());
+            buf.extend_from_slice(&rdev.to_le_bytes());
+        }
         Frame::HardLink { path, link_target } => {
             encode_string(buf, path);
             encode_string(buf, link_target);
@@ -383,6 +396,20 @@ fn decode_payload(tag: FrameTag, data: &[u8]) -> Result<Frame> {
             let path = decode_string(&mut cursor)?;
             let target = decode_string(&mut cursor)?;
             Ok(Frame::Symlink { path, target })
+        }
+        FrameTag::SpecialFile => {
+            let path = decode_string(&mut cursor)?;
+            let kind = read_u8(&mut cursor)?;
+            let mode = read_u32(&mut cursor)?;
+            let mtime = read_u64(&mut cursor)?;
+            let rdev = read_u64(&mut cursor)?;
+            Ok(Frame::SpecialFile {
+                path,
+                kind,
+                mode,
+                mtime,
+                rdev,
+            })
         }
         FrameTag::HardLink => {
             let path = decode_string(&mut cursor)?;
@@ -866,6 +893,13 @@ mod tests {
             Frame::Symlink {
                 path: "link".into(),
                 target: "/etc/passwd".into(),
+            },
+            Frame::SpecialFile {
+                path: "dev/pipe".into(),
+                kind: 3,
+                mode: 0o640,
+                mtime: 1_700_000_000,
+                rdev: 0,
             },
             Frame::HardLink {
                 path: "b".into(),

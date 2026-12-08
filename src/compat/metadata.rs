@@ -491,6 +491,87 @@ fn make_device(path: &Path, _mode: u32, _major: u32, _minor: u32) -> io::Result<
     ))
 }
 
+/// Create a special file node (`-D`): char/block devices via `mknod`,
+/// FIFOs via `mkfifo`.
+///
+/// `perm` is the permission bits — applied again with `chmod` after
+/// creation because both syscalls mask through the process umask.
+/// `mtime_secs` is stamped onto the fresh node (0 = leave as created).
+/// `rdev` is the source's raw `st_rdev`; ignored for FIFOs.
+///
+/// Creating character/block devices requires `CAP_MKNOD`; callers
+/// should treat `EPERM` as a per-file warning, not a sync failure.
+#[cfg(target_family = "unix")]
+pub fn make_special(
+    path: &Path,
+    kind: crate::transfer::proto::frame::SpecialKind,
+    perm: u32,
+    mtime_secs: u64,
+    rdev: u64,
+) -> io::Result<()> {
+    use crate::transfer::proto::frame::SpecialKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains null byte"))?;
+    let perm = perm & 0o7777;
+    // SAFETY: cpath is a valid NUL-terminated path; dev is the rdev
+    // split into major/minor, as mknod(2) expects.
+    let ret = unsafe {
+        match kind {
+            SpecialKind::Fifo => libc::mkfifo(cpath.as_ptr(), perm as libc::mode_t),
+            SpecialKind::Char => libc::mknod(
+                cpath.as_ptr(),
+                (libc::S_IFCHR | perm) as libc::mode_t,
+                libc::makedev(libc::major(rdev), libc::minor(rdev)),
+            ),
+            SpecialKind::Block => libc::mknod(
+                cpath.as_ptr(),
+                (libc::S_IFBLK | perm) as libc::mode_t,
+                libc::makedev(libc::major(rdev), libc::minor(rdev)),
+            ),
+        }
+    };
+    if ret != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The creation syscalls apply the umask; the source's mode must win.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(perm))?;
+    if mtime_secs > 0 {
+        let ts = [
+            libc::timespec {
+                tv_sec: mtime_secs as libc::time_t,
+                tv_nsec: 0,
+            },
+            libc::timespec {
+                tv_sec: mtime_secs as libc::time_t,
+                tv_nsec: 0,
+            },
+        ];
+        // SAFETY: cpath is alive for the duration of the call.
+        let ret = unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), ts.as_ptr(), 0) };
+        if ret != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_family = "unix"))]
+pub fn make_special(
+    path: &Path,
+    _kind: crate::transfer::proto::frame::SpecialKind,
+    _perm: u32,
+    _mtime_secs: u64,
+    _rdev: u64,
+) -> io::Result<()> {
+    let _ = path;
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "special files not supported on this platform",
+    ))
+}
+
 /// Set owner and group of a file.
 #[cfg(target_family = "unix")]
 fn set_owner_group(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
@@ -624,6 +705,8 @@ mod tests {
             ino: 0,
             dev: 0,
             nlink: 0,
+            rdev: 0,
+            special: None,
         };
         let md = FileMetadata::from(entry);
         assert_eq!(md.mode, 0o644);

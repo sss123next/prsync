@@ -1,7 +1,7 @@
 # Prsync — Development Conventions
 
 **Date:** 2026-12-08
-**Version:** 2.0 — reconciled against the working tree (`cargo test` = 235 unit
+**Version:** 2.0 — reconciled against the working tree (`cargo test` = 256 unit
 tests + 1 running doc-test, `cargo clippy --all-targets -- -D warnings` clean)
 **Applies to:** all code in this repository
 
@@ -17,7 +17,7 @@ tests + 1 running doc-test, `cargo clippy --all-targets -- -D warnings` clean)
 
 ### [current] What exists
 
-- **235 unit tests**, all inside `#[cfg(test)] mod tests` in the module they
+- **256 unit tests**, all inside `#[cfg(test)] mod tests` in the module they
   test (43 such modules across `src/`).
 - **6 doc-tests** (`cargo test --doc`): **1 runs** — the crate-level doc in
   `src/lib.rs` — and **5 are skipped**, fenced ```` ```ignore ```` in
@@ -298,7 +298,7 @@ Consequences:
 
 ```bash
 # Inside nix develop (see §8 for the CARGO_TARGET_DIR variant)
-cargo test                        # 235 unit tests
+cargo test                        # 256 unit tests
 cargo test --doc                  # 1 run, 5 ```ignore-skipped
 cargo test chunker                # name filter
 cargo test -- --nocapture         # see println! output
@@ -486,7 +486,7 @@ rather than duplicating them.
 A task is done when ALL of these pass on the tree (inside `nix develop`, with
 `CARGO_TARGET_DIR` if `/home` is `noexec`):
 
-1. `cargo test` — all green (baseline: 235 unit + 1 doc-test)
+1. `cargo test` — all green (baseline: 256 unit + 1 doc-test)
 2. `cargo clippy --all-targets -- -D warnings` — **zero** output
 3. `cargo fmt --all --check` — no diff
 4. Behaviour proof: two-pass loopback (see §8) — second pass must report

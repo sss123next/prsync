@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::cli::args::Args;
 use crate::transfer::proto::codec::{check_frame_len, decode_frame, encode_frame};
-use crate::transfer::proto::frame::{DirBatchEntry, FileInfo, Frame, TinyEntry};
+use crate::transfer::proto::frame::{DirBatchEntry, FileInfo, Frame, SpecialKind, TinyEntry};
 use crate::transfer::transport::stdio::StdioTransport;
 use crate::transfer::transport::Transport;
 
@@ -481,6 +481,13 @@ pub fn handle_prsync_files(
             Frame::FileManifest(info) => session.file_manifest(transport, &info)?,
             Frame::HardLink { path, link_target } => session.hard_link(&path, &link_target)?,
             Frame::Symlink { path, target } => session.symlink(&path, &target)?,
+            Frame::SpecialFile {
+                path,
+                kind,
+                mode,
+                mtime,
+                rdev,
+            } => session.special_file(&path, kind, mode, mtime, rdev)?,
             Frame::Cancel { reason } => {
                 eprintln!("prsync: transfer cancelled by peer: {reason}");
                 Flow::Stop
@@ -586,6 +593,14 @@ pub fn handle_prsync_pull(
     if args.one_file_system {
         walker.set_one_file_system(true);
     }
+    // -D / --specials: the operator's flags decide whether device nodes
+    // and FIFOs leave this machine.
+    if args.should_preserve_devices() {
+        walker.set_include_devices(true);
+    }
+    if args.should_preserve_specials() {
+        walker.set_include_specials(true);
+    }
     let entries = walker.walk(&root);
     if args.verbose {
         eprintln!(
@@ -649,6 +664,29 @@ pub fn handle_prsync_pull(
                 if args.verbose || args.itemize_changes {
                     eprintln!("  symlink   {manifest_path}");
                 }
+            }
+            continue;
+        }
+
+        // Special file (-D): walker already gated kinds by daemon flags.
+        if let Some(kind) = entry.special {
+            let mtime = entry
+                .modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            write_frame(
+                transport,
+                &Frame::SpecialFile {
+                    path: manifest_path.clone(),
+                    kind: kind.to_u8(),
+                    mode: entry.mode & 0o7777,
+                    mtime,
+                    rdev: entry.rdev,
+                },
+            )?;
+            if args.verbose || args.itemize_changes {
+                eprintln!("  special   {manifest_path} ({kind:?})");
             }
             continue;
         }
@@ -1560,6 +1598,68 @@ impl Session<'_> {
         }
         Ok(Flow::Continue)
     }
+
+    /// `Frame::SpecialFile`: recreate a character device, block device,
+    /// or FIFO inside the destination root (`-D`).  No content travels —
+    /// only node type, permissions, mtime and device numbers.
+    ///
+    /// `mknod` requires `CAP_MKNOD`, so a permission failure is a
+    /// per-file warning; the FIFO case needs no privileges at all.
+    fn special_file(
+        &mut self,
+        path: &str,
+        kind: u8,
+        mode: u32,
+        mtime: u64,
+        rdev: u64,
+    ) -> Result<Flow> {
+        let args = self.args;
+        let Some(kind) = SpecialKind::from_u8(kind) else {
+            eprintln!("prsync: refusing {path}: unknown special file kind {kind}");
+            return Ok(Flow::Continue);
+        };
+        let dest_path = match self.jail.resolve(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("prsync: refusing {path}: {e:#}");
+                return Ok(Flow::Continue);
+            }
+        };
+
+        // Track for --delete
+        self.received_paths
+            .insert(path.trim_start_matches('/').into());
+
+        if args.dry_run {
+            if args.verbose || args.itemize_changes {
+                eprintln!("  special   {path} ({kind:?})");
+            }
+            return Ok(Flow::Continue);
+        }
+
+        // Create parent directories
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+
+        // Remove existing node/symlink if present
+        if dest_path.exists() || dest_path.is_symlink() {
+            std::fs::remove_file(&dest_path).ok();
+        }
+
+        match crate::compat::metadata::make_special(&dest_path, kind, mode, mtime, rdev) {
+            Ok(()) => {
+                if args.verbose {
+                    eprintln!("prsync: special {} ({kind:?})", dest_path.display());
+                }
+            }
+            Err(e) => eprintln!(
+                "prsync: warning: special file {}: {e} (device nodes require CAP_MKNOD)",
+                dest_path.display()
+            ),
+        }
+        Ok(Flow::Continue)
+    }
 }
 
 /// Send an error frame to the peer.
@@ -2097,6 +2197,55 @@ mod tests {
         let mut t = BufTransport::new(in_frames);
         handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
         assert!(dir.path().join("link.txt").symlink_metadata().is_ok());
+    }
+
+    #[test]
+    fn special_fifo_frame_lands_inside_jail_and_bad_frames_are_survived() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_frames = client_frames(&[
+            Frame::Hello {
+                version: 1,
+                capabilities: vec![],
+            },
+            Frame::SpecialFile {
+                path: "./pipe".into(),
+                kind: SpecialKind::Fifo.to_u8(),
+                mode: 0o640,
+                mtime: 1_700_000_000,
+                rdev: 0,
+            },
+            // Jail escape: refused, session must survive.
+            Frame::SpecialFile {
+                path: "../escape".into(),
+                kind: SpecialKind::Fifo.to_u8(),
+                mode: 0o644,
+                mtime: 0,
+                rdev: 0,
+            },
+            // Unknown kind: refused, session must survive.
+            Frame::SpecialFile {
+                path: "./weird".into(),
+                kind: 9,
+                mode: 0o644,
+                mtime: 0,
+                rdev: 0,
+            },
+            Frame::EndOfTree,
+        ]);
+        let mut t = BufTransport::new(in_frames);
+        handle_connection(&mut t, &daemon_args(dir.path())).unwrap();
+
+        let fifo = dir.path().join("pipe");
+        let md = std::fs::symlink_metadata(&fifo).expect("FIFO should be created");
+        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::PermissionsExt;
+        assert!(md.file_type().is_fifo(), "node must be a FIFO");
+        assert_eq!(md.permissions().mode() & 0o7777, 0o640);
+        use std::os::linux::fs::MetadataExt;
+        assert_eq!(md.st_mtime(), 1_700_000_000);
+        // Neither the escaped path nor the unknown-kind node may exist.
+        assert!(!dir.path().join("escape").exists());
+        assert!(!dir.path().join("weird").exists());
     }
 
     #[test]

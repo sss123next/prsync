@@ -370,6 +370,67 @@ fn run_local_dir(source: &std::path::Path, dest: &std::path::Path, args: &Args) 
             continue;
         }
 
+        // Special file (-D): recreate the node, mode and mtime included.
+        if let Some(kind) = entry.special {
+            let dest_path = dest.join(&path_prefix).join(&entry.relative_path);
+            let display_rel = if !path_prefix.as_os_str().is_empty() {
+                path_prefix.join(&entry.relative_path)
+            } else {
+                entry.relative_path.clone()
+            };
+
+            // Track for --delete
+            expected_dest.insert(entry.relative_path.clone());
+
+            if args.dry_run {
+                if args.verbose {
+                    eprintln!(
+                        "prsync: DRY RUN — would create special {} ({kind:?})",
+                        display_rel.display()
+                    );
+                }
+            } else {
+                if let Some(parent) = dest_path.parent() {
+                    if !parent.exists() {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            eprintln!("prsync: failed to create dir {}: {e}", parent.display());
+                            errors += 1;
+                            continue;
+                        }
+                    }
+                }
+                if dest_path.exists() || dest_path.is_symlink() {
+                    std::fs::remove_file(&dest_path).ok();
+                }
+                let mtime = entry
+                    .modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                match prsync::compat::metadata::make_special(
+                    &dest_path,
+                    kind,
+                    entry.mode & 0o7777,
+                    mtime,
+                    entry.rdev,
+                ) {
+                    Ok(()) => {
+                        if args.verbose || args.itemize_changes {
+                            eprintln!("  special   {} ({kind:?})", display_rel.display());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "prsync: error creating special file {}: {e}",
+                            display_rel.display()
+                        );
+                        errors += 1;
+                    }
+                }
+            }
+            continue;
+        }
+
         // Compute destination path:
         //   trailing slash:  dest / file_relative
         //   no trailing / :  dest / source_dir_name / file_relative
@@ -1011,6 +1072,43 @@ fn run_sender(args: &Args) -> ExitCode {
                     if args.verbose || args.itemize_changes {
                         eprintln!("  symlink   {}", manifest_path.display());
                     }
+                }
+                continue;
+            }
+
+            // Special file (-D): the walker only lists kinds whose flag is
+            // on, so no extra gate is needed here.
+            if let Some(kind) = entry.special {
+                let manifest_path = if !manifest_prefix.as_os_str().is_empty() {
+                    manifest_prefix.join(&entry.relative_path)
+                } else {
+                    entry.relative_path.clone()
+                };
+                let mtime = entry
+                    .modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let special = prsync::transfer::proto::frame::Frame::SpecialFile {
+                    path: manifest_path.to_string_lossy().to_string(),
+                    kind: kind.to_u8(),
+                    mode: entry.mode & 0o7777,
+                    mtime,
+                    rdev: entry.rdev,
+                };
+                let special_encoded = prsync::transfer::proto::codec::encode_frame(&special)
+                    .expect("encode SpecialFile");
+                if let Err(e) = transport
+                    .write_all(&special_encoded)
+                    .and_then(|_| transport.flush())
+                {
+                    eprintln!("prsync: error sending SpecialFile frame: {e:#}");
+                    transport.close().ok();
+                    return ExitCode::FAILURE;
+                }
+                total_stats.total_bytes += entry.size;
+                if args.verbose || args.itemize_changes {
+                    eprintln!("  special   {} ({:?})", manifest_path.display(), kind);
                 }
                 continue;
             }
@@ -1736,6 +1834,14 @@ fn walker_from_args(args: &Args) -> Walker {
     // -x: one file system
     if args.one_file_system {
         walker.set_one_file_system(true);
+    }
+
+    // -D / --specials: enumerate device nodes and FIFOs
+    if args.should_preserve_devices() {
+        walker.set_include_devices(true);
+    }
+    if args.should_preserve_specials() {
+        walker.set_include_specials(true);
     }
 
     walker

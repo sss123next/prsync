@@ -45,6 +45,8 @@ pub enum FrameTag {
     DirBatch = 0x18,
     /// Response to DirBatch (receiver → sender): one bool per entry (true = changed).
     DirBatchResponse = 0x19,
+    /// Special file (`-D`): char device, block device, or FIFO.
+    SpecialFile = 0x1A,
 }
 
 impl FrameTag {
@@ -77,6 +79,7 @@ impl FrameTag {
             0x17 => Some(Self::TinyBatch),
             0x18 => Some(Self::DirBatch),
             0x19 => Some(Self::DirBatchResponse),
+            0x1A => Some(Self::SpecialFile),
             _ => None,
         }
     }
@@ -255,6 +258,73 @@ pub enum Frame {
         /// One bool per entry: `true` = file is changed or absent, needs transfer.
         changed: Vec<bool>,
     },
+    /// A special file (`-D`): character device, block device, or FIFO.
+    ///
+    /// Content is never transferred — only the node type, permission
+    /// bits, mtime, and device numbers are carried so the receiver can
+    /// recreate the node with `mknod`/`mkfifo`.
+    SpecialFile {
+        path: String,
+        /// Encoded [`SpecialKind`] (`1`=char, `2`=block, `3`=fifo).
+        kind: u8,
+        /// Unix permission bits (masked by the sender).
+        mode: u32,
+        /// Modification time (UNIX timestamp in seconds).
+        mtime: u64,
+        /// Raw `st_rdev`; zero for FIFOs.
+        rdev: u64,
+    },
+}
+
+/// The kind of a [`Frame::SpecialFile`] node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SpecialKind {
+    Char = 1,
+    Block = 2,
+    Fifo = 3,
+}
+
+impl SpecialKind {
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[must_use]
+    pub const fn from_u8(b: u8) -> Option<Self> {
+        match b {
+            1 => Some(Self::Char),
+            2 => Some(Self::Block),
+            3 => Some(Self::Fifo),
+            _ => None,
+        }
+    }
+
+    /// Classify a file from its stat metadata. Returns `None` for
+    /// regular files, directories, symlinks, and sockets (which are
+    /// never transferred).
+    #[cfg(unix)]
+    #[must_use]
+    pub fn from_metadata(md: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::FileTypeExt;
+        let ft = md.file_type();
+        if ft.is_char_device() {
+            Some(Self::Char)
+        } else if ft.is_block_device() {
+            Some(Self::Block)
+        } else if ft.is_fifo() {
+            Some(Self::Fifo)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[must_use]
+    pub fn from_metadata(_md: &std::fs::Metadata) -> Option<Self> {
+        None
+    }
 }
 
 /// Threshold for tiny file batching — files at or below this size
@@ -322,6 +392,7 @@ impl Frame {
             Self::TinyBatch { .. } => FrameTag::TinyBatch,
             Self::DirBatch { .. } => FrameTag::DirBatch,
             Self::DirBatchResponse { .. } => FrameTag::DirBatchResponse,
+            Self::SpecialFile { .. } => FrameTag::SpecialFile,
         }
     }
 
@@ -354,6 +425,7 @@ impl Frame {
             Self::TinyBatch { .. } => "TinyBatch",
             Self::DirBatch { .. } => "DirBatch",
             Self::DirBatchResponse { .. } => "DirBatchResponse",
+            Self::SpecialFile { .. } => "SpecialFile",
         }
     }
 }
