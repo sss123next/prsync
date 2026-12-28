@@ -2097,12 +2097,15 @@ mod tests {
 
         let p = dir.path().join("p");
         let q = p.join("q");
-        let q_mode = unix_mode(&q);
-        let q_mtime = unix_mtime(&q);
         let p_mode = unix_mode(&p);
         let p_mtime = unix_mtime(&p);
-        // Restore traversal so TempDir can clean up whatever we assert next.
+        // Restore traversal (and let TempDir clean up) before stat-ing q: a
+        // reader without CAP_DAC_OVERRIDE cannot walk through the 0o000
+        // parent, so only root could have reached q's assertions in the
+        // previous order.
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let q_mode = unix_mode(&q);
+        let q_mtime = unix_mtime(&q);
 
         assert_eq!(q_mode, 0o700, "child dir mode");
         assert_eq!(q_mtime, 2_000, "child dir mtime");
