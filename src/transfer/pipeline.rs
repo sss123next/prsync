@@ -151,7 +151,7 @@ pub fn sync_file(source: &Path, dest: &Path, args: &Args) -> Result<SyncStats> {
             });
         }
 
-        // Plain copy — avoids FastCDC + xxh128 overhead on first sync.
+        // Plain copy — avoids MothCDC + xxh128 overhead on first sync.
         // Preserves source mtime so subsequent syncs skip via mtime+size.
         copy_with_mtime(source, dest)
             .with_context(|| format!("failed to copy {} → {}", source.display(), dest.display()))?;

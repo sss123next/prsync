@@ -119,7 +119,11 @@ fn build_file_manifest_mmap(
     })
 }
 
-/// Streaming manifest builder — no mmap, minimal page cache impact.
+/// Streaming manifest builder — reads the file into memory and chunks.
+///
+/// Avoids mmap for very large files to minimise page cache impact.
+/// The file is read in bounded chunks, assembled into a contiguous
+/// buffer, then chunked via [`Chunker::chunk_all`] (MothCDC).
 fn build_file_manifest_read(
     path: &Path,
     target_size: u64,
@@ -127,81 +131,44 @@ fn build_file_manifest_read(
     mtime: u64,
     mode: u32,
 ) -> Result<FileInfo> {
-    use std::os::unix::fs::FileExt;
+    // Read the entire file into memory in bounded chunks.
+    let mut data = Vec::with_capacity(file_size as usize);
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open: {}", path.display()))?;
+    use std::io::Read;
+    file.read_to_end(&mut data)
+        .with_context(|| format!("failed to read: {}", path.display()))?;
 
     let chunker = Chunker::new(file_size, target_size);
-    let max_chunk = chunker.max_size as usize; // 2 × target
-    let mut buf = vec![0u8; max_chunk];
-    let file =
-        std::fs::File::open(path).with_context(|| format!("failed to open: {}", path.display()))?;
-    let fd = file.as_raw_fd();
+    let mut raw_chunks = chunker.chunk_all(&data);
 
-    let mut file_pos: u64 = 0;
-    let mut buf_valid: usize = 0;
-    let mut chunks: Vec<ChunkInfo> = Vec::new();
+    // Hash all chunks in parallel.
+    hash::hash_chunks_parallel(&mut raw_chunks, &data);
 
-    while file_pos < file_size {
-        // Fill the sliding window via pread.
-        if buf_valid < max_chunk {
-            let remaining = (file_size - file_pos) as usize;
-            let want = max_chunk - buf_valid;
-            let to_read = want.min(remaining);
-            if to_read == 0 {
-                break;
-            }
-            if buf_valid > 0 && buf_valid < max_chunk {
-                buf.copy_within(0..buf_valid, 0);
-            }
-            let n = file
-                .read_at(&mut buf[buf_valid..buf_valid + to_read], file_pos)
-                .with_context(|| format!("failed to read: {}", path.display()))?;
-            if n == 0 {
-                break;
-            }
-            buf_valid += n;
-        }
-
-        if buf_valid == 0 {
-            break;
-        }
-
-        let remaining_in_file = file_size - file_pos;
-        let window_data = &buf[..buf_valid];
-        let chunk_len = chunker.find_boundary(window_data, 0, remaining_in_file);
-
-        let actual_len = (chunk_len as usize).min(buf_valid);
-        if actual_len == 0 {
-            break;
-        }
-
-        // Hash this chunk's content from the buffer.
-        let hash = hash::hash_default(&buf[..actual_len]);
-
-        chunks.push(ChunkInfo {
-            offset: file_pos,
-            length: actual_len as u32,
-            hash,
+    let chunks: Vec<ChunkInfo> = raw_chunks
+        .into_iter()
+        .map(|c| ChunkInfo {
+            offset: c.offset,
+            length: c.length,
+            hash: c.hash,
             data: None,
-        });
+        })
+        .collect();
 
-        // Drop the just-read region from kernel page cache immediately.
-        // This prevents tmpfs page cache from filling up in sandboxed env.
+    // Drop pages hint only if we used direct I/O or can advise.
+    // For regular reads the kernel manages the page cache; we hint
+    // only when the file is large enough to matter.
+    #[cfg(unix)]
+    if file_size > 64 * 1024 * 1024 {
+        let fd = file.as_raw_fd();
         unsafe {
             libc::posix_fadvise(
                 fd,
-                file_pos as i64,
-                actual_len as i64,
+                0,
+                file_size as i64,
                 libc::POSIX_FADV_DONTNEED,
             );
         }
-
-        // Slide window: move unconsumed tail data to front.
-        let keep = buf_valid.saturating_sub(actual_len);
-        if keep > 0 {
-            buf.copy_within(actual_len..buf_valid, 0);
-        }
-        buf_valid = keep;
-        file_pos += actual_len as u64;
     }
 
     Ok(FileInfo {

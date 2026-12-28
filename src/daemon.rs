@@ -340,6 +340,21 @@ fn handle_connection(transport: &mut dyn Transport, args: &Args) -> Result<()> {
         );
     }
 
+    // Protocol capability check: require MothCDC (v2+).
+    // Old clients (v1, FastCDC) are rejected with a clear message.
+    let mothcdc_ok = version >= crate::transfer::proto::frame::PROTOCOL_VERSION
+        || capabilities.iter().any(|cap| cap == "mothcdc");
+    if !mothcdc_ok {
+        let msg = format!(
+            "peer uses protocol v{version} (FastCDC), which is no longer supported. \
+             Upgrade prsync on the remote host to the same version (protocol v{}, MothCDC).",
+            crate::transfer::proto::frame::PROTOCOL_VERSION,
+        );
+        eprintln!("prsync: {}", &msg);
+        send_error_frame(transport, 1, &msg)?;
+        anyhow::bail!("{msg}");
+    }
+
     // No Hello response is ever sent: the push receiver never reads one,
     // and the direction of a session is carried by the client's Hello
     // itself — a peer advertising the "pull" capability wants this
@@ -1924,7 +1939,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::TinyBatch {
@@ -1972,7 +1987,7 @@ mod tests {
         // Same mtime and size → the write (and the mode fix) must be skipped.
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::TinyBatch {
@@ -2001,7 +2016,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::DirEntry {
@@ -2025,7 +2040,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::DirEntry {
@@ -2060,7 +2075,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             // Parent with a mode that blocks traversal: applied last, it
@@ -2100,7 +2115,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::DirEntry {
@@ -2129,7 +2144,7 @@ mod tests {
 
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::DirBatch {
@@ -2185,7 +2200,7 @@ mod tests {
         std::fs::write(dir.path().join("target.txt"), b"x").unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::Symlink {
@@ -2204,7 +2219,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::SpecialFile {
@@ -2254,7 +2269,7 @@ mod tests {
         std::fs::write(dir.path().join("real.txt"), b"x").unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::HardLink {
@@ -2285,7 +2300,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Negotiate {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 cpu_cores: 1,
                 hash_xxh128_mbps: 100.0,
                 hash_blake3_mbps: 100.0,
@@ -2296,7 +2311,7 @@ mod tests {
                 link_speed_mbps: 100.0,
             },
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec!["xattrs".into()],
             },
             Frame::EndOfTree,
@@ -2313,7 +2328,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_frames = client_frames(&[
             Frame::Hello {
-                version: 1,
+                version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                 capabilities: vec![],
             },
             Frame::KeepAlive,
@@ -2330,7 +2345,7 @@ mod tests {
         // session gracefully (the daemon has seen no EndOfTree, but a
         // hung-up peer is not a protocol error either).
         let mut in_bytes = encode_frame(&Frame::Hello {
-            version: 1,
+            version: crate::transfer::proto::frame::PROTOCOL_VERSION,
             capabilities: vec![],
         })
         .unwrap();
@@ -2419,7 +2434,7 @@ mod tests {
         client
             .write_all(
                 &encode_frame(&Frame::Hello {
-                    version: 1,
+                    version: crate::transfer::proto::frame::PROTOCOL_VERSION,
                     capabilities: vec!["native-v1".to_string(), "pull".to_string()],
                 })
                 .unwrap(),

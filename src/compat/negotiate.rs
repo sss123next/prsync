@@ -27,7 +27,7 @@ use crate::transfer::transport::Transport;
 /// Detected protocol after negotiation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NegotiatedProtocol {
-    /// Native prsync protocol (FastCDC + xxh128).
+    /// Native prsync protocol (MothCDC + xxh128).
     PrsyncV1,
     /// Rsync protocol of the given version (30-33).
     RsyncCompat(u32),
@@ -43,7 +43,9 @@ impl std::fmt::Display for NegotiatedProtocol {
 }
 
 /// Maximum bytes to read during protocol detection.
-const DETECT_BUFFER_SIZE: usize = 32;
+/// Must be large enough to hold a prsync Hello frame with all
+/// capabilities (currently ~40 bytes).
+const DETECT_BUFFER_SIZE: usize = 64;
 
 /// Auto-negotiation engine.
 pub struct Negotiator;
@@ -86,8 +88,8 @@ impl Negotiator {
                 if let Ok((Frame::Hello { .. }, _)) = decode_frame(head) {
                     // Confirm by sending our Hello back
                     let hello = Frame::Hello {
-                        version: 1,
-                        capabilities: vec!["native-v1".to_string()],
+                        version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+                        capabilities: vec!["native-v1".to_string(), "mothcdc".to_string()],
                     };
                     let encoded = encode_frame(&hello)?;
                     transport.write_all(&encoded)?;
@@ -126,8 +128,8 @@ impl Negotiator {
     /// Try prsync native handshake: send Hello, expect Hello back.
     pub fn try_prsync_handshake(transport: &mut dyn Transport) -> Result<NegotiatedProtocol> {
         let hello = Frame::Hello {
-            version: 1,
-            capabilities: vec!["native-v1".to_string()],
+            version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+            capabilities: vec!["native-v1".to_string(), "mothcdc".to_string()],
         };
         let encoded = encode_frame(&hello)?;
         transport.write_all(&encoded)?;
@@ -368,8 +370,8 @@ mod tests {
     fn test_detect_hello_frame() -> Result<()> {
         // Build a prsync Hello frame
         let hello = Frame::Hello {
-            version: 1,
-            capabilities: vec!["native-v1".to_string()],
+            version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+            capabilities: vec!["native-v1".to_string(), "mothcdc".to_string()],
         };
         let encoded = encode_frame(&hello)?;
 
@@ -403,8 +405,8 @@ mod tests {
     #[test]
     fn test_try_prsync_handshake_success() -> Result<()> {
         let hello = Frame::Hello {
-            version: 1,
-            capabilities: vec!["native-v1".to_string()],
+            version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+            capabilities: vec!["native-v1".to_string(), "mothcdc".to_string()],
         };
         let encoded = encode_frame(&hello)?;
 

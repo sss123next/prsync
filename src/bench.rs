@@ -212,8 +212,8 @@ pub fn run_bench_server(args: &Args) -> Result<()> {
 
     // ── Transfer: send the file ─────────────────────────────────
     let hello = Frame::Hello {
-        version: 1,
-        capabilities: vec!["bench-v1".to_string()],
+        version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+        capabilities: vec!["bench-v1".to_string(), "mothcdc".to_string()],
     };
     let hello_enc = encode_frame(&hello)?;
     transport.write_all(&hello_enc)?;

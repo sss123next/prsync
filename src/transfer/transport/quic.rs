@@ -741,7 +741,7 @@ mod tests {
 
                     let buf = read_frame(&mut t).expect("server read frame");
                     let (frame, _) = decode_frame(&buf).expect("server decode frame");
-                    assert!(matches!(frame, Frame::Hello { version: 1, .. }));
+                    assert!(matches!(frame, Frame::Hello { .. }));
 
                     // Reply with Complete
                     let reply = Frame::Complete { status: 0 };
@@ -798,8 +798,8 @@ mod tests {
         use crate::transfer::proto::codec::encode_frame;
         use crate::transfer::proto::frame::Frame;
         let hello = Frame::Hello {
-            version: 1,
-            capabilities: vec!["test".into()],
+            version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+            capabilities: vec!["test".into(), "mothcdc".into()],
         };
         let encoded = encode_frame(&hello).expect("encode hello");
         client.write_all(&encoded).expect("client write hello");

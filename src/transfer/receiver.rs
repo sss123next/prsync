@@ -134,7 +134,7 @@ pub(crate) fn compute_file_plan(dest: &Path, manifest: &FileInfo) -> Result<Rece
             } else {
                 // Size matches but mtime differs — full delta comparison.
                 // Use the sender's chunk target size (from manifest) so
-                // that FastCDC produces identical boundaries for
+                // that MothCDC produces identical boundaries for
                 // identical content.  Fall back to adaptive_target for
                 // manifests without chunk_target (backward compat).
                 let target_size = if manifest.chunk_target > 0 {

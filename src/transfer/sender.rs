@@ -389,8 +389,12 @@ pub fn send_file_parallel(
     // Send Hello on each data stream
     for stream in &mut data_streams {
         let hello = Frame::Hello {
-            version: 1,
-            capabilities: vec!["native-v1".to_string(), "parallel".to_string()],
+            version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+            capabilities: vec![
+                "native-v1".to_string(),
+                "mothcdc".to_string(),
+                "parallel".to_string(),
+            ],
         };
         let encoded = encode_frame(&hello)?;
         stream.write_all(&encoded)?;

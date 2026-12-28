@@ -144,9 +144,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
 
-        // Create a "full source" file of 100 KiB
+        // Create a "full source" file of 100 KiB with random data
         let src_path = dir.join("source.bin");
-        let src_data: Vec<u8> = (0..255u8).cycle().take(100_000).collect();
+        let src_data: Vec<u8> = {
+            use rand::Rng;
+            let mut rng = rand::thread_rng();
+            (0..100_000).map(|_| rng.gen()).collect()
+        };
         std::fs::write(&src_path, &src_data)?;
 
         // Chunk it like the sender would

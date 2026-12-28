@@ -87,7 +87,7 @@ pub struct NegotiatedSettings {
     pub compress_level: u8,
     /// Hash algorithm: "xxh128" or "blake3".
     pub hash_algo: String,
-    /// FastCDC target chunk size (bytes).
+    /// MothCDC target chunk size (bytes).
     pub chunk_target: u64,
 }
 

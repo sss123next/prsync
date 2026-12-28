@@ -188,8 +188,8 @@ fn run_bench_inner(config: &BenchConfig) -> Result<BenchStats> {
 
     // ── Send Hello ───────────────────────────────────────────────
     let hello = Frame::Hello {
-        version: 1,
-        capabilities: vec!["bench-v1".to_string()],
+        version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+        capabilities: vec!["bench-v1".to_string(), "mothcdc".to_string()],
     };
     let hello_enc = encode_frame(&hello)?;
     sender_transport.write_all(&hello_enc)?;
@@ -830,8 +830,8 @@ fn run_bench_inner_parallel(config: &BenchConfig) -> Result<BenchStats> {
 
     // ── Pre-encode Hello frame ───────────────────────────────────
     let hello_frame = Frame::Hello {
-        version: 1,
-        capabilities: vec!["bench-v1".to_string()],
+        version: crate::transfer::proto::frame::PROTOCOL_VERSION,
+        capabilities: vec!["bench-v1".to_string(), "mothcdc".to_string()],
     };
     let hello_enc = encode_frame(&hello_frame)?;
 

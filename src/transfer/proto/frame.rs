@@ -6,7 +6,10 @@
 use std::fmt;
 
 /// Protocol version.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// v1 = FastCDC-based chunking (legacy).
+/// v2 = MothCDC-based chunking (MinCDC + caterpillar coalescing).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Frame tag byte — identifies the frame type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +126,7 @@ pub struct FileInfo {
     /// Chunk target size used by the sender when building this
     /// manifest (0 = unknown / legacy sender).  The receiver uses
     /// this to re-chunk local files with the same target size,
-    /// ensuring FastCDC produces identical boundaries for identical
+    /// ensuring MothCDC produces identical boundaries for identical
     /// content.
     pub chunk_target: u32,
     /// Chunk list.

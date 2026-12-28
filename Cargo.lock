@@ -770,6 +770,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mothcdc"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92178805d35d7ad5f2c66dfe1a08eb27c9a4350d603911b0db32a18e6b7d627f"
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -920,6 +926,7 @@ dependencies = [
  "libc",
  "lz4_flex",
  "memmap2",
+ "mothcdc",
  "pem",
  "rand 0.8.8",
  "raw-cpuid",

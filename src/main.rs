@@ -915,8 +915,12 @@ fn run_sender(args: &Args) -> ExitCode {
 
     // Send Hello
     let hello = prsync::transfer::proto::frame::Frame::Hello {
-        version: 1,
-        capabilities: vec!["native-v1".to_string(), "negotiate".to_string()],
+        version: prsync::transfer::proto::frame::PROTOCOL_VERSION,
+        capabilities: vec![
+            "native-v1".to_string(),
+            "mothcdc".to_string(),
+            "negotiate".to_string(),
+        ],
     };
     let hello_encoded = prsync::transfer::proto::codec::encode_frame(&hello).expect("encode hello");
     if let Err(e) = transport
@@ -1779,8 +1783,12 @@ fn run_receiver(args: &Args) -> ExitCode {
     };
 
     let hello = prsync::transfer::proto::frame::Frame::Hello {
-        version: 1,
-        capabilities: vec!["native-v1".to_string(), "pull".to_string()],
+        version: prsync::transfer::proto::frame::PROTOCOL_VERSION,
+        capabilities: vec![
+            "native-v1".to_string(),
+            "mothcdc".to_string(),
+            "pull".to_string(),
+        ],
     };
     let hello_encoded = match prsync::transfer::proto::codec::encode_frame(&hello) {
         Ok(bytes) => bytes,
