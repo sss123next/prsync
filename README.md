@@ -18,7 +18,7 @@ It is **not** a drop-in rsync replacement — it is a **purpose-built performanc
 |---|---|
 | A **parallel** file synchroniser for 10GbE and faster | A line-for-line port of rsync to Rust |
 | Compatible with rsync CLI syntax (`-av`, `--delete`, …) | A 1:1 rsync replacement (it does not speak the rsync *wire* protocol) |
-| Using **modern algorithms**: FastCDC, xxh128 SIMD, zstd/lz4 | Using rolling-checksum + MD5 like 1996 |
+| Using **modern algorithms**: MothCDC (MinCDC + caterpillar), xxh128 SIMD, zstd/lz4 | Using rolling-checksum + MD5 like 1996 |
 | Optimised for **large files** and **fast links** | Optimised for thousands of tiny files over satellite links |
 | **Graceful fallback** to rsync when the remote lacks prsync | Leaving you stranded with BrokenPipe |
 
@@ -26,7 +26,7 @@ It is **not** a drop-in rsync replacement — it is a **purpose-built performanc
 
 ## Key Features
 
-- **Native mode** — custom wire protocol with FastCDC content-defined chunking,
+- **Native mode** — custom wire protocol with MothCDC content-defined chunking,
   xxh128/blake3 hashing, parallel streams, adaptive compression
 - **Rsync argument compatibility** (`--rsync-compat`) — parses an rsync command
   line (`rsync -avz --delete …`) and re-dispatches it to the native engine.
@@ -60,12 +60,66 @@ It is **not** a drop-in rsync replacement — it is a **purpose-built performanc
 ### Install
 
 ```shell
-# From source
+# From source (dev shell, no install)
 git clone https://github.com/prsync/prsync
 cd prsync
 nix develop                            # or: cargo build
 cargo build --release
 ```
+
+#### Installing the binary via a Nix profile
+
+The flake exposes `packages.default` (`mainProgram = prsync`), so the built
+binary can be installed into a user or system profile without a dev shell and
+without touching `/nix/store` by hand. Requires flakes
+(`nix.conf`: `experimental-features = nix command-line flakes`).
+
+Use **`nix profile add`** — `install` is only a deprecated alias in current nix:
+
+```shell
+# Registry shorthand — no checkout, tracks the default branch of the repo
+nix profile add github:sss123next/prsync            # → ~/.nix-profile/bin/prsync
+
+# Pinned to an exact revision (reproducible; what you actually want for a sync tool)
+nix profile add github:sss123next/prsync/<commit-sha>
+
+# From a local checkout — pins exactly this tree, builds it as-is
+cd prsync && nix profile add ./.#default
+
+# Any flake-shaped source: git URL, tarball, bare path
+nix profile add git+https://github.com/sss123next/prsync
+nix profile add /home/me/src/prsync#default
+```
+
+`prsync` lands on `PATH` as soon as the profile is in it (`~/.profile` already
+puts `$HOME/.nix-profile/bin` there; log out/in or `source ~/.profile`). Verify:
+
+```shell
+command -v prsync && prsync --version   # → 0.1.0, protocol v2 (MothCDC)
+```
+
+Profile management — the same commands for any flake package:
+
+```shell
+nix profile list                        # what is installed, with versions and refs
+nix profile upgrade '.*'                # rebuild every entry from its own source ref
+nix profile remove prsync               # uninstall one entry by name or position
+nix profile history --profile ~/.nix-profile   # rollback points; `nix profile rollback` undoes the last change
+```
+
+System-wide (needs root, installs into `/run/current-system/sw/bin`, visible to
+all users):
+
+```shell
+sudo nix profile add github:sss123next/prsync
+# or from a checkout: sudo nix profile add ./.#default
+```
+
+> **Version skew is a hard failure, not a warning.** Chunk boundaries changed
+> with the MothCDC migration, so protocol v1 (FastCDC) peers are rejected by a
+> v2 daemon and vice versa — `src/daemon.rs` refuses the connection with an
+> explicit "upgrade prsync on the remote host" message. Both ends of a transfer
+> must run the same build; when in doubt, rebuild both from the same commit.
 
 ### Usage
 
@@ -99,7 +153,7 @@ allowed to leave the machine is decided by the **daemon's** flags
 
 | Command | Behaviour |
 |---|---|
-| `prsync a b` | Native protocol, FastCDC, auto-negotiation |
+| `prsync a b` | Native protocol, MothCDC, auto-negotiation |
 | `prsync -a src host:dst` | SSH orchestration → TCP data path |
 | `prsync --ssh src host:dst` | SSH tunnel (protocol over SSH pipe) |
 | `prsync --rsync-compat src host:dst` | rsync-style argument parsing → native engine |
@@ -277,8 +331,11 @@ The protocol uses length-prefixed binary frames over TCP/TLS/QUIC/SSH:
 
 ### Why prsync is faster
 
-1. **FastCDC** — content-defined chunk boundaries, not fixed-size blocks.
-   Fewer chunks to compare, adaptive sizing.
+1. **MothCDC** — content-defined chunk boundaries (MinCDC + caterpillar
+   coalescing), not fixed-size blocks. Measured at ~47 GB/s on 16 MiB / 64 KiB
+   target and ~19–21 GB/s on large buffers, versus the previous FastCDC's flat
+   ~2 GB/s — chunking stopped being the pipeline bottleneck (disk I/O is now).
+   Numbers: [`doc/benchmarks-2026-12-28-mothcdc.md`](doc/benchmarks-2026-12-28-mothcdc.md).
 2. **SIMD hashing** — xxh128 via `std::simd` (portable_simd), throughput close
    to memory bandwidth on AVX2 hardware, versus rsync's MD5 (~0.6 GB/s). The
    exact figure is CPU-dependent and not measured here.
@@ -310,18 +367,17 @@ including mtimes, modes, symlinks and hard links):
 - **Resumability** — a real checkpoint file per transfer
   (`src/transfer/checkpoint.rs`), written by the receiver and consulted on
   restart.
+- **Pull** `prsync host:/src ./dst` — the client connects and sends
+  `Hello{capabilities:["native-v1","pull"]}`; the daemon serves its root through
+  the same batched DirBatch/TinyBatch/BatchFileList protocol used by push, in
+  reverse. The serve set is governed by the **daemon's** flags (`-l`, `-X`,
+  `-H`, `-D`/`--specials`, `--exclude`, `--one-file-system`): a bare daemon
+  serves plain files, dirs and empty dirs, no symlinks/hardlinks/xattrs/specials.
 - **Auto-negotiation**, `--parallel` connections, batching, progress, dry-run,
   `--itemize-changes`, `--stats`, the bench harness.
 
 Not usable / not wired, regardless of what `--help` implies:
 
-- **Pull** `prsync host:/src ./dst` — works since 2026-12-08. The client
-  connects and sends `Hello{capabilities:["native-v1","pull"]}`; the daemon
-  serves its root through the same batched DirBatch/TinyBatch/BatchFileList
-  protocol used by push, in reverse. The serve set is governed by the
-  **daemon's** flags (`-l`, `-X`, `-H`, `-D`/`--specials`, `--exclude`,
-  `--one-file-system`): a bare daemon serves plain files, dirs and empty
-  dirs, no symlinks/hardlinks/xattrs/specials.
 - **`--rsync-compat`** — rsync *argument* parsing that re-dispatches to the
   native engine. No rsync wire protocol, so it cannot talk to a real `rsync`
   binary.

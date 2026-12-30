@@ -26,10 +26,10 @@ tests + 1 running doc-test, `cargo clippy --all-targets -- -D warnings` clean)
 - Run them with plain `cargo test` (see [Quick reference](#8-quick-reference)
   for the exact `nix develop` invocation).
 - **0 `#[ignore]` attributes** — the runnable suite is green, keep it that way.
-- Benchmarks in `benches/` (Criterion, `harness = false`, all eight registered
+- Benchmarks in `benches/` (Criterion, `harness = false`, all nine registered
   in `Cargo.toml`): `chunker_bench`, `hash_bench`, `transfer_bench`,
   `vs_rsync_bench`, `rolling_bench`, `matcher_bench`, `compress_bench`,
-  `transport_bench`.
+  `mothcdc_bench`, `transport_bench`.
 - Two in-tree benchmark harnesses that are *not* Criterion and are not part of
   `cargo bench`: the `--bench-server` / `--bench-client` micro-benchmark
   (`src/bench.rs`), the matrix suite `--bench-suite` (`src/bench_suite/`,
@@ -245,7 +245,7 @@ prsync/
 │   ├── bench.rs            # --bench-server/--bench-client micro-benchmark
 │   ├── net.rs              # socket helpers
 │   ├── cli/                # args.rs (clap), compat.rs + rsync_args.rs (--rsync-compat), url.rs
-│   ├── scan/               # walker.rs, chunker.rs (FastCDC), parallel_chunker.rs,
+│   ├── scan/               # walker.rs, chunker.rs (MothCDC), parallel_chunker.rs,
 │   │                       # filter.rs, index.rs  ← index.rs is compiled but unwired
 │   ├── hash/               # xxhash.rs, blake3_hash.rs, rolling.rs, simd_detect.rs
 │   ├── compress/           # zstd_compress.rs, lz4_compress.rs
@@ -262,7 +262,7 @@ prsync/
 │   ├── bench_suite/        # --bench-suite matrix + roundtrip validation
 │   └── utils/              # progress.rs, stats.rs, signal.rs, exit_code.rs
 ├── src/bin/quic_bench.rs   # standalone QUIC throughput probe
-├── benches/                # 8 Criterion benches
+├── benches/                # 9 Criterion benches
 ├── bench_release.sh        # drives --bench-suite over profiles
 └── doc/                    # this file, plans, benchmarks, AUDIT
 ```
@@ -346,7 +346,7 @@ allow-list would need `GPL-3.0-only` added — the crate itself is GPL-3.0.
 
 | Setting | Reality |
 |---------|---------|
-| Chunk algorithm | FastCDC (content-defined), `src/scan/chunker.rs` |
+| Chunk algorithm | MothCDC (MinCDC + caterpillar coalescing), `src/scan/chunker.rs`; protocol v2 — v1/FastCDC peers are rejected by the daemon |
 | Chunk size | negotiated between peers; `--block-size` only applies when no `chunk_target` was negotiated, and the sender echoes its `chunk_target` in every `FileManifest` |
 | Hash | `xxh128` by default, `--checksum blake3` to switch |
 | Compression | **off** for the `lan` profile, on for `internet`/`lossy`; `-z` forces it; `--compress-choice` default `lz4`, level `3` |
@@ -359,6 +359,7 @@ allow-list would need `GPL-3.0-only` added — the crate itself is GPL-3.0.
 
 ```bash
 cargo bench --bench chunker_bench          # Criterion micro-benches
+cargo bench --bench mothcdc_bench          # CDC throughput: MothCDC vs the old FastCDC baseline
 cargo bench --bench vs_rsync_bench         # requires rsync in PATH
 
 # End-to-end matrix (writes bench_report.md / bench_report.json)
